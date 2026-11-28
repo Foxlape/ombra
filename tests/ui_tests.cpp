@@ -3890,7 +3890,7 @@ struct HotkeysPage {
 
 TEST_CASE("ui: General page has one shortcut row per action and the method in its own card") {
     HotkeysPage p;
-    for (const char* key : {"hotkeys.save_replay", "hotkeys.screenshot", "hotkeys.toggle_buffer", "hotkeys.overlay"}) {
+    for (const char* key : {"hotkeys.save_replay", "hotkeys.screenshot", "hotkeys.toggle_record", "hotkeys.overlay"}) {
         INFO(key);
         auto v = p.screen.ShortcutRowForTest(key);
         REQUIRE(v.row);
@@ -3980,15 +3980,15 @@ TEST_CASE("ui: reset to a default another action took records with the reason, i
     CHECK(p.host.hotkey_suspends.back() == true);
 }
 
-TEST_CASE("ui: Record has no shortcut by default; one set is taken away by the row's reset") {
+TEST_CASE("ui: Buffer on/off has no shortcut by default; one set is taken away by the row's reset") {
     HotkeysPage p;
-    auto v = p.screen.ShortcutRowForTest("hotkeys.toggle_record");
+    auto v = p.screen.ShortcutRowForTest("hotkeys.toggle_buffer");
     REQUIRE(v.capture);
     CHECK(v.capture->spec.empty());  // drawn "Not set"
     CHECK_FALSE(v.reset->visible);
-    p.screen.ApplySettingChangeForTest("hotkeys.toggle_record", ombra::JsonValue::MakeStr("F15"));
+    p.screen.ApplySettingChangeForTest("hotkeys.toggle_buffer", ombra::JsonValue::MakeStr("F15"));
     p.screen.Layout(D2D1::RectF(0, 0, 1280, 800), 1.0f);
-    v = p.screen.ShortcutRowForTest("hotkeys.toggle_record");
+    v = p.screen.ShortcutRowForTest("hotkeys.toggle_buffer");
     REQUIRE(v.reset);
     REQUIRE(v.reset->visible);
     CHECK(v.reset->tooltip == L"Remove this shortcut");
@@ -3996,10 +3996,10 @@ TEST_CASE("ui: Record has no shortcut by default; one set is taken away by the r
     p.screen.OnMouseDown(D2D1::Point2F((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f));
     CHECK_FALSE(p.screen.IsRecordingShortcut());
     // Back to the saved value (none), so nothing is left staged.
-    const auto* staged = p.screen.StagedValueForTest("hotkeys.toggle_record");
+    const auto* staged = p.screen.StagedValueForTest("hotkeys.toggle_buffer");
     CHECK((!staged || staged->str.empty()));
     p.screen.Layout(D2D1::RectF(0, 0, 1280, 800), 1.0f);
-    CHECK(p.screen.ShortcutRowForTest("hotkeys.toggle_record").capture->spec.empty());
+    CHECK(p.screen.ShortcutRowForTest("hotkeys.toggle_buffer").capture->spec.empty());
 }
 
 TEST_CASE("ui: a click outside a recording row (the Save bar) stops recording and resumes hotkeys") {

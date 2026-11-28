@@ -1001,13 +1001,14 @@ namespace {
 struct HotkeyField {
     const char*        key;
     std::string Config::* field;
+    bool               optional;  // empty is "no shortcut"; the others always have one
 };
 constexpr HotkeyField kHotkeyFields[] = {
-    {"hotkeys.save_replay", &Config::hotkeys_save_replay},
-    {"hotkeys.toggle_buffer", &Config::hotkeys_toggle_buffer},
-    {"hotkeys.toggle_record", &Config::hotkeys_toggle_record},
-    {"hotkeys.screenshot", &Config::hotkeys_screenshot},
-    {"hotkeys.overlay", &Config::hotkeys_overlay},
+    {"hotkeys.save_replay", &Config::hotkeys_save_replay, false},
+    {"hotkeys.toggle_buffer", &Config::hotkeys_toggle_buffer, true},
+    {"hotkeys.toggle_record", &Config::hotkeys_toggle_record, true},
+    {"hotkeys.screenshot", &Config::hotkeys_screenshot, false},
+    {"hotkeys.overlay", &Config::hotkeys_overlay, false},
 };
 
 // A hotkey this patch set is kept only if it's bindable and no other action already uses the same
@@ -1026,9 +1027,7 @@ void ValidateHotkeyFields(Config& cfg, const HotkeySnapshot& before, const FlatM
     for (size_t i = 0; i < std::size(kHotkeyFields); ++i) {
         const HotkeyField& hf = kHotkeyFields[i];
         if (!flat.count(hf.key) || cfg.*hf.field == before[i]) continue;
-        // No shortcut: only for an action that has none by default (Record). The others always have one.
-        static const Config kDefaults;
-        if ((cfg.*hf.field).empty() && (kDefaults.*hf.field).empty()) continue;
+        if ((cfg.*hf.field).empty() && hf.optional) continue;
         HotkeyCombo combo;
         const HotkeyProblem problem = ParseHotkeySpec(cfg.*hf.field, combo) ? ValidateHotkeyCombo(combo)
                                                                              : HotkeyProblem::Unparseable;
@@ -1359,6 +1358,15 @@ bool MigrateLegacyConfig(JsonValue& root) {
         target && target->type == JsonValue::Type::String && target->str == "window_with_fallback") {
         target->str = "window";
         changed     = true;
+    }
+    // Record took Alt+F9 from the buffer toggle as a default. A file from before Record had a key keeps
+    // the shortcuts it had: Record unbound, the toggle as stored or, in a file without it (hand-edited,
+    // partial), the toggle's old default.
+    if (!FindConfigKey(root, "hotkeys.toggle_record")) {
+        InsertNested(root, "hotkeys.toggle_record", JsonValue::MakeStr(""));
+        if (!FindConfigKey(root, "hotkeys.toggle_buffer"))
+            InsertNested(root, "hotkeys.toggle_buffer", JsonValue::MakeStr("Alt+F9"));
+        changed = true;
     }
     return changed;
 }

@@ -1739,7 +1739,9 @@ int RunEngine(int argc, wchar_t** argv) {
         });
         RequestScreenshot(&screenshot_ctx, &supervisor, &controller, root, per_game, L"out\\ombra_shot.png");
     }});
-    hotkey_actions.push_back({3, "hotkeys.toggle_buffer", "Alt+F9", toggle_replay});
+    // The buffer toggle and Record may have no shortcut: no default_spec, so empty or unparseable binds
+    // nothing rather than a combo that another action may hold.
+    hotkey_actions.push_back({3, "hotkeys.toggle_buffer", "", toggle_replay});
     // The user's own recording, from now; pressed again, it stops. Never waits: this is the pump.
     hotkey_actions.push_back({5, "hotkeys.toggle_record", "", [&] {
         if (!recordings.List(kUserRecordingApp).empty()) {

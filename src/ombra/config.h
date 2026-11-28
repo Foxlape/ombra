@@ -250,10 +250,10 @@ struct SettingMeta {
       "", "", ApplyTier::Free, true, \
       "Save replay hotkey", "Saves the last buffer.seconds of footage.", \
       "Alt+F10 is also ShadowPlay's default — sharing it is a known interaction, not a bug.") \
-    X(hotkeys_toggle_buffer, "hotkeys.toggle_buffer", "Alt+F9", Tier::Common, "Hotkeys", \
+    X(hotkeys_toggle_buffer, "hotkeys.toggle_buffer", "", Tier::Common, "Hotkeys", \
       "", "", ApplyTier::Free, true, \
-      "Toggle buffer hotkey", "Pauses or resumes buffering without exiting.", "") \
-    X(hotkeys_toggle_record, "hotkeys.toggle_record", "", Tier::Common, "Hotkeys", \
+      "Toggle buffer hotkey", "Pauses or resumes buffering without exiting. Empty: no shortcut.", "") \
+    X(hotkeys_toggle_record, "hotkeys.toggle_record", "Alt+F9", Tier::Common, "Hotkeys", \
       "", "", ApplyTier::Free, true, \
       "Record hotkey", "Starts or stops your own recording. Empty: no shortcut.", "") \
     X(hotkeys_screenshot, "hotkeys.screenshot", "Alt+F1", Tier::Common, "Hotkeys", \

@@ -85,15 +85,16 @@ TEST_CASE("config: a hotkey patch is canonicalised, and a bad or duplicate one i
     Config cfg;
     REQUIRE(cfg.hotkeys_save_replay == "Alt+F10");
 
-    // Toggle's default is Alt+F9: an invalid Toggle goes back to it, so Save can't keep it too.
+    // Record's default is Alt+F9: an invalid Record goes back to it, so Save can't keep it too.
     {
         Config clash;
-        const std::string toggle = clash.hotkeys_toggle_buffer, save = clash.hotkeys_save_replay;
+        const std::string record = clash.hotkeys_toggle_record, save = clash.hotkeys_save_replay;
+        REQUIRE(record == "Alt+F9");
         JsonValue patch = JsonValue::MakeObject();
-        patch.Set("hotkeys.save_replay", JsonValue::MakeStr(toggle));
-        patch.Set("hotkeys.toggle_buffer", JsonValue::MakeStr("invalid"));
+        patch.Set("hotkeys.save_replay", JsonValue::MakeStr(record));
+        patch.Set("hotkeys.toggle_record", JsonValue::MakeStr("invalid"));
         ApplyConfigPatch(clash, patch);
-        CHECK(clash.hotkeys_toggle_buffer == toggle);
+        CHECK(clash.hotkeys_toggle_record == record);
         CHECK(clash.hotkeys_save_replay == save);
     }
 
@@ -113,19 +114,23 @@ TEST_CASE("config: a hotkey patch is canonicalised, and a bad or duplicate one i
     // A swap in one patch is fine: the result has no duplicate.
     JsonValue swap = JsonValue::MakeObject();
     swap.Set("hotkeys.screenshot", JsonValue::MakeStr("Alt+F9"));
-    swap.Set("hotkeys.toggle_buffer", JsonValue::MakeStr("Alt+F1"));
+    swap.Set("hotkeys.toggle_record", JsonValue::MakeStr("Alt+F1"));
     r = ApplyConfigPatch(cfg, swap);
     CHECK(r.rejected.empty());
     CHECK(cfg.hotkeys_screenshot == "Alt+F9");
-    CHECK(cfg.hotkeys_toggle_buffer == "Alt+F1");
+    CHECK(cfg.hotkeys_toggle_record == "Alt+F1");
 
-    // Record has no shortcut by default; one can be set and taken away again.
-    CHECK(cfg.hotkeys_toggle_record.empty());
-    r = ApplyConfigPatch(cfg, Patch("hotkeys.toggle_record", "alt+f8"));
-    CHECK_FALSE(Rejected(r, "hotkeys.toggle_record"));
-    CHECK(cfg.hotkeys_toggle_record == "Alt+F8");
+    // The buffer toggle has no shortcut by default; one can be set and taken away again.
+    CHECK(cfg.hotkeys_toggle_buffer.empty());
+    r = ApplyConfigPatch(cfg, Patch("hotkeys.toggle_buffer", "alt+f8"));
+    CHECK_FALSE(Rejected(r, "hotkeys.toggle_buffer"));
+    CHECK(cfg.hotkeys_toggle_buffer == "Alt+F8");
     r = ApplyConfigPatch(cfg, Patch("hotkeys.save_replay", "Alt+F8"));
-    CHECK(Rejected(r, "hotkeys.save_replay"));  // Record has it now
+    CHECK(Rejected(r, "hotkeys.save_replay"));  // the toggle has it now
+    r = ApplyConfigPatch(cfg, Patch("hotkeys.toggle_buffer", ""));
+    CHECK_FALSE(Rejected(r, "hotkeys.toggle_buffer"));
+    CHECK(cfg.hotkeys_toggle_buffer.empty());
+    // Record has one by default and can still have none.
     r = ApplyConfigPatch(cfg, Patch("hotkeys.toggle_record", ""));
     CHECK_FALSE(Rejected(r, "hotkeys.toggle_record"));
     CHECK(cfg.hotkeys_toggle_record.empty());
@@ -133,6 +138,37 @@ TEST_CASE("config: a hotkey patch is canonicalised, and a bad or duplicate one i
     r = ApplyConfigPatch(cfg, Patch("hotkeys.overlay", ""));
     CHECK(Rejected(r, "hotkeys.overlay"));
     CHECK(cfg.hotkeys_overlay == "Alt+Z");
+}
+
+TEST_CASE("migration: a config from before Record's default keeps its keys; a current one is untouched") {
+    // Written in full by an older version: the toggle on Alt+F9, no Record key at all.
+    JsonValue old_root = ParseJson(R"({"hotkeys": {"save_replay": "Alt+F10", "toggle_buffer": "Alt+F9"}})");
+    CHECK(MigrateLegacyConfig(old_root));
+    Config old_cfg;
+    CHECK(ApplyConfigPatch(old_cfg, old_root).rejected.empty());
+    CHECK(old_cfg.hotkeys_toggle_buffer == "Alt+F9");
+    CHECK(old_cfg.hotkeys_toggle_record.empty());
+
+    // A partial file (hand-edited) from then had the toggle on its default, Alt+F9: it keeps that.
+    JsonValue sparse_root = ParseJson(R"({"buffer": {"seconds": 60}})");
+    CHECK(MigrateLegacyConfig(sparse_root));
+    Config sparse_cfg;
+    CHECK(ApplyConfigPatch(sparse_cfg, sparse_root).rejected.empty());
+    CHECK(sparse_cfg.hotkeys_toggle_buffer == "Alt+F9");
+    CHECK(sparse_cfg.hotkeys_toggle_record.empty());
+
+    // A file that has the Record key (written since it existed), even empty, stays as it is.
+    JsonValue cur_root = ParseJson(R"({"hotkeys": {"toggle_buffer": "Alt+F9", "toggle_record": ""}})");
+    CHECK_FALSE(MigrateLegacyConfig(cur_root));
+    Config cur_cfg;
+    CHECK(ApplyConfigPatch(cur_cfg, cur_root).rejected.empty());
+    CHECK(cur_cfg.hotkeys_toggle_buffer == "Alt+F9");
+    CHECK(cur_cfg.hotkeys_toggle_record.empty());
+
+    // A new install writes the new defaults: Record on Alt+F9, the toggle unbound.
+    const Config fresh;
+    CHECK(fresh.hotkeys_toggle_record == "Alt+F9");
+    CHECK(fresh.hotkeys_toggle_buffer.empty());
 }
 
 TEST_CASE("hotkey registry: an action with no shortcut is neither bound nor reported") {
