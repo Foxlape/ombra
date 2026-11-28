@@ -238,7 +238,8 @@ Each under the MIT License:
 -------------------------------------------------------------------------------------------------
 Inter 4.1 and Geist 1.9.1 fonts                                       SIL Open Font License 1.1
 -------------------------------------------------------------------------------------------------
-Embedded in ombra-ui.exe, unmodified (third_party/fonts).
+Embedded in ombra-ui.exe, unmodified (third_party/fonts). The website (site/fonts) serves Inter and
+Geist Mono subset to Latin as WOFF2, with the licence beside them.
 https://github.com/rsms/inter   https://github.com/vercel/geist-font
 
   Inter:  Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
