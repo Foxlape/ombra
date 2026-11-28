@@ -177,11 +177,13 @@ public:
 
 private:
     float MaxScroll() const { return (std::max)(0.0f, content_h_ - (bounds.bottom - bounds.top)); }
+    bool SetScroll(float y);  // moves the rows and reports it; false when `y` changes nothing
     D2D1_POINT_2F Inside(D2D1_POINT_2F pt) const;  // `pt`, or far away when it's outside the box
     std::vector<float> heights_;  // per row, last Measure
     float content_h_ = 0.0f;
     float empty_h_ = 0.0f;
     LayoutContext ctx_{};  // last Arrange's, so a wheel can move the rows itself
+    ScrollBar bar_;
 };
 
 // What left the PC, under the sharing level: a heading with Open folder, then one row per record
@@ -228,7 +230,9 @@ private:
     };
     Geometry Layout(float w, const LayoutContext& ctx) const;
     float MaxScroll() const { return (std::max)(0.0f, g_.text_h - (box_.bottom - box_.top - 2 * box_pad_)); }
+    bool SetScroll(float y);  // false when `y` changes nothing
     std::vector<Widget*> Buttons() const;
+    ScrollBar bar_;  // the open box's, placed by Arrange
     Geometry g_;
     std::vector<D2D1_RECT_F> rows_;  // each row's clickable band, last Arrange
     D2D1_RECT_F box_{}, note_{};     // the open row's text box and the note beside its buttons

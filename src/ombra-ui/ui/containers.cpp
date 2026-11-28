@@ -349,6 +349,18 @@ void RowList::Arrange(const D2D1_RECT_F& rect, const LayoutContext& ctx) {
         rows[i]->Arrange(D2D1::RectF(rect.left, y, rect.right, y + h), ctx);
         y += h;
     }
+    const float s = ctx.dpi_scale;
+    bar_.Place(rect.right - 6 * s, rect.top, rect.bottom - rect.top, content_h_,
+               (ctx.theme ? ctx.theme->size : Sizes{}).control_xs() * s, 6 * s);
+}
+
+bool RowList::SetScroll(float y) {
+    y = std::clamp(y, 0.0f, MaxScroll());
+    if (y == scroll_y) return false;
+    scroll_y = y;
+    Arrange(bounds, ctx_);
+    if (on_scroll) on_scroll(scroll_y);
+    return true;
 }
 
 void RowList::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
@@ -367,27 +379,40 @@ void RowList::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
     dc->PopAxisAlignedClip();
     // Rows scrolled under the header: a hairline marks where they go.
     if (scroll_y > 0) p.Line(bounds.left, bounds.top + 0.5f * s, bounds.right, bounds.top + 0.5f * s, t.color.line, 1.0f);
-    // In the rows' right padding, clear of their controls.
+    // In the rows' right padding, clear of their controls; bar_ (Arrange) takes presses there.
     p.ScrollThumb(bounds.right - 6 * s, bounds.top, bounds.bottom - bounds.top, content_h_, scroll_y);
 }
 
 bool RowList::OnWheel(D2D1_POINT_2F pt, float delta) {
     if (!visible || !PointIn(bounds, pt) || MaxScroll() <= 0) return false;
-    const float next = std::clamp(scroll_y - delta * 40.0f * ctx_.dpi_scale, 0.0f, MaxScroll());
-    if (next == scroll_y) return false;  // at the end: the page takes it
-    scroll_y = next;
-    Arrange(bounds, ctx_);
-    if (on_scroll) on_scroll(scroll_y);
-    return true;
+    return SetScroll(scroll_y - delta * 40.0f * ctx_.dpi_scale);  // false at the end: the page takes it
 }
 
 D2D1_POINT_2F RowList::Inside(D2D1_POINT_2F pt) const {
     return PointIn(bounds, pt) ? pt : D2D1::Point2F(-1e6f, -1e6f);
 }
 CursorKind RowList::CursorAt(D2D1_POINT_2F pt) const { return RouteCursor(rows, Inside(pt)); }
-bool RowList::OnMouseMove(D2D1_POINT_2F pt) { return RouteMove(rows, Inside(pt)); }
-bool RowList::OnMouseDown(D2D1_POINT_2F pt) { return RouteDown(rows, Inside(pt)); }
-bool RowList::OnMouseUp(D2D1_POINT_2F pt) { return RouteUp(rows, Inside(pt)); }
+// A drag goes on outside the box (the window has the mouse), so the bar sees `pt` unfiltered.
+bool RowList::OnMouseMove(D2D1_POINT_2F pt) {
+    if (float y = scroll_y; bar_.Drag(pt, y)) {
+        SetScroll(y);
+        return true;  // the button is held on the bar: no row hovers
+    }
+    return RouteMove(rows, Inside(pt));
+}
+bool RowList::OnMouseDown(D2D1_POINT_2F pt) {
+    float y = scroll_y;
+    if (visible && bar_.Press(pt, y)) {
+        SetScroll(y);
+        return true;
+    }
+    return RouteDown(rows, Inside(pt));
+}
+bool RowList::OnMouseUp(D2D1_POINT_2F pt) {
+    if (!bar_.Release()) return RouteUp(rows, Inside(pt));
+    RouteMove(rows, Inside(pt));  // no row saw the press; hover picks up where the pointer is
+    return true;
+}
 bool RowList::OnKeyDown(UINT vk) { return RouteKey(rows, vk); }
 bool RowList::QueryTooltip(std::wstring* text, D2D1_POINT_2F* anchor) const { return RouteTooltip(rows, text, anchor); }
 
@@ -461,6 +486,20 @@ void SentList::Arrange(const D2D1_RECT_F& rect, const LayoutContext& ctx) {
         y += g_.foot_h + z.space_md() * s;
     }
     text_scroll = std::clamp(text_scroll, 0.0f, MaxScroll());
+    if (box_.bottom > box_.top) {
+        bar_.Place(box_.right - box_pad_, box_.top + box_pad_, box_.bottom - box_.top - 2 * box_pad_, g_.text_h,
+                   z.control_xs() * s, box_pad_);
+    } else {
+        bar_.Place(0, 0, 0, 0, 0, 0);  // no box, no bar
+    }
+}
+
+bool SentList::SetScroll(float y) {
+    y = std::clamp(y, 0.0f, MaxScroll());
+    if (y == text_scroll) return false;
+    text_scroll = y;
+    if (on_scroll) on_scroll(text_scroll);
+    return true;
 }
 
 void SentList::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
@@ -541,11 +580,7 @@ std::vector<Widget*> SentList::Buttons() const {
 
 bool SentList::OnWheel(D2D1_POINT_2F pt, float delta) {
     if (!visible || !PointIn(box_, pt) || MaxScroll() <= 0) return false;
-    const float next = std::clamp(text_scroll - delta * 40.0f * s_, 0.0f, MaxScroll());
-    if (next == text_scroll) return false;  // at the end: the page takes it
-    text_scroll = next;
-    if (on_scroll) on_scroll(text_scroll);
-    return true;
+    return SetScroll(text_scroll - delta * 40.0f * s_);  // false at the end: the page takes it
 }
 
 CursorKind SentList::CursorAt(D2D1_POINT_2F pt) const {
@@ -557,6 +592,11 @@ CursorKind SentList::CursorAt(D2D1_POINT_2F pt) const {
 }
 
 bool SentList::OnMouseMove(D2D1_POINT_2F pt) {
+    float y = text_scroll;
+    if (bar_.Drag(pt, y)) {
+        SetScroll(y);
+        return true;
+    }
     const bool b = RouteMove(Buttons(), pt);
     int h = -1;
     for (size_t i = 0; i < rows_.size(); ++i)
@@ -567,6 +607,10 @@ bool SentList::OnMouseMove(D2D1_POINT_2F pt) {
 }
 
 bool SentList::OnMouseDown(D2D1_POINT_2F pt) {
+    if (float y = text_scroll; visible && bar_.Press(pt, y)) {
+        SetScroll(y);
+        return true;
+    }
     if (RouteDown(Buttons(), pt)) return true;
     for (size_t i = 0; i < rows_.size(); ++i)
         if (PointIn(rows_[i], pt) && on_toggle) {
@@ -577,7 +621,11 @@ bool SentList::OnMouseDown(D2D1_POINT_2F pt) {
     return false;
 }
 
-bool SentList::OnMouseUp(D2D1_POINT_2F pt) { return RouteUp(Buttons(), pt); }
+bool SentList::OnMouseUp(D2D1_POINT_2F pt) {
+    if (!bar_.Release()) return RouteUp(Buttons(), pt);
+    OnMouseMove(pt);  // no button saw the press; hover picks up where the pointer is
+    return true;
+}
 bool SentList::OnKeyDown(UINT vk) { return RouteKey(Buttons(), vk); }
 bool SentList::QueryTooltip(std::wstring* text, D2D1_POINT_2F* anchor) const { return RouteTooltip(Buttons(), text, anchor); }
 

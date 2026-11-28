@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ombra-ui/ui/layout.h"
+#include "ombra-ui/ui/scroll_bar.h"
 #include "ombra-ui/ui/theme.h"
 #include <cstdint>
 #include <functional>
@@ -172,6 +173,9 @@ public:
     bool OnMouseUp(D2D1_POINT_2F pt) override;
     bool OnKeyDown(UINT vk) override;
     void OnMouseWheel(float delta);
+
+private:
+    ScrollBar bar_;  // placed by Draw, in viewport coordinates (before scroll_y)
 };
 
 // Button labels for a modal. An empty `cancel` makes it a one-button acknowledgment: no cancel

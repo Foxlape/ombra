@@ -223,6 +223,7 @@ private:
     enum class Sort { Newest, Oldest, Largest, Longest, Game } sort_ = Sort::Newest;
     float        scroll_y_ = 0.0f;
     float        content_h_ = 0.0f;
+    ScrollBar    bar_;                 // the grid's, placed by Draw
     int          hover_tile_ = -1;
     ItemFade     tile_fade_;
 

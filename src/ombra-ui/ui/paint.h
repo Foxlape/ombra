@@ -14,6 +14,16 @@ namespace ombra_ui::paint {
 
 using Microsoft::WRL::ComPtr;
 
+// A scrolling view's thumb along its track: `view_h` from `top` shows part of `content_h`; never
+// shorter than `min_h`. `h` is 0 when it all fits (no thumb). ScrollThumb draws it, ScrollBar
+// (ui/scroll_bar.h) drags it: one formula, so the press lands on what is drawn.
+struct ThumbSpan { float y = 0, h = 0; };
+inline ThumbSpan ScrollThumbSpan(float top, float view_h, float content_h, float scroll_y, float min_h) {
+    if (content_h <= view_h + 1.0f) return {};
+    const float h = (std::max)(min_h, view_h * view_h / content_h);
+    return {top + (view_h - h) * std::clamp(scroll_y / (content_h - view_h), 0.0f, 1.0f), h};
+}
+
 // One draw call's context: the dc, the tokens, the DPI scale and the disabled fade (everything a
 // disabled control draws is at 40%).
 struct Paint {
@@ -123,10 +133,10 @@ struct Paint {
     // A scrolling view's thumb: a 4 DIP pill centred on x `cx`, sized and placed by how much of
     // `content_h` the `view_h` from `top` shows. Nothing when it all fits.
     void ScrollThumb(float cx, float top, float view_h, float content_h, float scroll_y) const {
-        if (content_h <= view_h + 1.0f) return;
-        const float w = 4 * s, h = (std::max)(t.size.control_xs() * s, view_h * view_h / content_h);
-        const float y = top + (view_h - h) * std::clamp(scroll_y / (content_h - view_h), 0.0f, 1.0f);
-        Fill(D2D1::RectF(cx - w * 0.5f, y, cx + w * 0.5f, y + h), w * 0.5f, t.color.line_strong);
+        const ThumbSpan k = ScrollThumbSpan(top, view_h, content_h, scroll_y, t.size.control_xs() * s);
+        if (k.h <= 0) return;
+        const float w = 4 * s;
+        Fill(D2D1::RectF(cx - w * 0.5f, k.y, cx + w * 0.5f, k.y + k.h), w * 0.5f, t.color.line_strong);
     }
 };
 

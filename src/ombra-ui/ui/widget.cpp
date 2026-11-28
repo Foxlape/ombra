@@ -301,8 +301,9 @@ void ScrollAreaWidget::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dp
 
     // Centred in the strip the page leaves free on its right.
     const paint::Paint p{dc, theme, dpi_scale};
-    p.ScrollThumb(bounds.right - scrollbar_room_dip * 0.5f * dpi_scale, bounds.top, bounds.bottom - bounds.top, content_height,
-                  scroll_y);
+    const float half = scrollbar_room_dip * 0.5f * dpi_scale, cx = bounds.right - half;
+    p.ScrollThumb(cx, bounds.top, bounds.bottom - bounds.top, content_height, scroll_y);
+    bar_.Place(cx, bounds.top, bounds.bottom - bounds.top, content_height, theme.size.control_xs() * dpi_scale, half);
 }
 
 bool ScrollAreaWidget::HitTest(D2D1_POINT_2F pt) const {
@@ -310,6 +311,7 @@ bool ScrollAreaWidget::HitTest(D2D1_POINT_2F pt) const {
 }
 
 bool ScrollAreaWidget::OnMouseMove(D2D1_POINT_2F pt) {
+    if (bar_.Drag(pt, scroll_y)) return true;  // the button is held on the bar: nothing else hovers
     D2D1_POINT_2F adj_pt = pt;
     adj_pt.y += scroll_y;
     for (auto& child : children) {
@@ -321,6 +323,7 @@ bool ScrollAreaWidget::OnMouseMove(D2D1_POINT_2F pt) {
 // Mouse and key routing walks a copy: a control's change can rebuild the page under it (every
 // staged settings edit does), which would free the card mid-call and invalidate the loop.
 bool ScrollAreaWidget::OnMouseDown(D2D1_POINT_2F pt) {
+    if (visible && bar_.Press(pt, scroll_y)) return true;
     D2D1_POINT_2F adj_pt = pt;
     adj_pt.y += scroll_y;
     const auto kids = children;
@@ -331,6 +334,10 @@ bool ScrollAreaWidget::OnMouseDown(D2D1_POINT_2F pt) {
 }
 
 bool ScrollAreaWidget::OnMouseUp(D2D1_POINT_2F pt) {
+    if (bar_.Release()) {  // the bar's press: no control saw it, none gets its release
+        OnMouseMove(pt);   // hover picks up where the pointer is now
+        return false;
+    }
     D2D1_POINT_2F adj_pt = pt;
     adj_pt.y += scroll_y;
     const auto kids = children;

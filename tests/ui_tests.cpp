@@ -289,6 +289,31 @@ JsonValue DefaultConfigJson() {
 
 }  // namespace
 
+TEST_CASE("ui: a scrollbar's thumb drags, its track pages, and both stop at the ends") {
+    using namespace ombra_ui;
+    // A 100 px track over 400 px of content: a 25 px thumb with 75 px of travel for 300 px of scroll.
+    ScrollBar bar;
+    bar.Place(10, 0, 100, 400, 20, 5);
+    float y = 0;
+    CHECK_FALSE(bar.Press(D2D1::Point2F(30, 10), y));  // beside the strip
+    REQUIRE(bar.Press(D2D1::Point2F(10, 10), y));      // on the thumb
+    CHECK(bar.Dragging());
+    CHECK(bar.Drag(D2D1::Point2F(10, 40), y));  // 30 px of thumb is 120 px of scroll
+    CHECK(y == doctest::Approx(120.0f));
+    CHECK(bar.Drag(D2D1::Point2F(10, -500), y));  // past the window's top, as a captured drag goes
+    CHECK(y == 0.0f);
+    CHECK(bar.Release());
+    CHECK_FALSE(bar.Drag(D2D1::Point2F(10, 90), y));
+    REQUIRE(bar.Press(D2D1::Point2F(10, 90), y));  // below the thumb: one view down
+    CHECK(y == doctest::Approx(100.0f));
+    CHECK_FALSE(bar.Dragging());
+    y = 290;
+    REQUIRE(bar.Press(D2D1::Point2F(10, 5), y));  // above it: one view up
+    CHECK(y == doctest::Approx(190.0f));
+    bar.Place(10, 0, 100, 90, 20, 5);  // it all fits: no thumb, no bar
+    CHECK_FALSE(bar.Press(D2D1::Point2F(10, 50), y));
+}
+
 TEST_CASE("ui: an edit made while a Save is on its way stays staged") {
     FakeScreenHost host;
     host.defer_set_config_replies = true;

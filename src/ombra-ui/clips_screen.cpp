@@ -1300,6 +1300,7 @@ void ClipsScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_sca
             p.Text(L"Saved replays show up here.", TypeRole::Caption,
                    D2D1::RectF(bounds_.left, cy + lb, bounds_.right, cy + lb + LineHeight(TypeRole::Caption) * s), c.text3,
                    {TextAlign::Center});
+            bar_.Place(0, 0, 0, 0, 0, 0);  // no grid, no bar
             return;
         }
 
@@ -1368,9 +1369,12 @@ void ClipsScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_sca
         }
         dc->PopAxisAlignedClip();
 
-        // Scrollbar when the grid overflows, centred in the card padding beside it.
-        p.ScrollThumb(grid_rect_.right + z.card_padding() * s * 0.5f, grid_rect_.top, grid_rect_.bottom - grid_rect_.top,
-                      content_h_, scroll_y_);
+        // Scrollbar when the grid overflows, centred in the card padding beside it; that strip
+        // takes presses.
+        const float half = z.card_padding() * s * 0.5f;
+        p.ScrollThumb(grid_rect_.right + half, grid_rect_.top, grid_rect_.bottom - grid_rect_.top, content_h_, scroll_y_);
+        bar_.Place(grid_rect_.right + half, grid_rect_.top, grid_rect_.bottom - grid_rect_.top, content_h_,
+                   z.control_xs() * s, half);
         return;
     }
 
@@ -1655,6 +1659,10 @@ ClipsScreen::Hit ClipsScreen::HitAt(D2D1_POINT_2F pt) const {
 bool ClipsScreen::OnMouseMove(D2D1_POINT_2F pt) {
     bool rep = false;
     for (Control* b : Buttons()) rep |= b->OnMouseMove(pt);
+    if (selected_ < 0 && bar_.Drag(pt, scroll_y_)) {
+        hover_tile_ = -1;
+        return true;
+    }
     if (selected_ >= 0 && drag_ != Drag::None) {
         const double t = TimelineTime(pt.x);
         const double dur = clips_[selected_].duration_s;
@@ -1710,6 +1718,7 @@ bool ClipsScreen::OnMouseDown(D2D1_POINT_2F pt) {
         for (Control* b : Buttons()) {
             if (b->OnMouseDown(pt)) return true;
         }
+        if (bar_.Press(pt, scroll_y_)) return true;
         const Hit h = HitAt(pt);
         if (h.kind == Hit::Tile) {
             const std::vector<int> vis = Visible();
@@ -1751,6 +1760,7 @@ bool ClipsScreen::OnMouseDown(D2D1_POINT_2F pt) {
 bool ClipsScreen::OnMouseUp(D2D1_POINT_2F pt) {
     bool released = false;
     for (Control* b : Buttons()) released |= b->OnMouseUp(pt);
+    released |= bar_.Release();
     if (drag_ == Drag::None) {
         if (released && host_) host_->RequestRepaint();
         return released;
