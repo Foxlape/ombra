@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-os="win">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>Ombra · Lightweight instant replay and recording for Windows</title>
+<meta name="description" content="Free, open-source instant replay for Windows 11. Ombra keeps the last minutes of your screen and sound, encoded on your GPU: one key saves a clip, another records.">
+<link rel="canonical" href="https://zyrecx.github.io/ombra/">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ombra">
+<meta property="og:title" content="Ombra · Lightweight instant replay and recording for Windows">
+<meta property="og:description" content="Free, open-source instant replay for Windows 11. Ombra keeps the last minutes of your screen and sound, encoded on your GPU: one key saves a clip, another records.">
+<meta property="og:url" content="https://zyrecx.github.io/ombra/">
+<meta property="og:image" content="https://zyrecx.github.io/ombra/img/og.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="Ombra: instant replay and recording for Windows">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Ombra", "url": "https://zyrecx.github.io/ombra/", "description": "Free, open-source instant replay for Windows 11. Ombra keeps the last minutes of your screen and sound, encoded on your GPU: one key saves a clip, another records.", "applicationCategory": "MultimediaApplication", "operatingSystem": "Windows 11", "image": "https://zyrecx.github.io/ombra/img/og.png", "downloadUrl": "https://github.com/Zyrecx/ombra/releases/latest", "license": "https://www.gnu.org/licenses/gpl-3.0.html", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}</script>
+<script>
+// Before first paint: the visitor's theme (their pick, else the system's) and whether this is
+// Windows (installer buttons) or not (phones, tablets, Macs: "Get it on your PC").
+(() => {
+  const d = document.documentElement;
+  let pick = null; try { pick = localStorage.getItem('ombra-theme'); } catch (_) {}
+  d.dataset.theme = pick === 'light' || pick === 'dark' ? pick : (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  const uad = navigator.userAgentData;
+  d.dataset.os = (uad && uad.platform ? uad.platform === 'Windows' : /Windows NT/.test(navigator.userAgent)) ? 'win' : 'other';
+  d.classList.add('js');
+})();
+</script>
+<link rel="preload" href="fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/inter-600.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="main.js" defer></script>
+</head>
+<body>
+<div class="screen" aria-hidden="true" id="screen"><div class="band one"><div class="strip wide"></div></div><div class="band tall top"><div class="strip"></div></div><div class="band tall bot"><div class="strip rev"></div></div></div>
+<div class="frame" aria-hidden="true"></div>
+<a class="brand" href="#" data-top aria-label="Ombra, back to the top"><i class="ring"></i>OMBRA</a>
+<div class="pill tools">
+  <button class="theme" data-theme-toggle aria-label="Switch light or dark"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor"/></svg></button>
+  <a href="https://github.com/Zyrecx/ombra" aria-label="Ombra on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path id="gh" fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>
+</div>
+
+<header class="att t hero" id="hero">
+  <div class="rows">
+    <div class="full"><div>
+      <div class="status"><i></i>Free · open source · Windows 11</div>
+      <h1>Lightweight instant replay <span>and recording for Windows.</span></h1>
+      <p class="sub">Ombra keeps the last minutes of your screen and sound, encoded on your GPU. One key saves them as a clip; another records until you stop, even from before you pressed it.</p>
+      <div class="cta only-win">
+        <a class="btn primary" href="https://github.com/Zyrecx/ombra/releases/latest/download/Ombra-Setup.exe"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg>Download for Windows <small>4.4 MB</small></a>
+        <a class="btn ghost" href="#get">More ways to install</a>
+      </div>
+      <div class="cta only-other"><a class="btn primary" href="#get">Get it on your PC</a></div>
+      <div class="try">
+        <div class="keys" data-keys data-game="Deadlock" data-last="2 min"><span class="lbl only-win">Press</span><button class="key" data-save>Alt</button><button class="key" data-save>F10</button><span class="rest"><span class="only-win">to save what just happened</span><span class="only-other">saves what just happened, on your PC</span></span></div>
+        <div class="hint only-win">Try it: press or click the keys</div>
+      </div>
+    </div></div>
+    <div class="mini" inert><div>
+      <a class="home" href="#" data-top aria-label="Back to the top"><i class="ring sm"></i><b>Ombra</b></a><span>Instant replay and recording for Windows</span>
+      <div class="tools">
+        <button class="theme" data-theme-toggle aria-label="Switch light or dark"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor"/></svg></button>
+        <a href="https://github.com/Zyrecx/ombra" aria-label="Ombra on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><use href="#gh"/></svg></a>
+      </div>
+      <a class="btn primary sm only-win" href="https://github.com/Zyrecx/ombra/releases/latest/download/Ombra-Setup.exe">Download</a>
+      <a class="btn primary sm only-other" href="#get">Get it on your PC</a>
+    </div></div>
+  </div>
+</header>
+
+<main>
+  <div class="spacer"></div>
+
+  <section class="att l drawer" id="buffer"><div class="pad">
+    <div class="kicker">The buffer</div>
+    <h2>A rolling buffer of your screen and sound. <span>Your clip is already there.</span></h2>
+    <div class="strip-wrap">
+      <div class="strip" id="strip"></div>
+      <div class="now"></div>
+    </div>
+    <div class="axis"><span>−3 min</span><span>−2 min</span><span>−1 min</span><span></span></div>
+    <div class="press keys" data-keys data-game="VALORANT" data-last="3 min"><button class="key" data-save>Alt</button><button class="key" data-save>F10</button><span class="rest">saves all of it, without leaving the game</span></div>
+    <p class="note">As long as you like, from a few seconds to 30 minutes, in memory or on disk.</p>
+  </div></section>
+
+  <section class="att r drawer" id="record"><div class="pad">
+    <div class="kicker">Recording</div>
+    <h2>Record until you stop. <span>It can start before you pressed.</span></h2>
+    <div class="rec-wrap">
+      <div class="rstrip" id="rstrip"></div>
+      <div class="rbar"><i class="rdot"></i><span>Recording</span></div>
+      <div class="now rnow"></div>
+      <i class="rpin" title="Alt F10 during the recording: a clip, and a marker here"></i>
+    </div>
+    <div class="raxis"><span class="a1">Starts 30 s back</span><span class="a2">You press record</span><span class="a3">until you stop</span></div>
+    <div class="press keys" data-rkeys><button class="key" data-record>Alt</button><button class="key" data-record>F9</button><span class="rest">starts and stops it, or click Record in the overlay</span></div>
+    <div class="points">
+      <div><b>One encode</b><span>The recording writes the stream the buffer already holds, so it costs no second encode.</span></div>
+      <div><b>Clips keep working</b><span>Alt F10 still saves a clip while you record, and marks the moment in the recording.</span></div>
+      <div><b>Survives a crash</b><span>If your PC crashes or loses power, the recording is kept. Ombra turns it into a normal MP4 the next time it starts.</span></div>
+    </div>
+  </div></section>
+
+  <section id="app" aria-labelledby="app-h" aria-roledescription="carousel">
+    <h2 class="sr" id="app-h">The app</h2>
+    <div class="track" tabindex="0" aria-label="Screens of the app. Arrow keys move between them.">
+      <div class="slide on" role="group" aria-roledescription="slide" aria-label="1 of 6" data-title="Alt + Z opens it over your game." data-cap="Replay, record and your clips, one key away. The game keeps running underneath."><img class="shot on-dark" src="img/app/home-dark.webp" srcset="img/app/home-dark-sm.webp 1000w, img/app/home-dark.webp 2000w" sizes="(max-width: 900px) 100vw, 1080px" width="1654" height="750" alt="Alt + Z opens it over your game." decoding="async"><img class="shot on-light" src="img/app/home-light.webp" srcset="img/app/home-light-sm.webp 1000w, img/app/home-light.webp 2000w" sizes="(max-width: 900px) 100vw, 1080px" width="1654" height="750" alt="Alt + Z opens it over your game." decoding="async"></div>
+      <div class="slide" role="group" aria-roledescription="slide" aria-label="2 of 6" data-title="Every clip, sorted by game." data-cap="Your clips without leaving the game, newest first, in a folder per game."><img class="shot on-dark" src="img/app/clips-dark.webp" srcset="img/app/clips-dark-sm.webp 1000w, img/app/clips-dark.webp 2000w" sizes="(max-width: 900px) 100vw, 1080px" width="2000" height="1388" alt="Every clip, sorted by game." decoding="async"><img class="shot on-light" src="img/app/clips-light.webp" srcset="img/app/clips-light-sm.webp 1000w, img/app/clips-light.webp 2000w" sizes="(max-width: 900px) 100vw, 1080px" width="2000" height="1388" alt="Every clip, sorted by game." decoding="async"></div>
+      <div class="slide" role="group" aria-roledescription="slide" aria-label="3 of 6" data-title="Trim to the exact frame." data-cap="Play, step a frame, set the start and end, save. All in the overlay."><img class="shot on-dark" src="img/app/player-dark.webp" srcset="img/app/player-dark-sm.webp 1000w, img/app/player-dark.webp 2000w" sizes="(max-width: 900px) 100vw, 1080px" width="2000" height="1153" alt="Trim to the exact frame." loading="lazy" decoding="async"><img class="shot on-light" src="img/app/player-light.webp" srcset="img/app/player-light-sm.webp 1000w, img/app/player-light.webp 2000w" sizes="(max-width: 900px) 100vw, 1080px" width="2000" height="1153" alt="Trim to the exact frame." loading="lazy" decoding="async"></div>
+      <div class="slide" role="group" aria-roledescription="slide" aria-label="4 of 6" data-title="The first run picks settings for your PC." data-cap="Keep them or change any row."><img class="shot on-dark" src="img/app/setup-dark.webp" srcset="img/app/setup-dark-sm.webp 1000w, img/app/setup-dark.webp 2000w" sizes="(max-width: 900px) 100vw, 1080px" width="2000" height="1128" alt="The first run picks settings for your PC." loading="lazy" decoding="async"><img class="shot on-light" src="img/app/setup-light.webp" srcset="img/app/setup-light-sm.webp 1000w, img/app/setup-light.webp 2000w" sizes="(max-width: 900px) 100vw, 1080px" width="2000" height="1128" alt="The first run picks settings for your PC." loading="lazy" decoding="async"></div>
+      <div class="slide" role="group" aria-roledescription="slide" aria-label="5 of 6" data-title="Record the displays you pick." data-cap="Laid out as they sit on your desk."><img class="shot on-dark" src="img/app/capture-dark.webp" srcset="img/app/capture-dark-sm.webp 1000w, img/app/capture-dark.webp 2000w" sizes="(max-width: 900px) 100vw, 1080px" width="2000" height="1128" alt="Record the displays you pick." loading="lazy" decoding="async"><img class="shot on-light" src="img/app/capture-light.webp" srcset="img/app/capture-light-sm.webp 1000w, img/app/capture-light.webp 2000w" sizes="(max-width: 900px) 100vw, 1080px" width="2000" height="1128" alt="Record the displays you pick." loading="lazy" decoding="async"></div>
+      <div class="slide" role="group" aria-roledescription="slide" aria-label="6 of 6" data-title="Twelve themes, or your own." data-cap="Catppuccin, Nord, Dracula, Gruvbox and Rosé Pine among them, or follow Windows&#x27; light or dark mode."><img class="shot on-dark" src="img/app/themes-dark.webp" srcset="img/app/themes-dark-sm.webp 1000w, img/app/themes-dark.webp 2000w" sizes="(max-width: 900px) 100vw, 1080px" width="2000" height="1128" alt="Twelve themes, or your own." loading="lazy" decoding="async"><img class="shot on-light" src="img/app/themes-light.webp" srcset="img/app/themes-light-sm.webp 1000w, img/app/themes-light.webp 2000w" sizes="(max-width: 900px) 100vw, 1080px" width="2000" height="1128" alt="Twelve themes, or your own." loading="lazy" decoding="async"></div>
+    </div>
+    <div class="cap"><div class="txt" aria-live="polite"><p class="g-title">Alt + Z opens it over your game.</p><p class="g-cap">Replay, record and your clips, one key away. The game keeps running underneath.</p></div>
+      <div class="nav"><button class="arrow prev" aria-label="Previous screen" disabled><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg></button>
+      <div class="dots"><button aria-label="Alt + Z opens it over your game." class="on" aria-current="true"></button><button aria-label="Every clip, sorted by game."></button><button aria-label="Trim to the exact frame."></button><button aria-label="The first run picks settings for your PC."></button><button aria-label="Record the displays you pick."></button><button aria-label="Twelve themes, or your own."></button></div>
+      <button class="arrow next" aria-label="Next screen"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button></div></div>
+  </section>
+
+  <section class="att l drawer" id="facts"><div class="pad">
+    <div class="kicker">What it costs</div>
+    <div class="facts">
+      <div><b>4.4 MB</b><span>A native app. No browser engine, .NET or OBS runtime inside.</span></div>
+      <div><b>0.4%</b><span>of the CPU while it buffers a game. Median over 16 hours of play.</span></div>
+      <div><b>1 frame</b><span>Trims land on the exact frame, in the overlay, without leaving the game.</span></div>
+    </div>
+  </div></section>
+
+  <section class="att r drawer" id="get"><div class="pad get">
+    <div>
+      <div class="kicker">Download</div>
+      <h2>Get Ombra</h2>
+      <div class="only-win">
+        <a class="btn primary" href="https://github.com/Zyrecx/ombra/releases/latest/download/Ombra-Setup.exe"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg>Download for Windows <small>4.4 MB</small></a>
+        <div class="meta">Windows 11 · NVIDIA, AMD or CPU encoding · GPL-3.0</div>
+        <p class="smart">Builds aren't code-signed, so Windows may say it protected your PC. Choose <b>More info</b>, then <b>Run anyway</b>.</p>
+      </div>
+      <div class="phone only-other">
+        <p>Ombra is a Windows app. Open this page on your PC:</p>
+        <div class="addr">zyrecx.github.io/ombra</div>
+        <button class="btn primary" data-send>Send to my PC</button>
+        <a class="anyway" href="https://github.com/Zyrecx/ombra/releases/latest/download/Ombra-Setup.exe">or download the installer anyway</a>
+      </div>
+    </div>
+    <div class="alts">
+      <div class="alt"><div><div class="lbl">PowerShell, no wizard</div><code>irm https://zyrecx.github.io/ombra/install.ps1 | iex</code></div><button data-copy="irm https://zyrecx.github.io/ombra/install.ps1 | iex">Copy</button></div>
+      <div class="alt"><div><div class="lbl">winget <span class="tag">in review</span></div><code>winget install Zyrecx.Ombra</code></div><button data-copy="winget install Zyrecx.Ombra">Copy</button></div>
+      <div class="alt"><div><div class="lbl">Scoop</div><code>scoop install zyrecx/ombra</code></div><button data-copy="scoop install zyrecx/ombra">Copy</button></div>
+      <div class="alt"><div><div class="lbl">Portable</div><code>Ombra-Portable.zip</code></div><a href="https://github.com/Zyrecx/ombra/releases/latest/download/Ombra-Portable.zip">Download</a></div>
+    </div>
+    <footer><span>Ombra · GPL-3.0</span><a href="https://github.com/Zyrecx/ombra">Source on GitHub</a><a href="https://github.com/Zyrecx/ombra/releases">Releases</a></footer>
+  </div></section>
+</main>
+
+<div class="att b toast" id="toast" role="status" aria-live="polite">
+  <div class="glow"><i></i></div>
+  <div><b>Clip saved</b><span>Last 2 min · Deadlock</span></div>
+  <div class="drain"></div>
+</div>
+</body>
+</html>
