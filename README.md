@@ -12,7 +12,7 @@
   <a href="../../releases/latest/download/Ombra-Setup.exe"><img src="docs/img/download-windows.svg" alt="Download for Windows" height="44"></a>
 </p>
 <p align="center">
-  <a href="../../releases/latest">Release notes</a> &nbsp;·&nbsp; <a href="#install">Other downloads</a>
+  <a href="https://zyrecx.github.io/ombra/">Website</a> &nbsp;·&nbsp; <a href="../../releases/latest">Release notes</a> &nbsp;·&nbsp; <a href="#install">Other downloads</a>
 </p>
 
 https://github.com/user-attachments/assets/8e14c6ab-7047-4224-b035-7f010acbc301
@@ -135,7 +135,7 @@ choose the folder and shortcuts, and keeps Ombra up to date.
 Or from PowerShell, without the wizard (installs to `%LOCALAPPDATA%\Programs\Ombra`):
 
 ```powershell
-irm https://github.com/Zyrecx/ombra/releases/latest/download/install.ps1 | iex
+irm https://zyrecx.github.io/ombra/install.ps1 | iex
 ```
 
 <details>
