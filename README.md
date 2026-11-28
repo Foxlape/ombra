@@ -5,7 +5,7 @@
 <h1 align="center">Ombra</h1>
 
 <p align="center">
-  <b>Lightweight instant replay for Windows.</b>
+  <b>Lightweight instant replay and recording for Windows.</b>
 </p>
 
 <p align="center">
@@ -18,8 +18,8 @@
 https://github.com/user-attachments/assets/8e14c6ab-7047-4224-b035-7f010acbc301
 
 Ombra keeps the last minutes of your screen and sound in a rolling buffer, encoded on your NVIDIA or
-AMD GPU or on the CPU. One key turns the buffer into a clip, another records until you stop, and
-the overlay lets you watch, trim and copy clips without leaving the game.
+AMD GPU or on the CPU. One key turns the buffer into a clip, another records until you stop, even
+from before you pressed it, and the overlay lets you watch, trim and copy clips without leaving the game.
 
 ## Why Ombra
 
@@ -29,6 +29,10 @@ the overlay lets you watch, trim and copy clips without leaving the game.
 - **Shows its cost.** Settings show what the buffer uses now, what it will use once full, and what
   a change would do, before you save it. Memory is taken only as footage arrives, and can be let
   go while no game runs.
+- **Recording that can start in the past.** Record until you stop, from up to 30 seconds before
+  you pressed, while the replay buffer keeps running. It writes the stream the buffer already
+  holds, so there's no second encode. If your PC crashes or loses power, Ombra turns the recording
+  into a normal MP4 the next time it starts.
 - **Frame-exact trims, in the overlay.** Watch a clip, step through it frame by frame, drag its
   ends and save. Cuts land on the exact frame; the GPU re-encodes the kept part in a second or two.
 - **Audio you can edit later.** Desktop, mic and chosen apps each on their own track, or grouped
