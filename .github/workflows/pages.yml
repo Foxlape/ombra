@@ -1,0 +1,57 @@
+# Publishes site/ to GitHub Pages (https://zyrecx.github.io/ombra/), with the latest release's
+# install.ps1 beside it so `irm https://zyrecx.github.io/ombra/install.ps1 | iex` installs the newest
+# build. Runs when the site changes and after each release.
+name: Pages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+  # A release published with GITHUB_TOKEN starts no `release` event, so follow the workflow instead.
+  workflow_run:
+    workflows:
+      - Release
+    types:
+      - completed
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Add the latest release's install script
+        run: |
+          cp -r site _site
+          if ! curl -fsSL --retry 3 -o _site/install.ps1 https://github.com/Zyrecx/ombra/releases/latest/download/install.ps1; then
+            echo "::warning::The latest release has no install.ps1; the site's PowerShell install line will 404."
+          fi
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
