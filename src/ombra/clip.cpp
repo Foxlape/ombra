@@ -115,7 +115,7 @@ std::shared_ptr<ClipSession> ClipSession::Open(SaveContext* ctx, const ClipReque
     const uint64_t estimate = (std::max)(pinned_bytes, static_cast<uint64_t>(rate * seconds));
     s->dest_ = PickClipPath(ctx, request.event_qpc, group_folder_name, request.title, ClipRoomNeeded(estimate), "clip");
     if (s->dest_.path.empty()) {
-        crash_upload::ReportError(crash_upload::ErrorKind::Save, "clip_no_room", "", "clip folder can't take the clip");
+        ReportNoRoom(s->dest_, "clip_no_room", "clip folder can't take the clip");
         return refuse(SaveOutcome::kFailed);
     }
 

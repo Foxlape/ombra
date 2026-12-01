@@ -24,6 +24,13 @@ size_t FirstCreatableDirOffset(const std::wstring& dir);
 // Whether a file of about `bytes` can go at `path`: creates its folder, checks the disk's room and
 // that the folder takes a new file. False is a removed drive, a full disk or a read-only folder.
 bool FolderTakesFile(const std::wstring& path, uint64_t bytes);
+// Why it doesn't, for an error report.
+struct FolderCheck {
+    std::string refusal;                  // "" when it takes the file, else "no_folder", "no_volume", "full", "not_writable"
+    uint64_t    free_bytes = UINT64_MAX;  // the volume's room; UINT64_MAX when it couldn't be read
+    DWORD       error      = 0;           // GetLastError of a "not_writable" probe
+};
+FolderCheck CheckFolder(const std::wstring& path, uint64_t bytes);
 
 // `path` if it can take the file, else `fallback` if that can (empty: no fallback), else empty.
 std::wstring PickWritablePath(const std::wstring& path, const std::wstring& fallback, uint64_t bytes);

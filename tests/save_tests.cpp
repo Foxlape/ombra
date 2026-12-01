@@ -983,6 +983,21 @@ TEST_CASE("PickWritablePath: the wanted folder, else the fallback, else nothing"
     CHECK_FALSE(std::filesystem::exists(good + L".probe"));
 }
 
+TEST_CASE("CheckFolder: says why a folder can't take a file, with the room it has") {
+    const std::wstring good = TestOutputPath(L"refusal\\good\\clip.mp4");
+    const std::string  dead_root = UnreachableRoot(L"refusal-blocker");
+    const FolderCheck  takes = CheckFolder(good, 1024);
+    CHECK(takes.refusal.empty());
+    CHECK(takes.free_bytes > 0);
+    CHECK(takes.free_bytes != UINT64_MAX);
+    const FolderCheck full = CheckFolder(good, UINT64_MAX);
+    CHECK(full.refusal == "full");
+    CHECK(full.free_bytes != UINT64_MAX);  // read before refusing
+    const FolderCheck missing = CheckFolder(std::wstring(dead_root.begin(), dead_root.end()) + L"\\clip.mp4", 1024);
+    CHECK(missing.refusal == "no_folder");
+    CHECK(missing.free_bytes == UINT64_MAX);  // unknown, never a 0 that reads as a full disk
+}
+
 TEST_CASE("save: an output folder that can't take the clip writes it to the fallback and says so") {
     SaveRig rig(L"fallback");
     FeedRecent(rig);

@@ -110,17 +110,29 @@ bool EnsureParentDir(const std::wstring& path) {
     return true;
 }
 
-bool FolderTakesFile(const std::wstring& path, uint64_t bytes) {
-    if (!EnsureParentDir(path)) return false;
+bool FolderTakesFile(const std::wstring& path, uint64_t bytes) { return CheckFolder(path, bytes).refusal.empty(); }
+
+FolderCheck CheckFolder(const std::wstring& path, uint64_t bytes) {
+    FolderCheck check;
+    auto        refuse = [&](const char* why) {
+        check.refusal = why;
+        return check;
+    };
+    if (!EnsureParentDir(path)) return refuse("no_folder");
     const std::wstring folder = path.substr(0, path.find_last_of(L"\\/") + 1);
-    ULARGE_INTEGER free_bytes{};
-    if (!GetDiskFreeSpaceExW(folder.empty() ? L"." : folder.c_str(), &free_bytes, nullptr, nullptr)) return false;
-    if (free_bytes.QuadPart < bytes) return false;
+    ULARGE_INTEGER free_now{};
+    if (!GetDiskFreeSpaceExW(folder.empty() ? L"." : folder.c_str(), &free_now, nullptr, nullptr))
+        return refuse("no_volume");
+    check.free_bytes = free_now.QuadPart;
+    if (free_now.QuadPart < bytes) return refuse("full");
     HANDLE probe = CreateFileW((path + L".probe").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-    if (probe == INVALID_HANDLE_VALUE) return false;
+    if (probe == INVALID_HANDLE_VALUE) {
+        check.error = GetLastError();
+        return refuse("not_writable");
+    }
     CloseHandle(probe);
-    return true;
+    return check;
 }
 
 std::wstring PickWritablePath(const std::wstring& path, const std::wstring& fallback, uint64_t bytes) {

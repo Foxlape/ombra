@@ -173,7 +173,7 @@ SaveOutcome DoSaveImpl(SaveContext* ctx, int64_t t_end, const std::wstring* grou
     const ClipDestination dest = PickClipPath(ctx, t_end, group_folder_name, L"", ClipRoomNeeded(save_bytes), "save");
     if (dest.path.empty()) {
         Log::Error("save: not saved, the footage stays in the buffer for a retry");
-        crash_upload::ReportError(crash_upload::ErrorKind::Save, "no_room", "", "save folder can't take the clip");
+        ReportNoRoom(dest, "no_room", "save folder can't take the clip");
         return SaveOutcome::kFailed;
     }
     const std::wstring& path = dest.path;
@@ -325,6 +325,10 @@ std::wstring ClipTitleForName(const std::wstring& title) {
     return name;
 }
 
+static std::string FreeMb(const FolderCheck& check) {
+    return check.free_bytes == UINT64_MAX ? "unknown" : std::to_string(check.free_bytes >> 20);
+}
+
 ClipDestination PickClipPath(SaveContext* ctx, int64_t t_end, const std::wstring* group_folder_name,
                              const std::wstring& title, uint64_t room_needed, const char* log_tag) {
     // Copied once: a settings Save can replace these while a save runs on its own thread.
@@ -378,20 +382,29 @@ ClipDestination PickClipPath(SaveContext* ctx, int64_t t_end, const std::wstring
     const std::wstring root = ResolveOutputRoot(output_root);
     ClipDestination dest;
     dest.path = templated ? templated_path(root, dest.reservation) : WithContainerExtension(ctx->out_path, ext);
-    if (FolderTakesFile(dest.path, room_needed)) return dest;
+    const FolderCheck main = CheckFolder(dest.path, room_needed);
+    if (main.refusal.empty()) return dest;
 
     const bool can_fall_back = templated && !ctx->fallback_root.empty() &&
                                _wcsicmp(ctx->fallback_root.c_str(), root.c_str()) != 0;
     std::wstring elsewhere;
     std::shared_ptr<void> elsewhere_reservation;
+    FolderCheck           fallback;
     if (can_fall_back) {
         elsewhere = templated_path(ctx->fallback_root, elsewhere_reservation);
-        if (!FolderTakesFile(elsewhere, room_needed)) elsewhere.clear();
+        fallback  = CheckFolder(elsewhere, room_needed);
+        if (!fallback.refusal.empty()) elsewhere.clear();
     }
     if (elsewhere.empty()) {
-        Log::Error("%s: \"%ls\" can't take this clip (drive missing, disk full or read-only)", log_tag,
-                   dest.path.c_str());
-        return {};
+        Log::Error("%s: \"%ls\" can't take this clip (%s %lu, %s MB free, %llu MB needed; fallback: %s)", log_tag,
+                   dest.path.c_str(), main.refusal.c_str(), main.error, FreeMb(main).c_str(),
+                   static_cast<unsigned long long>(room_needed >> 20),
+                   can_fall_back ? fallback.refusal.c_str() : "none");
+        ClipDestination none;
+        none.main         = main;
+        none.fallback     = fallback;
+        none.needed_bytes = room_needed;
+        return none;
     }
     Log::Warn("%s: \"%ls\" can't take this clip (drive missing, disk full or read-only); writing \"%ls\"",
               log_tag, dest.path.c_str(), elsewhere.c_str());
@@ -399,6 +412,22 @@ ClipDestination PickClipPath(SaveContext* ctx, int64_t t_end, const std::wstring
     dest.reservation = std::move(elsewhere_reservation);
     dest.fell_back   = true;
     return dest;
+}
+
+void ReportNoRoom(const ClipDestination& dest, const char* code, const char* detail) {
+    // Sizes in whole MB: enough to tell a full disk from a missing or read-only folder.
+    crash_upload::ErrorContext context = {{"refusal", dest.main.refusal},
+                                          {"free_mb", FreeMb(dest.main)},
+                                          {"needed_mb", std::to_string(dest.needed_bytes >> 20)}};
+    if (dest.main.error) context.push_back({"error", std::to_string(dest.main.error)});
+    if (dest.fallback.refusal.empty()) {
+        context.push_back({"fallback", "none"});
+    } else {
+        context.push_back({"fallback", dest.fallback.refusal});
+        context.push_back({"fallback_free_mb", FreeMb(dest.fallback)});
+        if (dest.fallback.error) context.push_back({"fallback_error", std::to_string(dest.fallback.error)});
+    }
+    crash_upload::ReportError(crash_upload::ErrorKind::Save, code, "", detail, std::nullopt, context);
 }
 
 std::wstring WithContainerExtension(const std::wstring& path, const std::wstring& ext) {

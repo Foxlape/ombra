@@ -3,6 +3,7 @@
 #pragma once
 
 #include "ombra/reconfig.h"
+#include "ombra/util.h"
 
 #include <cstdint>
 #include <functional>
@@ -57,7 +58,13 @@ struct ClipDestination {
     std::wstring          path;
     bool                  fell_back = false;
     std::shared_ptr<void> reservation;
+    // When no folder takes the clip (`path` empty): why each refused (`fallback` keeps an empty
+    // refusal when there was none to try) and what the clip needed.
+    FolderCheck main, fallback;
+    uint64_t    needed_bytes = 0;
 };
+// The error report for a clip, save or recording no folder takes, with `dest`'s reasons as context.
+void ReportNoRoom(const ClipDestination& dest, const char* code, const char* detail);
 // Moves `full` (ending in `ext`) to the first name neither on disk nor held by another save, clip
 // or recording (`_001` on), and holds it until the returned token is destroyed.
 std::shared_ptr<void> ReserveClipName(std::wstring& full, const std::wstring& ext);

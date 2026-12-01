@@ -142,8 +142,7 @@ std::shared_ptr<RecordingSession> RecordingSession::Open(SaveContext* ctx, const
     s->dest_ = PickClipPath(ctx, request.start_qpc, group_folder_name, request.title,
                             ClipRoomNeeded(static_cast<uint64_t>(rate * kRecordDiskReserveSeconds)), "recording");
     if (s->dest_.path.empty()) {
-        crash_upload::ReportError(crash_upload::ErrorKind::Save, "recording_no_room", "",
-                                  "recording folder can't take a recording");
+        ReportNoRoom(s->dest_, "recording_no_room", "recording folder can't take a recording");
         return refuse(SaveOutcome::kFailed);
     }
     return s;
