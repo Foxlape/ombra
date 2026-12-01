@@ -48,6 +48,27 @@ void WriteFile(const std::wstring& path, const std::string& bytes) {
 
 TEST_SUITE("diagnostics") {
 
+TEST_CASE("dump masking: names in UTF-16 anywhere, 8-bit only after \\Users\\ or when long, sizes kept") {
+    const auto utf16 = [](const std::wstring& s) {
+        return std::string(reinterpret_cast<const char*>(s.data()), s.size() * 2);
+    };
+    std::string dump = std::string("MDMP") + utf16(L"C:\\Users\\ANA\\app.dll") + '\x01' +  // odd alignment next
+                       utf16(L"host desktop-7q2.") + "C:/users/Ana/x C:\\USERS\\ana.silva\\y" +
+                       " banana DESKTOP-7Q2 Al" + utf16(L"Al") +
+                       // Part of a longer word or file name: kept, in either width.
+                       utf16(L" ana32.dll C:\\Users\\Analytics\\ ") + " C:\\Users\\Analytics\\ ";
+    const size_t size = dump.size();
+    CHECK(MaskNamesInDump(dump, Names()) == 5);
+    CHECK(dump.size() == size);
+    CHECK(dump.find(utf16(L"C:\\Users\\___\\app.dll")) != std::string::npos);
+    CHECK(dump.find(utf16(L"host ___________.")) != std::string::npos);
+    CHECK(dump.find("C:/users/___/x C:\\USERS\\_________\\y") != std::string::npos);
+    CHECK(dump.find(" banana ___________ Al") != std::string::npos);  // "ana" inside a word, unanchored: kept
+    CHECK(dump.find(utf16(L"Al")) != std::string::npos);  // under 3 characters: never
+    CHECK(dump.find(utf16(L" ana32.dll C:\\Users\\Analytics\\ ")) != std::string::npos);
+    CHECK(dump.find(" C:\\Users\\Analytics\\ ") != std::string::npos);
+}
+
 TEST_CASE("scrub: a «» span is redacted to the line's last », unclosed or multi-line ones are left alone") {
     const ScrubContext none;
     ExpectScrub("capture target window  Code.exe  «secret.txt - Visual Studio Code»", none, "capture target window  Code.exe  «redacted»");

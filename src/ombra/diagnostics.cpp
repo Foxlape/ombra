@@ -177,8 +177,9 @@ constexpr const char* kReadme =
     "window titles, device names and your user and computer names are replaced. Exe, clip and GPU\r\n"
     "names are kept.\r\n"
     "\r\n"
-    "crashes/*.dmp are memory snapshots of a crashed Ombra process. They can't be scrubbed and may\r\n"
-    "hold paths or window titles. Delete them before sharing if that matters to you.\r\n";
+    "crashes/*.dmp are memory snapshots of a crashed Ombra process. Your user and computer names are\r\n"
+    "masked in them where they're found (in folder paths, for one), but the rest can't be scrubbed:\r\n"
+    "they may hold other folder names or window titles. Delete them before sharing if that matters to you.\r\n";
 
 }  // namespace
 
@@ -227,6 +228,79 @@ std::string ScrubText(std::string_view text, const ScrubContext& ctx) {
         out.push_back(text[i++]);
     }
     return ReplaceNames(out, ctx);
+}
+
+namespace {
+
+wchar_t FoldAscii(wchar_t c) { return c >= L'A' && c <= L'Z' ? static_cast<wchar_t>(c - L'A' + L'a') : c; }
+
+// Whether `units` (code units of `width` bytes, little-endian) sit at `at` in `bytes`, ASCII
+// letters in any case.
+bool UnitsAt(const std::string& bytes, size_t at, const std::wstring& units, size_t width) {
+    if (at + units.size() * width > bytes.size()) return false;
+    for (size_t k = 0; k < units.size(); ++k) {
+        const auto* p    = reinterpret_cast<const unsigned char*>(bytes.data() + at + k * width);
+        const wchar_t c  = width == 2 ? static_cast<wchar_t>(p[0] | (p[1] << 8)) : static_cast<wchar_t>(p[0]);
+        if (FoldAscii(c) != FoldAscii(units[k])) return false;
+    }
+    return true;
+}
+
+// Whether the unit at `at` (of `width` bytes) could continue a name: a letter, digit or non-ASCII.
+// Out of range counts as not, so a name at either end of the dump still matches.
+bool NameUnitAt(const std::string& bytes, size_t at, size_t width) {
+    if (at + width > bytes.size()) return false;
+    const auto*   p = reinterpret_cast<const unsigned char*>(bytes.data() + at);
+    const wchar_t c = width == 2 ? static_cast<wchar_t>(p[0] | (p[1] << 8)) : static_cast<wchar_t>(p[0]);
+    return c >= 0x80 || (c >= L'0' && c <= L'9') || (FoldAscii(c) >= L'a' && FoldAscii(c) <= L'z');
+}
+
+// A whole name, not part of a longer word: "user" in "\Users\user\" but not in "user32.dll".
+bool WholeNameAt(const std::string& bytes, size_t at, size_t units, size_t width) {
+    return (at < width || !NameUnitAt(bytes, at - width, width)) && !NameUnitAt(bytes, at + units * width, width);
+}
+
+void Mask(std::string& bytes, size_t at, size_t units, size_t width) {
+    for (size_t k = 0; k < units; ++k) {
+        bytes[at + k * width] = '_';
+        if (width == 2) bytes[at + k * width + 1] = 0;
+    }
+}
+
+}  // namespace
+
+size_t MaskNamesInDump(std::string& dump, const ScrubContext& ctx) {
+    static const std::wstring kUsersBack = L"\\users\\", kUsersFwd = L"/users/";
+    size_t                    masked     = 0;
+    auto                      names      = ctx.names;  // longest first, as ScrubText: "ana.silva" before "ana"
+    std::stable_sort(names.begin(), names.end(), [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
+    for (const auto& entry : names) {
+        if (entry.first.size() < 3) continue;  // as ScrubText
+        const std::wstring wide = WideFromUtf8(entry.first);
+        if (wide.size() < 3) continue;
+        // UTF-16: anywhere, at either byte parity (a dump's strings aren't always 2-aligned).
+        for (size_t i = 0; i + wide.size() * 2 <= dump.size(); ++i) {
+            if (FoldAscii(static_cast<unsigned char>(dump[i])) != FoldAscii(wide[0]) && wide[0] < 0x80) continue;
+            if (!UnitsAt(dump, i, wide, 2) || !WholeNameAt(dump, i, wide.size(), 2)) continue;
+            Mask(dump, i, wide.size(), 2);
+            i += wide.size() * 2 - 1;
+            ++masked;
+        }
+        // 8-bit: the UTF-8 bytes, as one unit each.
+        std::wstring narrow;
+        for (unsigned char c : entry.first) narrow.push_back(static_cast<wchar_t>(c));
+        const bool bare = narrow.size() >= 8;
+        for (size_t i = 0; i + narrow.size() <= dump.size(); ++i) {
+            if (FoldAscii(static_cast<unsigned char>(dump[i])) != FoldAscii(narrow[0])) continue;
+            const bool anchored = i >= 7 && (UnitsAt(dump, i - 7, kUsersBack, 1) || UnitsAt(dump, i - 7, kUsersFwd, 1));
+            if (!(bare || anchored) || !UnitsAt(dump, i, narrow, 1) || !WholeNameAt(dump, i, narrow.size(), 1))
+                continue;
+            Mask(dump, i, narrow.size(), 1);
+            i += narrow.size() - 1;
+            ++masked;
+        }
+    }
+    return masked;
 }
 
 std::string SystemInfo() { return std::string("Ombra ") + AppVersion() + " (" + BuildCommit() + ")\n" + MachineInfo(); }
@@ -344,8 +418,11 @@ BundleResult WriteDiagnosticsBundle(const std::wstring& zip_path, const BundleOp
     const std::wstring crashes = data + L"\\crashes";
     for (const std::wstring& name : List(crashes, L"*.txt"))
         zip.Add("crashes/" + NarrowUtf8(name), ScrubText(ReadShared(crashes + L"\\" + name), ctx));
-    for (const std::wstring& name : List(crashes, L"*.dmp"))
-        zip.Add("crashes/" + NarrowUtf8(name), ReadShared(crashes + L"\\" + name));
+    for (const std::wstring& name : List(crashes, L"*.dmp")) {
+        std::string dump = ReadShared(crashes + L"\\" + name);
+        MaskNamesInDump(dump, ctx);
+        zip.Add("crashes/" + NarrowUtf8(name), dump);
+    }
     const std::wstring config = ConfigDirW() + L"\\config.json";
     if (GetFileAttributesW(config.c_str()) != INVALID_FILE_ATTRIBUTES)
         zip.Add("config.json", ScrubText(ReadShared(config), ctx));

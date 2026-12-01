@@ -34,8 +34,9 @@ understand what went wrong.
   build, your GPUs and their drivers, the settings you changed from the defaults as they were at the
   crash, what was being recorded (encoder, codec, size, frame rate, GPU name), the crashed thread's
   call stack (program file names and offsets), and up to 300 log lines before the crash. Also the
-  *minidump*, a snapshot of the crashed process's memory. It can't be cleaned like the text, so it
-  may hold a path or a window title. At most 5 crash reports a day.
+  *minidump*, a snapshot of the crashed process's memory. Your user and computer names are masked
+  where Ombra finds them in it (folder paths, for one) before it is sent, but the rest can't be
+  cleaned like the text, so it may hold another folder name or a window title. At most 5 crash reports a day.
 - **Error reports**, when something fails without crashing (a save, the encoder, capture, audio, an
   update, or Ombra ending without a clean exit): what failed as a fixed code, the GPU vendor
   involved, your Windows build and GPUs, and the log lines before it. An encoder failure also

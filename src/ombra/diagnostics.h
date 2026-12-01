@@ -28,6 +28,15 @@ ScrubContext MachineScrubContext();
 
 std::string ScrubText(std::string_view text, const ScrubContext& ctx);
 
+// Overwrites ctx's names in a minidump's bytes with '_' of the same length, so every stream offset
+// and size stays valid and the dump still opens and walks. UTF-16 text (module paths, Windows' own
+// strings) anywhere, ASCII case-insensitively; 8-bit text only right after "\Users\" or "/Users/",
+// or anywhere for a name of 8 bytes or more: a short name's bytes turn up by chance in code and data,
+// and masking those would corrupt what the dump is for. Only whole names: "user" in "\Users\user\",
+// never in "user32.dll". Best effort (an 8.3 alias or a bare short name in 8-bit text stays).
+// Returns how many it masked.
+size_t MaskNamesInDump(std::string& dump, const ScrubContext& ctx);
+
 // Ombra's version, the Windows build and each GPU with its driver.
 std::string SystemInfo();
 // SystemInfo without Ombra's version: a crash report names the crashed build in its release, and

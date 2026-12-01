@@ -241,11 +241,12 @@ Outcome UploadOne(const Dsn& dsn, const std::wstring& base, const ScrubContext& 
     const std::wstring dir   = crash::CrashesDir();
     const auto         crash = ParseCrashText(ReadFileBytes(dir + L"\\" + base + L".txt", kMaxCrashTextBytes));
     const std::wstring dump_path = dir + L"\\" + base + L".dmp";
-    const std::string  dump      = ReadFileBytes(dump_path, kMaxDumpBytes + 1);
+    std::string        dump      = ReadFileBytes(dump_path, kMaxDumpBytes + 1);
     if (!crash || dump.empty() || dump.size() > kMaxDumpBytes) {
         MarkDone(base, "dropped: unreadable or too large");
         return Outcome::Dropped;
     }
+    const size_t masked = MaskNamesInDump(dump, scrub);  // this copy only: the file on disk stays whole
 
     std::string day_log;
     if (const std::string date = DumpDate(base); !date.empty())
@@ -276,7 +277,8 @@ Outcome UploadOne(const Dsn& dsn, const std::wstring& base, const ScrubContext& 
     CreateDirectoryW(RecordsDir().c_str(), nullptr);
     const std::wstring record_path = RecordsDir() + L"\\" + WideFromUtf8(input.event_id) + L".txt";
     std::string        record = sent_records::kCrashTitle + input.event_id + "\n\nMinidump: " + name + " (" +
-                         std::to_string(dump.size()) + " bytes, a memory snapshot; not copied here)\n\nEvent:\n" + event +
+                         std::to_string(dump.size()) + " bytes, a memory snapshot; not copied here. Your user and " +
+                         "computer names were masked where found: " + std::to_string(masked) + " places)\n\nEvent:\n" + event +
                          "\n\nLog lines:\n" + log + "\n";
     if (!WriteFileBytes(record_path, record)) return Outcome::Retry;  // nothing is sent unrecorded
     PruneRecords();

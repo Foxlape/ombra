@@ -9,6 +9,7 @@
 
 #include "ombra/crash.h"
 #include "ombra/crash_upload.h"
+#include "ombra/diagnostics.h"
 #include "ombra/flight_recorder.h"
 #include "ombra/log.h"
 #include "ombra/paths.h"
@@ -375,6 +376,32 @@ TEST_CASE("crash: the report carries the context as at the crash and the faultin
     CHECK(SymFromAddrW(sym, kBase + caller, &disp, info));
     CHECK(std::wstring(info->Name).find(L"RunCrashChild") != std::wstring::npos);
     SymCleanup(sym);
+}
+
+TEST_CASE("crash: a real dump with the user's name masked still reads the same") {
+    const ChildRun run = RunChild("access-violation");
+    if (run.skipped) return;
+    REQUIRE(run.dumps.size() == 1);
+    const ScrubContext ctx = MachineScrubContext();
+    // The profile folder's name (the last "<user>" entry): the child's home is under %TEMP%, in the
+    // profile, so its paths hold it. Without that layout there is nothing to check.
+    std::wstring user;
+    for (const auto& [name, replacement] : ctx.names)
+        if (replacement == "<user>") user = WideFromUtf8(name);
+    std::string       dump = ReadAll(run.dumps[0]);
+    const std::string user16(reinterpret_cast<const char*>(user.data()), user.size() * 2);
+    if (user.size() < 3 || dump.find(user16) == std::string::npos) return;
+    CHECK(MaskNamesInDump(dump, ctx) > 0);
+    CHECK(dump.find(user16) == std::string::npos);
+    const std::wstring masked_path = run.dumps[0] + L".masked.dmp";
+    std::ofstream(masked_path, std::ios::binary) << dump;
+    const DumpFacts before = ReadDump(run.dumps[0]), after = ReadDump(masked_path);
+    CHECK(after.readable);
+    CHECK(after.exception);
+    CHECK(after.code == before.code);
+    CHECK(after.address == before.address);
+    CHECK(after.threads == before.threads);
+    DeleteFileW(masked_path.c_str());
 }
 
 TEST_CASE("crash: die() walks its own stack from the captured context") {
