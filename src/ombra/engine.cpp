@@ -1674,6 +1674,7 @@ int RunEngine(int argc, wchar_t** argv) {
                                       for (const auto& mp : pipelines) {
                                           c.ticks.Add(mp->supervisor->LifetimeCounters());
                                           c.rebuilds += mp->supervisor->RebuildCount();
+                                          c.faults += mp->supervisor->FaultCount();
                                           c.resolution_changes += mp->supervisor->ResolutionChangeCount();
                                           c.saves += static_cast<uint64_t>(mp->save_ctx.save_count.load());
                                           c.ring_committed += mp->ring.CommittedBytes();

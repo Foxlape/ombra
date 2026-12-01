@@ -1199,6 +1199,7 @@ constexpr DayRunField kDayRunFields[] = {
     {"late", &DayRun::late},
     {"resyncs", &DayRun::resyncs},
     {"rebuilds", &DayRun::rebuilds},
+    {"faults", &DayRun::faults},
     {"resolution_changes", &DayRun::resolution_changes},
     {"saves", &DayRun::saves},
     {"audio_dropped_frames", &DayRun::audio_dropped_frames},
@@ -1279,6 +1280,7 @@ DayRun DayUsage::Totals(const UsageCounters& c, int64_t now) const {
     r.late                 = Minus(c.ticks.late, base_.ticks.late);
     r.resyncs              = Minus(c.ticks.resyncs, base_.ticks.resyncs);
     r.rebuilds             = Minus(c.rebuilds, base_.rebuilds);
+    r.faults               = Minus(c.faults, base_.faults);
     r.resolution_changes   = Minus(c.resolution_changes, base_.resolution_changes);
     r.saves                = Minus(c.saves, base_.saves);
     r.audio_dropped_frames = Minus(c.audio_dropped_frames, base_.audio_dropped_frames);

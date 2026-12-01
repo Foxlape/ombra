@@ -45,6 +45,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -217,6 +218,8 @@ public:
 
     // Diagnostics for tests and startup logging.
     uint64_t RebuildCount() const { return rebuild_count_.load(std::memory_order_acquire); }
+    // Pipeline faults (encoder or capture failing, not a closed capture item), recovered or not.
+    uint64_t FaultCount() const { return fault_count_.load(std::memory_order_relaxed); }
     // Resolution reopens are counted separately from rebuilds: they are not faults, and a
     // test needs to tell "reopened at the new size" from "the fault path caught it."
     uint64_t ResolutionChangeCount() const {
@@ -451,6 +454,12 @@ private:
     std::thread           watchdog_;
     std::atomic<bool>     running_{false};
     std::atomic<uint64_t> rebuild_count_{0};
+    std::atomic<uint64_t> fault_count_{0};
+    // Watchdog thread only: the last fault, for RebuildWithBackoff's outage report, and each
+    // fault code's count this UTC day (yyyymmdd), for the recurring-fault report.
+    FaultInfo                            outage_fault_;
+    uint32_t                             fault_day_ = 0;
+    std::unordered_map<std::string, int> faults_today_;
     std::atomic<bool>     rebuilding_{false};
     // Set by RequestReconfigure() while it is waiting for (or holding) reconfig_mutex_, cleared
     // when that call returns. RebuildWithBackoff's retry loop polls this so a stale rebuild -- e.g.

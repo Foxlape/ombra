@@ -22,6 +22,17 @@ namespace {
 constexpr int kBackoffSeconds[] = {1, 2, 4, 8, 16, 30};
 constexpr int kBackoffSteps     = static_cast<int>(sizeof(kBackoffSeconds) / sizeof(kBackoffSeconds[0]));
 
+// A fault the rebuild recovers from is a WARN and a counter, not an error report: a removed device
+// or an encoder timeout once in a session costs a second of footage. The same fault this many
+// times in a UTC day is reported once, so a loop that always recovers is still seen.
+constexpr int kRecurringFaultReport = 5;
+
+uint32_t UtcDay() {
+    SYSTEMTIME t;
+    GetSystemTime(&t);
+    return t.wYear * 10000u + t.wMonth * 100u + t.wDay;
+}
+
 // Reset the backoff after this long healthy, not on the first good watchdog poll — a fault that
 // clears for one 200ms tick and immediately re-triggers shouldn't get a full reset.
 constexpr auto kHealthyResetThreshold = std::chrono::seconds(10);
@@ -733,6 +744,8 @@ bool PipelineSupervisor::RebuildWithBackoff(int attempt, int& backoff_index) {
     // so it is reported once as an ERROR.
     constexpr auto kDownIsLoss  = std::chrono::seconds(10);
     const auto     down_since   = std::chrono::steady_clock::now();
+    // The fault that began this outage, if one did (not a window switch or a reconfigure).
+    const FaultInfo cause = std::exchange(outage_fault_, {});
     bool           reported_down = false;
     auto down_seconds = [&] {
         return static_cast<long long>(
@@ -747,8 +760,13 @@ bool PipelineSupervisor::RebuildWithBackoff(int attempt, int& backoff_index) {
             Log::Error("pipeline  recording has been down %llds and rebuilds keep failing -- still retrying",
                        down_seconds());
             reported_down = true;
-            crash_upload::ReportError(crash_upload::ErrorKind::Capture, "rebuilds_failing",
-                                      BackendName(CurrentEncodeAdapter().backend), "recording down, rebuilds failing");
+            // Grouped by what started it: "down:device_removed" and an AMF timeout's outage are
+            // different issues.
+            const bool encoder_fault = !cause.code.empty() && !cause.capture;
+            crash_upload::ReportError(encoder_fault ? crash_upload::ErrorKind::Encoder : crash_upload::ErrorKind::Capture,
+                                      cause.code.empty() ? std::string("rebuilds_failing") : "down:" + cause.code,
+                                      BackendName(CurrentEncodeAdapter().backend), "recording down, rebuilds failing",
+                                      std::nullopt, {{"down_seconds", std::to_string(down_seconds())}});
         }
         const int  backoff_sec        = polling_for_target ? 1 : kBackoffSeconds[backoff_index];
         if (!polling_for_target) Log::Info("pipeline rebuild attempt=%d backing off %ds", attempt, backoff_sec);
@@ -1084,8 +1102,20 @@ void PipelineSupervisor::WatchdogLoop() {
             Log::Warn("%s", flight_.Summary(2.0).c_str());
         });
         if (fault.code != "item_closed") {
-            crash_upload::ReportError(fault.capture ? crash_upload::ErrorKind::Capture : crash_upload::ErrorKind::Encoder,
-                                      fault.code, BackendName(CurrentEncodeAdapter().backend), "pipeline fault, rebuilding");
+            fault_count_.fetch_add(1, std::memory_order_relaxed);
+            const uint32_t today = UtcDay();
+            if (today != fault_day_) {
+                fault_day_ = today;
+                faults_today_.clear();
+            }
+            const int times = ++faults_today_[fault.code];
+            if (times == kRecurringFaultReport) {
+                crash_upload::ReportError(fault.capture ? crash_upload::ErrorKind::Capture : crash_upload::ErrorKind::Encoder,
+                                          fault.code, BackendName(CurrentEncodeAdapter().backend),
+                                          "pipeline fault keeps recurring", std::nullopt,
+                                          {{"faults_today", std::to_string(times)}});
+            }
+            outage_fault_ = fault;  // RebuildWithBackoff names it if the rebuild doesn't recover
         }
 
         // Latch the cut here, with the pacer joined and nothing able to append; StartSegment drops

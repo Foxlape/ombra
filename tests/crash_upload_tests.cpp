@@ -838,6 +838,7 @@ TEST_CASE("daily Log: each run's last line, summed across runs") {
     c.ticks.late  = 3;
     c.ticks.encode.counts[8] = 600;  // 2.25 ms
     c.saves      = 2;
+    c.faults     = 1;
     c.private_mb = 250;
     a.Sample(c, 220);
     const DayRun a1 = a.Totals(c, 220);
@@ -883,6 +884,7 @@ TEST_CASE("daily Log: each run's last line, summed across runs") {
         if (auto r = ParseDayRun(line)) lines.push_back(std::move(*r));
     REQUIRE(lines.size() == 3);
     CHECK(lines[1].encode.counts[8] == 600);
+    CHECK(lines[1].faults == 1);
     const DayRun total = SumDayRuns(lines);
     CHECK(total.run == "2");
     CHECK(total.ticks == 1250);  // run 1's last line, not its first plus its last

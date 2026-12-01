@@ -1153,6 +1153,7 @@ TEST_CASE("gpu: a device fault rebuilds the pipeline and saves keep working" * d
 
     rig.supervisor.TestInjectDeviceRemoved();
     REQUIRE(WaitFor([&] { return rig.supervisor.RebuildCount() >= 1; }, 10000ms));
+    CHECK(rig.supervisor.FaultCount() == 1);
     std::this_thread::sleep_for(2000ms);
 
     REQUIRE(rig.Save(QpcNow()) == SaveOutcome::kSaved);
@@ -1173,6 +1174,7 @@ TEST_CASE("gpu: a closed capture item rebuilds, then a device fault rebuilds aga
     rig.supervisor.TestInjectItemClosed();
     REQUIRE(WaitFor([&] { return rig.supervisor.RebuildCount() >= 1; }, 10000ms));
     CHECK(rig.ring.BarrierCount() == 1);
+    CHECK(rig.supervisor.FaultCount() == 0);  // a closed item is expected, not a fault
     const uint64_t ticks = rig.supervisor.CurrentTicksSubmitted();
     std::this_thread::sleep_for(800ms);
     CHECK(rig.supervisor.CurrentTicksSubmitted() > ticks);
@@ -1180,6 +1182,7 @@ TEST_CASE("gpu: a closed capture item rebuilds, then a device fault rebuilds aga
     rig.supervisor.TestInjectDeviceRemoved();
     REQUIRE(WaitFor([&] { return rig.supervisor.RebuildCount() >= 2; }, 10000ms));
     CHECK(rig.ring.BarrierCount() == 2);
+    CHECK(rig.supervisor.FaultCount() == 1);
     std::this_thread::sleep_for(2000ms);
 
     REQUIRE(rig.Save(QpcNow()) == SaveOutcome::kSaved);

@@ -138,7 +138,7 @@ bool SyntheticCapture::IsHealthy() const {
 }
 
 const char* SyntheticCapture::HealthIssue() const {
-    if (item_closed_.load(std::memory_order_acquire)) return "synthetic item closed (test)";
+    if (item_closed_.load(std::memory_order_acquire)) return "synthetic capture item closed (test)";  // the supervisor matches "capture item closed"
     if (device_removed_.load(std::memory_order_acquire)) return "synthetic device removed (test)";
     if (device_ && device_->GetDeviceRemovedReason() != S_OK) return "DXGI_ERROR_DEVICE_REMOVED/RESET";
     return "healthy";

@@ -262,7 +262,7 @@ JsonValue UsageSettings(const JsonValue& flat);
 struct UsageCounters {
     bool         armed = false;
     TickCounters ticks;  // summed across pipelines
-    uint64_t     rebuilds = 0, resolution_changes = 0, saves = 0;
+    uint64_t     rebuilds = 0, faults = 0, resolution_changes = 0, saves = 0;
     uint64_t     audio_dropped_frames = 0, audio_late_frames = 0, audio_encoder_errors = 0;
     uint64_t     ring_committed = 0;  // bytes, now
     double       private_mb = 0;      // the engine's private memory, now
@@ -273,7 +273,7 @@ struct DayRun {
     std::string run;  // "<pid>-<start, Unix seconds>"
     int64_t     up_seconds = 0, armed_seconds = 0;
     uint64_t    ticks = 0, duplicates = 0, late = 0, resyncs = 0;
-    uint64_t    rebuilds = 0, resolution_changes = 0, saves = 0;
+    uint64_t    rebuilds = 0, faults = 0, resolution_changes = 0, saves = 0;
     uint64_t    audio_dropped_frames = 0, audio_late_frames = 0, audio_encoder_errors = 0;
     uint64_t    peak_private_mb = 0, peak_ring_mb = 0;
     LatencyHistogram::Snapshot encode;

@@ -51,7 +51,7 @@ to send it; nothing goes unless you press Send, and then it goes whatever level 
 Everything above, each with a random install ID (made on your PC, tied to nothing else), plus:
 
 - **One summary a day**: how long Ombra ran and recorded, frame and encode timings, how many saves,
-  rebuilds and dropped audio frames, peak memory, how many monitors and audio sources, and your
+  recording faults, rebuilds and dropped audio frames, peak memory, how many monitors and audio sources, and your
   settings. Settings you type or pick yourself (the file name pattern, hotkeys) are sent only as
   "changed or not"; folders, devices, apps, windows, monitors and your Games list are never sent.
 - **The games you recorded**, up to 20 a day: the game's exe name (never its path), how long, and
