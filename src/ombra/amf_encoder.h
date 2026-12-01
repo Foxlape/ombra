@@ -68,6 +68,9 @@ public:
     uint64_t LateFrames() const override { return late_frames_.load(std::memory_order_relaxed); }
     int64_t  LongestWaitMs() const override { return longest_wait_ms_.load(std::memory_order_relaxed); }
 
+    AmfEncoder() = default;
+    AmfEncoder(const AmfEncoder&) = delete;
+    AmfEncoder& operator=(const AmfEncoder&) = delete;
     ~AmfEncoder() override { Close(); }
 
 private:
@@ -77,6 +80,7 @@ private:
 
     bool                          nonfatal_open_ = false;
     const AmfRuntime*             runtime_ = nullptr;
+    ID3D11Device*                 device_  = nullptr;  // owned reference, from Open
     amf::AMFContextPtr            context_;
     amf::AMFComponentPtr          encoder_;
     std::vector<ID3D11Texture2D*> slots_;  // not owned: the capture source's stage textures

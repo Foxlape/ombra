@@ -320,6 +320,10 @@ bool AmfEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fps
     if (res != AMF_OK) return OpenFailed("AMFFactory::CreateContext", res);
     // The capture device, so the encoder reads the stage textures with no copy. It is already
     // multithread-protected (Capture::Open), which AMF's own submissions on this thread rely on.
+    // Held for Close's device-removed check.
+    if (device_) device_->Release();
+    device_ = device;
+    if (device_) device_->AddRef();
     res = context_->InitDX11(device);
     if (res != AMF_OK) return OpenFailed("AMFContext::InitDX11", res);
 
@@ -515,6 +519,17 @@ IVideoEncoder::AccessUnit AmfEncoder::EncodeSlot(uint32_t slot, uint32_t, uint32
 void AmfEncoder::UnlockLast() { last_output_.Release(); }
 
 void AmfEncoder::Close() {
+    // On a removed device (GPU reset, driver hang) Terminate can crash inside AMD's driver: a null
+    // read in amdxx64.dll, with the adapter already gone. Leak the AMF objects instead (Detach, as
+    // a Release that drops the last reference may run the same teardown): one leak per device loss.
+    const HRESULT removed = device_ ? device_->GetDeviceRemovedReason() : S_OK;
+    if (removed != S_OK && (encoder_ || context_)) {
+        Log::Warn("amf encoder       device removed (hr=0x%08lX): leaking the encoder instead of terminating it",
+                  static_cast<unsigned long>(removed));
+        last_output_.Detach();
+        encoder_.Detach();
+        context_.Detach();
+    }
     last_output_.Release();
     // Component, then context, while the D3D11 device they were built on is still alive (the
     // supervisor closes the encoder before the capture source).
@@ -525,6 +540,10 @@ void AmfEncoder::Close() {
     if (context_) {
         context_->Terminate();
         context_.Release();
+    }
+    if (device_) {
+        device_->Release();
+        device_ = nullptr;
     }
     slots_.clear();
 }
