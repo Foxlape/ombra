@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <clocale>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -142,8 +143,16 @@ void WriteLine(LogLevel level, const void* site, const char* text) {
 
 void LogV(LogLevel level, const char* fmt, va_list args) {
     if (static_cast<int>(level) < g_level.load(std::memory_order_relaxed)) return;
+    // %ls arguments (paths, localized HRESULT messages) are converted with this locale's code page.
+    // Under the process default "C" locale anything outside ASCII fails the whole call and the
+    // line came out empty. Only LC_CTYPE is UTF-8: numbers keep the "C" decimal point.
+    static const _locale_t utf8 = _create_locale(LC_CTYPE, ".UTF-8");
     char text[kMaxLineBytes];
-    _vsnprintf_s(text, sizeof(text), _TRUNCATE, fmt, args);
+    const int n = _vsnprintf_s_l(text, sizeof(text), _TRUNCATE, fmt, utf8, args);
+    if (n < 0 && text[0] == '\0') {  // a conversion failure, not a truncation: never a blank line
+        WriteLine(level, fmt, (std::string("<unformattable> ") + fmt).c_str());
+        return;
+    }
     WriteLine(level, fmt, text);
 }
 

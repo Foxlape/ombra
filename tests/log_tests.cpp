@@ -11,6 +11,7 @@
 
 #include <windows.h>
 
+#include <clocale>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -95,6 +96,18 @@ TEST_CASE("log: pruning goes oldest-first by date across prefixes and keeps toda
     CHECK_FALSE(Exists(dir + L"\\umbra-20261003.log"));
     CHECK(Exists(dir + L"\\ombra-20261004.log"));
     CHECK(Exists(dir + L"\\ombra-20260101.log"));
+}
+
+TEST_CASE("log: a narrow line's non-ASCII %ls is written as UTF-8, numbers keep a decimal point") {
+    const std::wstring path = Log::Init();
+    REQUIRE_FALSE(path.empty());
+    const std::string marker = Marker("utf8");
+    // A Russian numeric locale in the process must not reach the log either.
+    const std::string before = setlocale(LC_NUMERIC, nullptr);
+    setlocale(LC_NUMERIC, "ru-RU");
+    Log::Warn("%s %ls %.1f", marker.c_str(), L"Записи", 8.5);
+    setlocale(LC_NUMERIC, before.c_str());
+    CHECK(ReadAll(path).find(marker + " \xD0\x97\xD0\xB0\xD0\xBF\xD0\xB8\xD1\x81\xD0\xB8 8.5") != std::string::npos);
 }
 
 TEST_CASE("log: lines carry the process tag, pid and thread name") {
