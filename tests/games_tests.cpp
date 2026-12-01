@@ -337,6 +337,22 @@ TEST_CASE("classify: a folder covers everything under it; the most specific entr
     CHECK(ClassifyImage({}, kValorantExe) == GameVerdict::Unknown);
 }
 
+TEST_CASE("classify: a crash reporter or installer inside a game's folder is not the game") {
+    const std::wstring root = L"E:\\Games\\Steam\\steamapps\\common\\S.T.A.L.K.E.R. 2";
+    std::vector<GameEntry> games = {Entry(L"Stalker", root.c_str(), true, GameSource::Steam)};
+    const GameEntry* match = nullptr;
+    CHECK(ClassifyImage(games, root + L"\\Engine\\Binaries\\Win64\\CrashReportClient.exe", &match) == GameVerdict::NotGame);
+    CHECK(match == nullptr);
+    CHECK(ClassifyImage(games, root + L"\\UnityCrashHandler64.exe") == GameVerdict::NotGame);
+    CHECK(ClassifyImage(games, root + L"\\unins000.exe") == GameVerdict::NotGame);
+    CHECK(ClassifyImage(games, root + L"\\Stalker2\\Binaries\\Win64\\Stalker2-Win64-Shipping.exe") == GameVerdict::Game);
+    // Outside any game folder it stays unknown; a user's decision on the exe itself still wins.
+    CHECK(ClassifyImage(games, L"E:\\Tools\\CrashReportClient.exe") == GameVerdict::Unknown);
+    const std::wstring reporter = root + L"\\Engine\\Binaries\\Win64\\CrashReportClient.exe";
+    games.push_back(Entry(L"reporter", reporter.c_str(), true));
+    CHECK(ClassifyImage(games, root + L"\\Engine\\Binaries\\Win64\\CrashReportClient.exe") == GameVerdict::Game);
+}
+
 TEST_CASE("classify: a bare exe name (only from migrated old lists) matches that file name exactly") {
     const std::vector<GameEntry> games = {Entry(L"obs64.exe", L"obs64.exe", false)};
     CHECK(ClassifyImage(games, L"E:\\Programs\\obs-studio\\bin\\64bit\\obs64.exe") == GameVerdict::NotGame);

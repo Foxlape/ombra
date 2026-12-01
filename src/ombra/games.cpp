@@ -43,6 +43,22 @@ constexpr const wchar_t* kShellFloor[] = {
     L"searchhost.exe", L"lockapp.exe", L"textinputhost.exe",
 };
 
+// Helpers that games ship inside their own install folder: engine crash reporters (a crashed
+// game's dialog holds the foreground, and the game's folder entry would otherwise call it the
+// game), redistributable and anti-cheat installers, uninstallers. Exact file names only; only
+// a folder match is overridden, so a user's own decision on the exe itself still wins.
+constexpr const wchar_t* kInFolderHelpers[] = {
+    L"crashreportclient.exe",                                   // Unreal Engine
+    L"unitycrashhandler64.exe", L"unitycrashhandler32.exe",     // Unity
+    L"crashpad_handler.exe",                                    // Crashpad (Chromium, many engines)
+    L"bssndrpt.exe", L"bssndrpt64.exe",                         // BugSplat
+    L"crashsender1402.exe", L"crashsender1403.exe",             // CrashRpt
+    L"ue4prereqsetup_x64.exe", L"ueprereqsetup_x64.exe",        // Unreal prerequisites
+    L"vc_redist.x64.exe", L"vc_redist.x86.exe", L"dxsetup.exe",
+    L"easyanticheat_setup.exe", L"easyanticheat_eos_setup.exe",
+    L"unins000.exe",                                            // Inno Setup uninstaller
+};
+
 // How specifically `e` covers `image_lower`: 0 = not at all; an exact exe path outranks every
 // folder, a longer folder outranks a shorter one, a bare name ranks lowest.
 size_t MatchRank(const GameEntry& e, const std::wstring& image_lower) {
@@ -183,6 +199,11 @@ GameVerdict ClassifyImage(const std::vector<GameEntry>& games, const std::wstrin
         }
     }
     if (!best) return GameVerdict::Unknown;
+    const bool folder_match = best_rank != 1 && best_rank != static_cast<size_t>(-1);
+    if (folder_match && best->is_game) {
+        for (const wchar_t* helper : kInFolderHelpers)
+            if (file == helper) return GameVerdict::NotGame;
+    }
     if (match) *match = best;
     return best->is_game ? GameVerdict::Game : GameVerdict::NotGame;
 }
