@@ -336,10 +336,12 @@ private:
     // Window-mode re-resolve, run from the watchdog's healthy branch. True when it tore the
     // generation down to switch windows (the caller restarts its loop).
     bool MaybeSwitchWindow(ICaptureSource& capture, int& backoff_index);
-    // Pacer::Stop (joined) -> Encoder::Close -> Capture::Close. `out_reason`, if non-null, is
+    // Pacer::Stop (joined) -> Encoder::Close -> Capture::Close. `out_fault`, if non-null, is
     // filled with why the generation was unhealthy — read here (after Pacer::Stop()'s join, before
     // the generation's objects are destroyed) because encoder.h's FaultReason() contract requires
-    // it not be read while the pacer thread could still be writing it.
+    // it not be read while the pacer thread could still be writing it. `on_fault` runs with it
+    // before anything is closed: a Close that crashes on a dead device must not take the reason
+    // down with it.
     // Why the torn-down generation stopped: `code` is a stable token for error reports (encoder.h
     // FaultCode), `capture` says the capture side failed rather than the encoder.
     struct FaultInfo {
@@ -347,7 +349,8 @@ private:
         std::string code;
         bool        capture = false;
     };
-    void TeardownGeneration(FaultInfo* out_fault = nullptr);
+    void TeardownGeneration(FaultInfo* out_fault = nullptr,
+                            const std::function<void(const FaultInfo&)>& on_fault = {});
 
     uint32_t        fps_;
     uint32_t        bitrate_kbps_;

@@ -631,7 +631,8 @@ std::unique_ptr<Pacer> PipelineSupervisor::DetachAndStopPacer() {
     return pacer;
 }
 
-void PipelineSupervisor::TeardownGeneration(FaultInfo* out_fault) {
+void PipelineSupervisor::TeardownGeneration(FaultInfo* out_fault,
+                                            const std::function<void(const FaultInfo&)>& on_fault) {
     // This ordering is NOT wmain's final-shutdown ordering (capture.Close(); pacer.Stop();
     // encoder.Close(); -- safe there only because the pacer is known-idle by that point in a
     // single-shot run). Mid-session, the pacer thread may be inside ClaimSlotForEncoding/
@@ -663,6 +664,7 @@ void PipelineSupervisor::TeardownGeneration(FaultInfo* out_fault) {
             out_fault->code   = encoder->FaultCode();
         }
         if (out_fault->code.empty()) out_fault->code = "unknown";
+        if (on_fault) on_fault(*out_fault);
     }
     if (encoder) encoder->Close();
     scaler.reset();  // after the encoder (its output was registered), before the capture slots it reads
@@ -1066,19 +1068,22 @@ void PipelineSupervisor::WatchdogLoop() {
 
         // TeardownGeneration joins the pacer thread before reading `reason` from encoder.h's
         // FaultReason() -- the only point that read is safe (see its own comment).
+        // Logged before the old generation is closed (on_fault): closing on a removed device has
+        // crashed inside the driver, and the log must already say why it was being closed.
         FaultInfo fault;
-        TeardownGeneration(&fault);
-        const std::string& reason = fault.reason;
-        // A monitor unplug or mode change closes the capture item: expected, and the rebuild below
-        // recovers it. Anything else is a fault the rebuild recovers from (WARN); if it doesn't,
-        // RebuildWithBackoff reports the outage as an ERROR.
-        if (reason.find("capture item closed") != std::string::npos)
-            Log::Info("pipeline  capture closed (%s), rebuilding  attempt=%d", reason.c_str(), attempt);
-        else
-        {
-            Log::Warn("pipeline fault  reason=\"%s\"  attempt=%d, rebuilding", reason.c_str(), attempt);
+        TeardownGeneration(&fault, [&](const FaultInfo& f) {
+            // A monitor unplug or mode change closes the capture item: expected, and the rebuild
+            // below recovers it. Anything else is a fault the rebuild recovers from (WARN); if it
+            // doesn't, RebuildWithBackoff reports the outage as an ERROR.
+            if (f.code == "item_closed") {
+                Log::Info("pipeline  capture closed (%s), rebuilding  attempt=%d", f.reason.c_str(), attempt);
+                return;
+            }
+            Log::Warn("pipeline fault  reason=\"%s\"  attempt=%d, rebuilding", f.reason.c_str(), attempt);
             // What the encoder did just before: the pacer is joined, its ticks are all in.
             Log::Warn("%s", flight_.Summary(2.0).c_str());
+        });
+        if (fault.code != "item_closed") {
             crash_upload::ReportError(fault.capture ? crash_upload::ErrorKind::Capture : crash_upload::ErrorKind::Encoder,
                                       fault.code, BackendName(CurrentEncodeAdapter().backend), "pipeline fault, rebuilding");
         }
