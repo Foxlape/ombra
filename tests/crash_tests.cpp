@@ -17,6 +17,7 @@
 #include <windows.h>
 #include <dbghelp.h>
 
+#include <algorithm>
 #include <atomic>
 #include <stdexcept>
 #include <cstring>
@@ -82,6 +83,13 @@ int RunCrashChild(const char* kind) {
         crash::Fatal("with a recorder");
     }
     if (k == "access-violation") AccessViolation();
+    if (k == "context") {
+        crash::SetContext(crash::Context::System, "Windows build 1\nGPU first\r\nGPU second\n");
+        crash::SetContext(crash::Context::Settings, "stale");
+        crash::SetContext(crash::Context::Settings, "buffer.seconds=60");
+        crash::SetContext(crash::Context::Pipeline, "NVENC h264 1920x1080@60");
+        AccessViolation();
+    }
     if (k == "abort") std::abort();
     if (k == "purecall") {
         PureDerived d;
@@ -321,6 +329,62 @@ TEST_CASE("crash: an access violation is dumped with its exception") {
     CHECK(found);
     CHECK(std::wstring(info->Name).find(L"AccessViolation") != std::wstring::npos);
     SymCleanup(sym);
+}
+
+TEST_CASE("crash: the report carries the context as at the crash and the faulting thread's stack") {
+    const ChildRun run = RunChild("context");
+    if (run.skipped) return;
+    REQUIRE(run.texts.size() == 1);
+    const std::string text = ReadAll(run.texts[0]);
+    INFO(text);
+    CHECK(text.find("\nsystem: Windows build 1 | GPU first | GPU second\n") != std::string::npos);
+    CHECK(text.find("\nsettings: buffer.seconds=60\n") != std::string::npos);
+    CHECK(text.find("\npipeline: NVENC h264 1920x1080@60\n") != std::string::npos);
+    CHECK(text.rfind("reason: ") > text.rfind("stack: "));  // the reason stays last
+    const auto parsed = crash_upload::ParseCrashText(text);
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->settings == "buffer.seconds=60");
+    CHECK(parsed->pipeline == "NVENC h264 1920x1080@60");
+    CHECK(parsed->reason.find("access violation") != std::string::npos);
+
+    // The innermost frame is AccessViolation in this exe (named by its PDB, as an exe exports
+    // nothing), and the walk gets out past it to the caller.
+    const std::string& stack = parsed->stack;
+    REQUIRE(stack.rfind("ombra-tests.pdb+0x", 0) == 0);
+    CHECK(std::count(stack.begin(), stack.end(), '\n') >= 3);
+    const uint64_t offset = std::stoull(stack.substr(18, stack.find('\n') - 18), nullptr, 16);
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    const HANDLE       sym = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(0x5EEE));
+    const std::wstring dir(exe, std::wstring(exe).find_last_of(L'\\'));
+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_FAIL_CRITICAL_ERRORS);
+    REQUIRE(SymInitializeW(sym, dir.c_str(), FALSE));
+    constexpr DWORD64 kBase = 0x140000000;
+    REQUIRE(SymLoadModuleExW(sym, nullptr, exe, nullptr, kBase, 0, nullptr, 0) != 0);
+    alignas(SYMBOL_INFOW) unsigned char buf[sizeof(SYMBOL_INFOW) + 256 * sizeof(wchar_t)] = {};
+    auto* info         = reinterpret_cast<SYMBOL_INFOW*>(buf);
+    info->SizeOfStruct = sizeof(SYMBOL_INFOW);
+    info->MaxNameLen   = 255;
+    DWORD64 disp       = 0;
+    CHECK(SymFromAddrW(sym, kBase + offset, &disp, info));
+    CHECK(std::wstring(info->Name).find(L"AccessViolation") != std::wstring::npos);
+    // The second frame is RunCrashChild, which called it.
+    const size_t second = stack.find('\n') + 1;
+    REQUIRE(stack.compare(second, 18, "ombra-tests.pdb+0x") == 0);
+    const uint64_t caller = std::stoull(stack.substr(second + 18, stack.find('\n', second) - second - 18), nullptr, 16);
+    CHECK(SymFromAddrW(sym, kBase + caller, &disp, info));
+    CHECK(std::wstring(info->Name).find(L"RunCrashChild") != std::wstring::npos);
+    SymCleanup(sym);
+}
+
+TEST_CASE("crash: die() walks its own stack from the captured context") {
+    const ChildRun run = RunChild("die");
+    if (run.skipped) return;
+    REQUIRE(run.texts.size() == 1);
+    const auto parsed = crash_upload::ParseCrashText(ReadAll(run.texts[0]));
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->stack.find("ombra-tests.pdb+0x") != std::string::npos);
+    CHECK(parsed->system.empty());  // never set in the child: no line, the uploader falls back
 }
 
 TEST_CASE("crash: a stack overflow is dumped from the dump thread") {

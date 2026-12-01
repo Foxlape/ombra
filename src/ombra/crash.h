@@ -74,6 +74,16 @@ constexpr unsigned kExitAbort = 3;  // terminate, abort, purecall, invalid param
 constexpr unsigned long kDieExceptionCode   = 0xE04F0001;
 constexpr unsigned long kAbortExceptionCode = 0xE04F0002;
 
+// Facts a crash report carries as they were at the crash, not when it is uploaded later: the GPUs
+// and their drivers (System), the allow-listed settings (Settings), what the pipeline last opened
+// (Pipeline). Formatted by the caller, since the crash path can't allocate: each is one line in the
+// dump's .txt (newlines become " | "), cut at kMaxContextBytes. Any thread; the crash path reads
+// the last complete value. GetContext is for error reports, never the crash path.
+enum class Context { System, Settings, Pipeline };
+inline constexpr size_t kMaxContextBytes = 4096;
+void        SetContext(Context which, const std::string& text);
+std::string GetContext(Context which);
+
 // Re-installs the unhandled-exception filter, with a WARN if something (a driver or injected DLL
 // loaded since Install) had replaced it. The engine calls it once the pipelines are up.
 void RecheckFilter();

@@ -50,6 +50,9 @@ std::optional<Dsn> ParseDsn(const std::string& text);
 // A dump's .txt, as crash.cpp wrote it.
 struct CrashText {
     std::string exe, version, commit, kind, thread, reason;
+    // As they were at the crash (crash::SetContext); empty in older .txt files and the overlay's.
+    std::string system, settings, pipeline;
+    std::string stack;  // the in-process unwind, one "module+0xoffset" per line, innermost first
     bool        share = false;
     bool        ask   = false;  // before setup: sent only if the user answers Send (crash::AnswerCrash)
 };
@@ -120,6 +123,7 @@ std::string ErrorFingerprint(const std::string& kind, const std::string& code, c
 // A queued error, crashes\error-<event id>.json.
 struct QueuedError {
     std::string event_id, kind, code, vendor, detail, version, commit, day, log;
+    std::string system;  // GPUs and drivers when it was queued; empty in older files (read at upload)
     double      timestamp = 0;
     int         occurrences = 1;  // the day's count when it was queued
     ErrorContext context;         // absent in files queued by older versions

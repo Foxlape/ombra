@@ -2,6 +2,7 @@
 
 #include "ombra/av1.h"
 #include "ombra/capture.h"
+#include "ombra/crash.h"
 #include "ombra/crash_upload.h"
 #include "ombra/die.h"
 #include "ombra/log.h"
@@ -545,6 +546,16 @@ void PipelineSupervisor::StartSegment(ICaptureSource& capture, IVideoEncoder& en
         params_.picture_width  = seg->picture_width;
         params_.picture_height = seg->picture_height;
         params_.fps           = fps_;
+    }
+    {
+        // For a crash report (crash.h): what opened last. Kept through teardown on purpose, since a
+        // crash inside an encoder's Close needs it; with one pipeline per monitor, the latest one.
+        const EncodeAdapter adapter = CurrentEncodeAdapter();
+        char line[256];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "%s %s %ux%u@%u from %ux%u on %ls", BackendName(adapter.backend),
+                    VideoCodecName(seg->codec), seg->width, seg->height, fps_, capture.Width(), capture.Height(),
+                    adapter.description.c_str());
+        crash::SetContext(crash::Context::Pipeline, line);
     }
 
     if (pending_barrier_qpc_ != 0) {

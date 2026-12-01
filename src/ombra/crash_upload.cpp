@@ -30,6 +30,7 @@ constexpr int      kMaxUploadsPerDay = 5;  // a crash loop must not spend the pr
 constexpr int      kMaxDumpAgeDays   = 14;
 constexpr size_t   kMaxDumpBytes     = 32u * 1024 * 1024;
 constexpr size_t   kLogLines         = 300;
+constexpr size_t   kMaxCrashTextBytes = 32 * 1024;  // crash.cpp's .txt: contexts, stack, reason
 constexpr size_t   kMaxLogBytes      = 128 * 1024;
 constexpr DWORD    kChildTimeoutMs   = 5 * 60 * 1000;
 
@@ -238,7 +239,7 @@ enum class Outcome { Sent, Dropped, Retry, StopPass };
 
 Outcome UploadOne(const Dsn& dsn, const std::wstring& base, const ScrubContext& scrub, const std::string& system) {
     const std::wstring dir   = crash::CrashesDir();
-    const auto         crash = ParseCrashText(ReadFileBytes(dir + L"\\" + base + L".txt", 8192));
+    const auto         crash = ParseCrashText(ReadFileBytes(dir + L"\\" + base + L".txt", kMaxCrashTextBytes));
     const std::wstring dump_path = dir + L"\\" + base + L".dmp";
     const std::string  dump      = ReadFileBytes(dump_path, kMaxDumpBytes + 1);
     if (!crash || dump.empty() || dump.size() > kMaxDumpBytes) {
@@ -250,15 +251,18 @@ Outcome UploadOne(const Dsn& dsn, const std::wstring& base, const ScrubContext& 
     if (const std::string date = DumpDate(base); !date.empty())
         day_log = ReadFileBytes(Instance().data_dir + L"\\logs\\ombra-" + WideFromUtf8(date) + L".log", 64u * 1024 * 1024);
     std::string log = ScrubText(LogBeforeCrash(day_log, *crash, kLogLines), scrub);
-    const std::string settings = SettingsBeforeCrash(day_log, *crash);
+    // As at the crash when the .txt has them; else the log's last startup line and the PC now.
+    const std::string settings = !crash->settings.empty() ? crash->settings : SettingsBeforeCrash(day_log, *crash);
     if (log.size() > kMaxLogBytes) log.erase(0, log.size() - kMaxLogBytes);
 
     EventInput input;
     input.event_id     = NewEventId();
     input.crash        = *crash;
-    input.crash.reason = ScrubText(crash->reason, scrub);
-    input.system       = ScrubText(system, scrub);
-    input.settings     = ScrubText(settings, scrub);
+    input.crash.reason   = ScrubText(crash->reason, scrub);
+    input.crash.pipeline = ScrubText(crash->pipeline, scrub);
+    input.crash.stack    = ScrubText(crash->stack, scrub);
+    input.system         = ScrubText(!crash->system.empty() ? crash->system : system, scrub);
+    input.settings       = ScrubText(settings, scrub);
     if (UsageAllowed()) input.user_id = InstallId();
     WIN32_FILE_ATTRIBUTE_DATA attrs{};
     const ULONGLONG written = GetFileAttributesExW(dump_path.c_str(), GetFileExInfoStandard, &attrs)
@@ -323,7 +327,7 @@ Outcome UploadError(const Dsn& dsn, const std::wstring& name, const ErrorCounts&
     input.error.detail = ScrubText(queued->detail, scrub);
     input.error.log    = ScrubText(queued->log, scrub);
     for (auto& [key, value] : input.error.context) value = ScrubText(value, scrub);
-    input.system       = ScrubText(system, scrub);
+    input.system       = ScrubText(!queued->system.empty() ? queued->system : system, scrub);
     if (UsageAllowed()) input.user_id = InstallId();
     input.occurrences_today =
         std::max(queued->occurrences, OccurrencesOn(counts, queued->day, ErrorFingerprint(queued->kind, queued->code, queued->vendor)));
@@ -569,6 +573,10 @@ std::optional<CrashText> ParseCrashText(const std::string& text) {
             c.share = line.substr(7) == "yes";
             c.ask   = line.substr(7) == "ask";
         }
+        else if (line.rfind("system: ", 0) == 0) c.system = line.substr(8);
+        else if (line.rfind("settings: ", 0) == 0) c.settings = line.substr(10);
+        else if (line.rfind("pipeline: ", 0) == 0) c.pipeline = line.substr(10);
+        else if (line.rfind("stack: ", 0) == 0) c.stack += line.substr(7) + "\n";
         else if (line.rfind("reason: ", 0) == 0) { c.reason = line.substr(8); have_reason = true; }
     }
     if (c.kind.empty()) return std::nullopt;
@@ -633,6 +641,10 @@ std::string BuildEventJson(const EventInput& in) {
     extra.Set("thread", JsonValue::MakeStr(in.crash.thread));
     extra.Set("system", JsonValue::MakeStr(in.system));
     extra.Set("settings", JsonValue::MakeStr(in.settings));
+    if (!in.crash.pipeline.empty()) extra.Set("pipeline", JsonValue::MakeStr(in.crash.pipeline));
+    // Unwound in process from the image's own unwind data: readable where Sentry's stackwalk of the
+    // minidump loses its way in a driver without symbols.
+    if (!in.crash.stack.empty()) extra.Set("stack", JsonValue::MakeStr(in.crash.stack));
     e.Set("extra", std::move(extra));
     return WriteJsonCompact(e);
 }
@@ -729,6 +741,7 @@ std::string WriteQueuedError(const QueuedError& e) {
     j.Set("version", JsonValue::MakeStr(e.version));
     j.Set("commit", JsonValue::MakeStr(e.commit));
     j.Set("log", JsonValue::MakeStr(e.log));
+    if (!e.system.empty()) j.Set("system", JsonValue::MakeStr(e.system));
     if (!e.context.empty()) {
         JsonValue ctx = JsonValue::MakeObject();
         for (const auto& [key, value] : e.context) ctx.Set(key, JsonValue::MakeStr(value));
@@ -758,6 +771,7 @@ std::optional<QueuedError> ParseQueuedError(const std::string& text) {
     e.version  = str("version");
     e.commit   = str("commit");
     e.log      = str("log");
+    e.system   = str("system");
     if (const JsonValue* t = j.Find("timestamp"); t && t->type == JsonValue::Type::Number) e.timestamp = t->num;
     if (const JsonValue* n = j.Find("occurrences"); n && n->type == JsonValue::Type::Number)
         e.occurrences = static_cast<int>(n->num);
@@ -817,6 +831,7 @@ void ReportError(ErrorKind kind, const std::string& code, const std::string& ven
     e.vendor = vendor;
     e.detail = detail;
     e.context = context;
+    e.system  = crash::GetContext(crash::Context::System);  // the drivers now, not at upload
     const std::string fingerprint = ErrorFingerprint(e.kind, code, vendor);
     std::lock_guard<std::mutex> lock(g_error_mutex);
     const std::wstring dir = crash::CrashesDir();
@@ -1471,7 +1486,7 @@ std::vector<std::wstring> UnsentDumps(bool answered) {
         const std::wstring name = fd.cFileName;
         const std::wstring base = name.substr(0, name.size() - 4);
         if (GetFileAttributesW((dir + L"\\" + base + L".sent").c_str()) != INVALID_FILE_ATTRIBUTES) continue;
-        const auto crash = ParseCrashText(ReadFileBytes(dir + L"\\" + base + L".txt", 8192));
+        const auto crash = ParseCrashText(ReadFileBytes(dir + L"\\" + base + L".txt", kMaxCrashTextBytes));
         if (!crash) continue;
         const bool ok = answered ? crash->ask && ReadFileBytes(dir + L"\\" + base + L".asked", 16).rfind("send", 0) == 0
                                  : crash->share;

@@ -14,6 +14,7 @@
 #include "ombra/controller.h"
 #include "ombra/crash.h"
 #include "ombra/crash_upload.h"
+#include "ombra/diagnostics.h"
 #include "ombra/die.h"
 #include "ombra/version.h"
 #include "ombra/amf_probe.h"
@@ -644,6 +645,7 @@ int RunEngine(int argc, wchar_t** argv) {
     {
         const std::string changed = DescribeNonDefaultSettings(cfg, raw_config);
         Log::Info("settings: %s", changed.empty() ? "all defaults" : changed.c_str());
+        crash::SetContext(crash::Context::Settings, changed.empty() ? "all defaults" : changed);
     }
     for (const ConfigIssue& issue : cfg_result.issues) {
         Log::Warn("config %s: %s", issue.key.empty() ? "(root)" : issue.key.c_str(),
@@ -712,6 +714,9 @@ int RunEngine(int argc, wchar_t** argv) {
     const StartupGpuSummary gpu_summary = LogGpuTopologyStartup(
         cfg.encode_adapter, amf_probe,
         MonitorForDevice(ResolveCaptureMonitors(cfg_result.raw.at("capture.monitors")).front().device));
+    // The GPUs and drivers for a crash report. Once, here, where the topology log has just loaded
+    // each driver anyway: asking again on a rebuild could wake a sleeping GPU.
+    crash::SetContext(crash::Context::System, MachineInfo());
 
     // While the quality preset isn't custom it decides the bitrate: re-derive it for this monitor,
     // display rate and recording GPU, so a value stored under another monitor, codec or an older

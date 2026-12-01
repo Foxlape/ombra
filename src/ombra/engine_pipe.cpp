@@ -722,6 +722,10 @@ JsonValue PipeRequest::OnSetConfig() {
     // function never switch telemetry on.
     if (tray) Telemetry::SetEnabled(cfg.engine_telemetry);
     crash::SetSharingEnabled(cfg.diagnostics_sharing != "off", cfg.diagnostics_sharing == "usage");
+    {
+        const std::string changed = DescribeNonDefaultSettings(cfg, raw_store ? *raw_store : RawConfigMap{});
+        crash::SetContext(crash::Context::Settings, changed.empty() ? "all defaults" : changed);
+    }
     if (memory && live_res.ok && live_res.realloc_sizing) {
         memory->sizing      = *live_res.realloc_sizing;
         memory->file_backed = live_res.realloc_file_backed;

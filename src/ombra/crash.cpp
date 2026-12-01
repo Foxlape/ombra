@@ -10,12 +10,14 @@
 #include <objbase.h>
 
 #include <algorithm>
+#include <cstdarg>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <vector>
 
@@ -47,6 +49,31 @@ struct Fault {
     unsigned            exit_code = kExitDie;
 };
 Fault g_fault;
+
+// SetContext's values, two buffers each: a writer fills the one not in use, then publishes it, so
+// the crash path never reads a half-written line; g_context_mutex orders writers only. Two writes
+// during one read would reuse the buffer being read: g_context_seq counts writes, and the crash
+// path copies again when it moved by 2 or more.
+constexpr int         kContextCount = 3;
+constexpr const char* kContextNames[kContextCount] = {"system", "settings", "pipeline"};
+char                  g_context[kContextCount][2][kMaxContextBytes];
+volatile LONG         g_context_live[kContextCount];
+volatile LONG         g_context_seq[kContextCount];
+std::mutex            g_context_mutex;
+
+// The crash path's copy of context `i` into `out` (kMaxContextBytes).
+void ReadContext(int i, char* out) {
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const LONG seq = InterlockedCompareExchange(&g_context_seq[i], 0, 0);
+        std::memcpy(out, g_context[i][InterlockedCompareExchange(&g_context_live[i], 0, 0)], kMaxContextBytes);
+        if (InterlockedCompareExchange(&g_context_seq[i], 0, 0) - seq < 2) break;
+    }
+    out[kMaxContextBytes - 1] = 0;
+}
+
+// The faulting thread's stack, walked in process from the exception's context: one "stack: "
+// line per frame, module+offset. Up to kMaxFrames.
+constexpr int kMaxFrames = 64;
 
 void CopyBounded(char* dst, size_t cap, const char* src) {
     size_t i = 0;
@@ -83,6 +110,86 @@ void DescribeException(const EXCEPTION_RECORD* rec, char* out, size_t cap) {
     } else {
         _snprintf_s(out, cap, _TRUNCATE, "%s (0x%08lX) at %p", name, code, rec->ExceptionAddress);
     }
+}
+
+// Appends to a NUL-terminated buffer, cutting at its end.
+void Append(char* out, size_t cap, const char* fmt, ...) {
+    const size_t used = std::strlen(out);
+    if (used + 1 >= cap) return;
+    va_list args;
+    va_start(args, fmt);
+    _vsnprintf_s(out + used, cap - used, _TRUNCATE, fmt, args);
+    va_end(args);
+}
+
+// A loaded image's own file name, read from its headers without the loader lock (which the crashed
+// thread may hold): the export directory's name (DLLs), else the CodeView record's PDB file name.
+// "?" when neither is there. Caller is inside __try: a broken image faults, it doesn't crash.
+void ImageName(DWORD64 base, char* out, size_t cap) {
+    CopyBounded(out, cap, "?");
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return;
+    const IMAGE_DATA_DIRECTORY& exports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (exports.VirtualAddress && exports.Size >= sizeof(IMAGE_EXPORT_DIRECTORY)) {
+        const auto* dir = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + exports.VirtualAddress);
+        if (dir->Name) {
+            CopyBounded(out, cap, reinterpret_cast<const char*>(base + dir->Name));
+            return;
+        }
+    }
+    const IMAGE_DATA_DIRECTORY& debug = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    const auto* entries = reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(base + debug.VirtualAddress);
+    for (DWORD i = 0; debug.VirtualAddress && i < debug.Size / sizeof(IMAGE_DEBUG_DIRECTORY); ++i) {
+        if (entries[i].Type != IMAGE_DEBUG_TYPE_CODEVIEW || !entries[i].AddressOfRawData ||
+            entries[i].SizeOfData < 24 + 2)
+            continue;
+        const char* cv = reinterpret_cast<const char*>(base + entries[i].AddressOfRawData);
+        if (std::memcmp(cv, "RSDS", 4) != 0) continue;
+        const char* path = cv + 24;  // signature, GUID, age, then the PDB path
+        const char* file = path;
+        for (const char* p = path; p < cv + entries[i].SizeOfData && *p; ++p)
+            if (*p == '\\' || *p == '/') file = p + 1;  // the file name only: the path is the builder's
+        CopyBounded(out, cap, file);
+        return;
+    }
+}
+
+// The way the OS unwinds an exception: each image's own unwind data (.pdata), so it gets through
+// modules nobody has symbols for (a GPU driver), where a symbol server stackwalk guesses. Model:
+// sentry-native's in-process unwinder (MIT), which does the same with these two calls.
+void WalkStack(const CONTEXT* start, char* out, size_t cap) {
+#if defined(_M_X64)
+    static CONTEXT ctx;
+    static char    name[64];
+    ctx = *start;
+    __try {
+        for (int i = 0; i < kMaxFrames && ctx.Rip; ++i) {
+            DWORD64                 base = 0;
+            const PRUNTIME_FUNCTION fn   = RtlLookupFunctionEntry(ctx.Rip, &base, nullptr);
+            if (base) {
+                ImageName(base, name, sizeof(name));
+                Append(out, cap, "stack: %s+0x%llx\n", name, ctx.Rip - base);
+            } else {
+                Append(out, cap, "stack: 0x%llx\n", ctx.Rip);
+                if (i > 0) break;  // not in any image: nothing to unwind with
+            }
+            if (fn) {
+                void*   handler_data = nullptr;
+                DWORD64 frame        = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, fn, &ctx, &handler_data, &frame, nullptr);
+            } else {  // a leaf function (or a call through a bad pointer): the return address is on top
+                ctx.Rip = *reinterpret_cast<const DWORD64*>(ctx.Rsp);
+                ctx.Rsp += 8;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Append(out, cap, "stack: (unreadable past here)\n");
+    }
+#else
+    (void)start, (void)out, (void)cap;
+#endif
 }
 
 // Whether a report of this crash may ever be sent (crash_upload.h). Files, not a flag, so the overlay
@@ -129,9 +236,17 @@ DWORD WINAPI DumpThread(void*) {
     swprintf_s(base, L"%s\\%s", g_dir, name);
 
     static wchar_t path[MAX_PATH + 80];
-    static char    text[2048];
-    _snprintf_s(text, sizeof(text), _TRUNCATE, "%s %s (%s)\nkind: %s\nthread: %s\nshare: %s\nreason: %s\n", g_exe,
-                AppVersion(), BuildCommit(), f.kind, thread, ShareLine(), reason);
+    // The reason stays last: it is free text and may run over lines (crash_upload ParseCrashText).
+    static char text[kContextCount * (kMaxContextBytes + 16) + kMaxFrames * 96 + 2048];
+    _snprintf_s(text, sizeof(text), _TRUNCATE, "%s %s (%s)\nkind: %s\nthread: %s\nshare: %s\n", g_exe,
+                AppVersion(), BuildCommit(), f.kind, thread, ShareLine());
+    for (int i = 0; i < kContextCount; ++i) {
+        static char value[kMaxContextBytes];
+        ReadContext(i, value);
+        if (value[0]) Append(text, sizeof(text), "%s: %s\n", kContextNames[i], value);
+    }
+    if (f.ep && f.ep->ContextRecord) WalkStack(f.ep->ContextRecord, text, sizeof(text));
+    Append(text, sizeof(text), "reason: %s\n", reason);
     swprintf_s(path, L"%s.txt", base);
     WriteWholeFile(path, text);
 
@@ -351,6 +466,37 @@ std::optional<PreviousCrash> TakePreviousCrash(const char* exe) {
         while (!pc.reason.empty() && (pc.reason.back() == '\n' || pc.reason.back() == '\r')) pc.reason.pop_back();
     }
     return pc;
+}
+
+void SetContext(Context which, const std::string& text) {
+    const int i = static_cast<int>(which);
+    if (i < 0 || i >= kContextCount) return;
+    std::lock_guard<std::mutex> lock(g_context_mutex);
+    InterlockedIncrement(&g_context_seq[i]);  // before the buffer changes (ReadContext)
+    const LONG next = g_context_live[i] ^ 1;
+    char*      out  = g_context[i][next];
+    size_t     n    = 0;
+    size_t     k    = 0;
+    for (; k < text.size() && n + 4 < kMaxContextBytes; ++k) {
+        if (text[k] == '\r') continue;
+        if (text[k] != '\n') { out[n++] = text[k]; continue; }
+        if (k + 1 == text.size()) break;  // a trailing newline
+        out[n++] = ' ', out[n++] = '|', out[n++] = ' ';
+    }
+    if (k < text.size()) {  // cut: not inside a UTF-8 character
+        const auto byte = [&](size_t at) { return static_cast<unsigned char>(out[at]); };
+        while (n > 0 && (byte(n - 1) & 0xC0) == 0x80) --n;
+        if (n > 0 && byte(n - 1) >= 0xC0) --n;
+    }
+    out[n] = 0;
+    InterlockedExchange(&g_context_live[i], next);  // a full barrier: the line is written first
+}
+
+std::string GetContext(Context which) {
+    const int i = static_cast<int>(which);
+    if (i < 0 || i >= kContextCount) return {};
+    std::lock_guard<std::mutex> lock(g_context_mutex);
+    return g_context[i][g_context_live[i]];
 }
 
 void SetSharingEnabled(bool enabled, bool usage) {

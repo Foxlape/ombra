@@ -214,6 +214,12 @@ TEST_CASE("the event carries no identity and the envelope has exact lengths") {
     CHECK(e.find("\"level\":\"fatal\"") != std::string::npos);
     CHECK(e.find("server_name") == std::string::npos);
     CHECK(e.find("\"user\"") == std::string::npos);
+    CHECK(e.find("\"stack\"") == std::string::npos);  // none in an older .txt: no empty extra
+    in.crash.pipeline = "AMF av1 1920x1088@60";
+    in.crash.stack    = "amdxx64.dll+0x1234\nombra.pdb+0x10\n";
+    const std::string with = BuildEventJson(in);
+    CHECK(with.find("\"pipeline\":\"AMF av1 1920x1088@60\"") != std::string::npos);
+    CHECK(with.find("\"stack\":\"amdxx64.dll+0x1234\\nombra.pdb+0x10\\n\"") != std::string::npos);
 
     const std::string dump("MD\nMP\0", 6);
     const std::string env = BuildEnvelope(in.event_id, e, dump, "x.dmp", "log\n");
@@ -392,9 +398,11 @@ TEST_CASE("an error's context survives the queue file and goes to extra, not the
     q.code     = "fallback:size_out_of_range";
     q.vendor   = "AMF";
     q.context  = {{"capture_size", "160x28"}, {"target", "window minimized"}, {"system", "spoof"}};
+    q.system   = "GPU driver when queued";
     const std::optional<QueuedError> back = ParseQueuedError(WriteQueuedError(q));
     REQUIRE(back);
     CHECK(back->context == q.context);
+    CHECK(back->system == q.system);
 
     ErrorEventInput in;
     in.error  = *back;
