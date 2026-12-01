@@ -148,8 +148,10 @@ void LogV(LogLevel level, const char* fmt, va_list args) {
     // line came out empty. Only LC_CTYPE is UTF-8: numbers keep the "C" decimal point.
     static const _locale_t utf8 = _create_locale(LC_CTYPE, ".UTF-8");
     char text[kMaxLineBytes];
-    const int n = _vsnprintf_s_l(text, sizeof(text), _TRUNCATE, fmt, utf8, args);
-    if (n < 0 && text[0] == '\0') {  // a conversion failure, not a truncation: never a blank line
+    errno = 0;
+    const int n = utf8 ? _vsnprintf_s_l(text, sizeof(text), _TRUNCATE, fmt, utf8, args)
+                       : _vsnprintf_s(text, sizeof(text), _TRUNCATE, fmt, args);
+    if (n < 0 && (text[0] == '\0' || errno == EILSEQ)) {  // a conversion failure, not a truncation
         WriteLine(level, fmt, (std::string("<unformattable> ") + fmt).c_str());
         return;
     }
