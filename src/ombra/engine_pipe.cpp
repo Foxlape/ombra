@@ -200,13 +200,26 @@ void EngineSelfRestart(const char* reason) {
     // it can win the named mutex once this instance actually releases it during shutdown below --
     // spawn first, then quit, not the other way around, so there's a live successor as early as
     // possible.
-    // The successor inherits this and waits longer for the lock (wmain): shutdown finishes running
-    // saves before it releases it, and a long clip to a slow disk outlasts the usual retry.
-    SetEnvironmentVariableW(kSelfRestartEnv, L"1");
-    const BOOL spawned = CreateProcessW(exe_path, nullptr, nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE,
-                                        nullptr, nullptr, &si, &pi);
+    // The successor waits for this process to exit before taking the lock (wmain): shutdown finishes
+    // running saves and closes encoders first, which has no useful upper bound. Its own copy of the
+    // environment carries our pid, so no other child spawned meanwhile sees it.
+    std::wstring env;
+    if (wchar_t* block = GetEnvironmentStringsW()) {
+        const std::wstring_view key = kSelfRestartEnv;
+        for (const wchar_t* var = block; *var; var += wcslen(var) + 1) {
+            const std::wstring_view v = var;
+            if (v.size() > key.size() && v[key.size()] == L'=' &&
+                CompareStringOrdinal(v.data(), int(key.size()), key.data(), int(key.size()), TRUE) == CSTR_EQUAL)
+                continue;
+            env.append(v).push_back(L'\0');
+        }
+        FreeEnvironmentStringsW(block);
+    }
+    env.append(kSelfRestartEnv).append(L"=").append(std::to_wstring(GetCurrentProcessId())).push_back(L'\0');
+    env.push_back(L'\0');
+    const BOOL spawned = CreateProcessW(exe_path, nullptr, nullptr, nullptr, FALSE,
+                                        CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT, env.data(), nullptr, &si, &pi);
     const DWORD spawn_error = GetLastError();
-    SetEnvironmentVariableW(kSelfRestartEnv, nullptr);
     if (spawned) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);

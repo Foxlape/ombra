@@ -160,6 +160,30 @@ void LogStartupHeader() {
     for (;;) Sleep(INFINITE);
 }
 
+// A self-restarted engine (EngineSelfRestart) waits here until the engine that spawned it has
+// exited, so it never gives up on the lock while that one is still shutting down. The pid is only
+// trusted while it names this same executable: a reused pid is not waited on.
+void WaitForSelfRestartPredecessor() {
+    wchar_t value[16]{};
+    if (GetEnvironmentVariableW(kSelfRestartEnv, value, DWORD(std::size(value))) == 0) return;
+    SetEnvironmentVariableW(kSelfRestartEnv, nullptr);  // not for its children
+    const DWORD pid = wcstoul(value, nullptr, 10);
+    HANDLE predecessor = pid ? OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+    if (!predecessor) return;  // already gone
+    wchar_t mine[MAX_PATH]{}, theirs[MAX_PATH]{};
+    DWORD   theirs_len = DWORD(std::size(theirs));
+    const bool same = GetModuleFileNameW(nullptr, mine, DWORD(std::size(mine))) > 0 &&
+                      QueryFullProcessImageNameW(predecessor, 0, theirs, &theirs_len) &&
+                      CompareStringOrdinal(mine, -1, theirs, -1, TRUE) == CSTR_EQUAL;
+    if (same) {
+        const int64_t start = QpcNow();
+        WaitForSingleObject(predecessor, INFINITE);
+        Log::Info("engine            predecessor pid %lu exited after %lld ms", pid,
+                  static_cast<long long>((QpcNow() - start) * 1000 / QpcFrequency()));
+    }
+    CloseHandle(predecessor);
+}
+
 // A real (not message-only) hidden top-level window on the pump thread. Needed
 // now, because Shell_NotifyIconW's callback and a tray context menu's WM_COMMAND
 // both route to an HWND, so the tray shares this window rather than creating a second one. Never shown (no WS_VISIBLE) — this process has
@@ -760,11 +784,10 @@ int RunEngine(int argc, wchar_t** argv) {
         // race against a still-shutting-down predecessor still holding the mutex, so retry briefly
         // instead of a single attempt. Harmless for a normal single-launch start: the first try
         // succeeds immediately whenever nothing else is running.
-        // A self-restarted successor waits up to 30 s: the predecessor finishes running saves first.
-        const bool successor = GetEnvironmentVariableW(kSelfRestartEnv, nullptr, 0) > 0;
-        if (successor) SetEnvironmentVariableW(kSelfRestartEnv, nullptr);  // not for its children
-        const int attempts = successor ? 120 : 20;
-        for (int attempt = 0; !instance_lock && attempt < attempts; ++attempt) {
+        // A self-restarted successor first waits for its predecessor to exit, however long its
+        // shutdown takes (running saves finish, a hung encoder is closed).
+        WaitForSelfRestartPredecessor();
+        for (int attempt = 0; !instance_lock && attempt < 20; ++attempt) {
             instance_lock = AcquireEngineInstanceLock();
             if (!instance_lock) Sleep(250);
         }
