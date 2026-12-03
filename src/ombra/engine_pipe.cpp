@@ -200,12 +200,18 @@ void EngineSelfRestart(const char* reason) {
     // it can win the named mutex once this instance actually releases it during shutdown below --
     // spawn first, then quit, not the other way around, so there's a live successor as early as
     // possible.
-    if (CreateProcessW(exe_path, nullptr, nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr,
-                        nullptr, &si, &pi)) {
+    // The successor inherits this and waits longer for the lock (wmain): shutdown finishes running
+    // saves before it releases it, and a long clip to a slow disk outlasts the usual retry.
+    SetEnvironmentVariableW(kSelfRestartEnv, L"1");
+    const BOOL spawned = CreateProcessW(exe_path, nullptr, nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE,
+                                        nullptr, nullptr, &si, &pi);
+    const DWORD spawn_error = GetLastError();
+    SetEnvironmentVariableW(kSelfRestartEnv, nullptr);
+    if (spawned) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     } else {
-        Log::Warn("EngineSelfRestart: CreateProcessW failed (%lu) -- not restarting", GetLastError());
+        Log::Warn("EngineSelfRestart: CreateProcessW failed (%lu) -- not restarting", spawn_error);
         started = false;
         return;
     }

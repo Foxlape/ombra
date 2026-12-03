@@ -760,7 +760,11 @@ int RunEngine(int argc, wchar_t** argv) {
         // race against a still-shutting-down predecessor still holding the mutex, so retry briefly
         // instead of a single attempt. Harmless for a normal single-launch start: the first try
         // succeeds immediately whenever nothing else is running.
-        for (int attempt = 0; !instance_lock && attempt < 20; ++attempt) {
+        // A self-restarted successor waits up to 30 s: the predecessor finishes running saves first.
+        const bool successor = GetEnvironmentVariableW(kSelfRestartEnv, nullptr, 0) > 0;
+        if (successor) SetEnvironmentVariableW(kSelfRestartEnv, nullptr);  // not for its children
+        const int attempts = successor ? 120 : 20;
+        for (int attempt = 0; !instance_lock && attempt < attempts; ++attempt) {
             instance_lock = AcquireEngineInstanceLock();
             if (!instance_lock) Sleep(250);
         }
