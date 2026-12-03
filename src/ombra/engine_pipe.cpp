@@ -174,25 +174,25 @@ std::vector<std::pair<std::string, std::string>> ListRunningProcessesUtf8() {
 // relaunch a fresh ombra.exe (which re-reads config.json, including the just-persisted
 // capture.monitors), then shut this instance down through the exact same path Ctrl+C/tray-Exit
 // already use, so nothing about shutdown itself is new or under-tested.
-void EngineSelfRestart(const char* reason) {
+bool EngineSelfRestart(const char* reason) {
     // Once per process: a config change and an encoder-leak restart (or two pipelines) arriving
     // together would otherwise spawn two successors racing for the single-instance mutex.
     // A failed attempt clears it, so a later one can still restart.
     static std::atomic<bool> started{false};
-    if (started.exchange(true)) return;
+    if (started.exchange(true)) return false;
     // Without the pump loop nothing would take the WM_QUIT below, leaving the successor to lose the
     // instance lock. The pipe path only exists once the loop does; the encoder-leak path may not.
     const DWORD pump = g_pump_thread_id_for_ctrl_handler.load();
     if (pump == 0) {
         Log::Warn("EngineSelfRestart: no message loop yet -- not restarting (%s)", reason);
         started = false;
-        return;
+        return false;
     }
     wchar_t exe_path[MAX_PATH]{};
     if (GetModuleFileNameW(nullptr, exe_path, MAX_PATH) == 0) {
         Log::Warn("EngineSelfRestart: GetModuleFileNameW failed (%lu) -- not restarting", GetLastError());
         started = false;
-        return;
+        return false;
     }
     STARTUPINFOW si = { sizeof(si) };
     PROCESS_INFORMATION pi = {};
@@ -226,11 +226,12 @@ void EngineSelfRestart(const char* reason) {
     } else {
         Log::Warn("EngineSelfRestart: CreateProcessW failed (%lu) -- not restarting", spawn_error);
         started = false;
-        return;
+        return false;
     }
     Log::Info("engine self-restart: %s", reason);
     Telemetry::Event("self_restart", "reason=%s", reason);
     PostThreadMessage(pump, WM_QUIT, 0, 0);
+    return true;
 }
 
 // The live hotkeys, for EngineWndProc (notify/lease messages) and the pipe handler (set_config,

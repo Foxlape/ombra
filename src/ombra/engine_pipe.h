@@ -150,8 +150,9 @@ private:
 
 std::map<std::string, std::string> HotkeySpecsFromConfig(const Config& cfg);
 // Spawns a fresh resident ombra.exe, then quits this one through the normal shutdown path. Only the
-// first call in a process does anything. `reason` goes to telemetry. Resident engine only.
-void EngineSelfRestart(const char* reason);
+// first call in a process does anything. `reason` goes to telemetry. Resident engine only. True
+// when this call started the successor.
+bool EngineSelfRestart(const char* reason);
 // Set in a self-restarted engine's environment to the predecessor's pid: it waits for that process
 // to exit before taking the instance lock.
 inline constexpr wchar_t kSelfRestartEnv[] = L"OMBRA_SELF_RESTARTED";
