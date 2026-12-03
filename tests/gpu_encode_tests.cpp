@@ -24,6 +24,7 @@
 #include "ombra/util.h"
 
 #include <d3d11_4.h>
+#include <d3dcompiler.h>
 #include <dxgi1_4.h>
 #include <inspectable.h>
 #include <psapi.h>
@@ -882,6 +883,144 @@ TEST_CASE("gpu: AMF Close leaks an encoder whose frame never comes back, after a
                                                 << per(clean.gpu_mb, leaked.gpu_mb) << " MB, threads "
                                                 << per(clean.threads, leaked.threads) << ", handles "
                                                 << per(clean.handles, leaked.handles));
+}
+
+namespace {
+// Keeps every compute unit of `device`'s GPU busy until the OS resets it (TDR): each thread spins
+// on a UAV value nothing ever writes, which no compiler or driver can prove finite.
+bool HangGpu(ID3D11Device* device, std::string& error) {
+    static const char kShader[] =
+        "RWStructuredBuffer<uint> buf : register(u0);\n"
+        "[numthreads(64, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
+        "    [allow_uav_condition] while (buf[0] != 0xDEADBEEF) InterlockedAdd(buf[1 + id.x % 63], 1);\n"
+        "}\n";
+    HMODULE compiler = LoadLibraryW(L"d3dcompiler_47.dll");
+    const auto compile = compiler ? reinterpret_cast<pD3DCompile>(GetProcAddress(compiler, "D3DCompile")) : nullptr;
+    if (!compile) return error = "no d3dcompiler_47.dll", false;
+    winrt::com_ptr<ID3DBlob> code, messages;
+    if (FAILED(compile(kShader, sizeof(kShader) - 1, "hang", nullptr, nullptr, "main", "cs_5_0", 0, 0,
+                       code.put(), messages.put())))
+        return error = messages ? static_cast<const char*>(messages->GetBufferPointer()) : "compile failed", false;
+    winrt::com_ptr<ID3D11ComputeShader> shader;
+    if (FAILED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.put())))
+        return error = "CreateComputeShader failed", false;
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth           = 64 * sizeof(uint32_t);
+    bd.Usage               = D3D11_USAGE_DEFAULT;
+    bd.BindFlags           = D3D11_BIND_UNORDERED_ACCESS;
+    bd.MiscFlags           = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    bd.StructureByteStride = sizeof(uint32_t);
+    const uint32_t               zeros[64]{};  // buf[0] never becomes the exit value
+    const D3D11_SUBRESOURCE_DATA init{zeros, 0, 0};
+    winrt::com_ptr<ID3D11Buffer> buffer;
+    if (FAILED(device->CreateBuffer(&bd, &init, buffer.put()))) return error = "CreateBuffer failed", false;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+    ud.Format             = DXGI_FORMAT_UNKNOWN;
+    ud.ViewDimension      = D3D11_UAV_DIMENSION_BUFFER;
+    ud.Buffer.NumElements = 64;
+    winrt::com_ptr<ID3D11UnorderedAccessView> uav;
+    if (FAILED(device->CreateUnorderedAccessView(buffer.get(), &ud, uav.put())))
+        return error = "CreateUnorderedAccessView failed", false;
+    winrt::com_ptr<ID3D11DeviceContext> context;
+    device->GetImmediateContext(context.put());
+    context->CSSetShader(shader.get(), nullptr, 0);
+    ID3D11UnorderedAccessView* uavs[] = {uav.get()};
+    context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+    context->Dispatch(4096, 1, 1);
+    context->Flush();
+    return true;
+}
+}  // namespace
+
+// The crash this guards against, for real: AMF records on the AMD GPU, another device hangs that GPU,
+// the encoder stops returning frames while the device still says S_OK, Close must not Terminate it,
+// then the OS resets the GPU and a new encoder records again. Hangs the GPU until a TDR (TdrDelay
+// seconds, 2 by default): opt-in only, `ombra-tests --gpu --no-skip -tc="gpu-hang*"`.
+TEST_CASE("gpu-hang: AMF survives a real GPU hang and the reset after it" * doctest::test_suite("gpu") *
+          doctest::skip()) {
+    const auto amd = AmdAdapter();
+    if (!amd) {
+        MESSAGE("no AMD adapter: skipped");
+        return;
+    }
+    constexpr uint32_t kW = 1920, kH = 1080, kFps = 60;
+    struct Session {
+        winrt::com_ptr<ID3D11Device>        device;
+        winrt::com_ptr<ID3D11DeviceContext> context;
+        winrt::com_ptr<ID3D11Texture2D>     texture;
+        std::unique_ptr<AmfEncoder>         encoder = std::make_unique<AmfEncoder>();
+    };
+    auto open = [&](Session& s) {
+        std::string error;
+        REQUIRE_MESSAGE(CreateD3D11DeviceOnAdapter(amd->luid, s.device, s.context, error), error);
+        s.device.as<ID3D11Multithread>()->SetMultithreadProtected(TRUE);
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = kW;
+        td.Height = kH;
+        td.MipLevels = td.ArraySize = 1;
+        td.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage            = D3D11_USAGE_DEFAULT;
+        td.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        REQUIRE(SUCCEEDED(s.device->CreateTexture2D(&td, nullptr, s.texture.put())));
+        REQUIRE_MESSAGE(s.encoder->TryOpen(s.device.get(), kW, kH, kFps, 24000, 1), s.encoder->FaultReason());
+        REQUIRE(s.encoder->RegisterSlot(s.texture.get(), kW, kH));
+    };
+    auto ms_since = [](int64_t qpc) { return (QpcNow() - qpc) * 1000 / QpcFrequency(); };
+
+    Session live;
+    open(live);
+    uint64_t tick = 0;
+    for (; tick < 30; ++tick) {
+        REQUIRE(live.encoder->EncodeSlot(0, kW, kH, tick).ok);
+        live.encoder->UnlockLast();
+    }
+
+    winrt::com_ptr<ID3D11Device>        hang_device;
+    winrt::com_ptr<ID3D11DeviceContext> hang_context;
+    std::string                         error;
+    REQUIRE_MESSAGE(CreateD3D11DeviceOnAdapter(amd->luid, hang_device, hang_context, error), error);
+    const int64_t hung_at = QpcNow();
+    REQUIRE_MESSAGE(HangGpu(hang_device.get(), error), error);
+
+    // Recording goes on as the pacer would, until the encoder gives up on a frame.
+    bool faulted = false;
+    while (!faulted && ms_since(hung_at) < 30000) {
+        const int64_t asked = QpcNow();
+        const auto    au    = live.encoder->EncodeSlot(0, kW, kH, tick++);
+        if (au.ok) live.encoder->UnlockLast();
+        faulted = !au.ok;
+        if (!faulted && ms_since(asked) < 16) Sleep(16);
+    }
+    const HRESULT removed_at_fault = live.device->GetDeviceRemovedReason();
+    MESSAGE("encoder fault " << ms_since(hung_at) << " ms after the hang: " << live.encoder->FaultReason()
+                             << "  device hr=0x" << std::hex << removed_at_fault << std::dec);
+    REQUIRE(faulted);
+
+    const uint32_t leaked_before = EncodersLeaked();
+    const int64_t  close_at      = QpcNow();
+    live.encoder->Close();  // 0.2.2 crashed in amdxx64 here
+    MESSAGE("Close took " << ms_since(close_at) << " ms, leaked " << EncodersLeaked() - leaked_before
+                          << ", device hr=0x" << std::hex << live.device->GetDeviceRemovedReason() << std::dec);
+
+    // The reset: the hanging device is removed within TdrDelay.
+    while (hang_device->GetDeviceRemovedReason() == S_OK && ms_since(hung_at) < 60000) Sleep(100);
+    MESSAGE("hang device removed " << ms_since(hung_at) << " ms after the hang, hr=0x" << std::hex
+                                   << hang_device->GetDeviceRemovedReason() << std::dec);
+    REQUIRE_MESSAGE(hang_device->GetDeviceRemovedReason() != S_OK, "no reset within 60 s (TDR off?)");
+    // The leaked session's driver threads live through the reset: a late crash in them lands here.
+    Sleep(5000);
+
+    // What a rebuild after the reset does: a new device and encoder record again.
+    Session next;
+    open(next);
+    for (uint64_t t = 0; t < 30; ++t) {
+        const auto au = next.encoder->EncodeSlot(0, kW, kH, t);
+        REQUIRE_MESSAGE(au.ok, next.encoder->FaultReason());
+        next.encoder->UnlockLast();
+    }
+    next.encoder->Close();
+    live.encoder.reset();  // its second Close is a no-op
 }
 
 }  // namespace ombra::test
