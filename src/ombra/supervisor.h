@@ -138,6 +138,14 @@ public:
     // tries the hardware encoder again first (a fault, an arm, a settings change). Exposed for tests.
     static constexpr int kHwOpenFailuresBeforeCpu = 3;
 
+    // Called on the watchdog thread when a teardown's encoder Close() brings EncodersLeaked()
+    // (encoder.h) to kLeakedEncodersBeforeRestart or past it: each leak holds ~50 MB RAM and
+    // ~30 MB VRAM (AMF, 1080p) until exit, and a GPU that keeps hanging keeps leaking. The engine
+    // restarts itself. Set before Start().
+    static constexpr uint32_t kLeakedEncodersBeforeRestart = 3;
+    using EncoderLeakCallback = std::function<void(uint32_t leaked)>;
+    void SetEncoderLeakCallback(EncoderLeakCallback cb) { encoder_leak_cb_ = std::move(cb); }
+
     // The Games list "The game" target (capture.target "game") records from; shared by every
     // pipeline, owned by the caller. Read on every window resolve, so a list change needs no
     // rebuild. Unset: "The game" matches nothing and records the display. Call before Start().
@@ -410,6 +418,7 @@ private:
     std::optional<LUID>      EffectiveGameGpu() const;
     EncoderFallbackCallback  encoder_fallback_cb_;
     RingStorageLostCallback  ring_storage_lost_cb_;
+    EncoderLeakCallback      encoder_leak_cb_;
     int                      hw_open_failures_ = 0;  // watchdog thread only; see kHwOpenFailuresBeforeCpu
     bool                     on_cpu_fallback_  = false;  // watchdog thread only
 

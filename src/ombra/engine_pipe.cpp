@@ -164,6 +164,8 @@ std::vector<std::pair<std::string, std::string>> ListRunningProcessesUtf8() {
     return out;
 }
 
+}  // namespace
+
 // A documented gap ("no live-rebuild path for capture.monitors -- the pipelines
 // vector is built once in wmain") is deliberately not closed by making that vector mutable at
 // runtime: the same area of this codebase already produced one real concurrent-access crash (a
@@ -172,10 +174,24 @@ std::vector<std::pair<std::string, std::string>> ListRunningProcessesUtf8() {
 // relaunch a fresh ombra.exe (which re-reads config.json, including the just-persisted
 // capture.monitors), then shut this instance down through the exact same path Ctrl+C/tray-Exit
 // already use, so nothing about shutdown itself is new or under-tested.
-void EngineSelfRestart() {
+void EngineSelfRestart(const char* reason) {
+    // Once per process: a config change and an encoder-leak restart (or two pipelines) arriving
+    // together would otherwise spawn two successors racing for the single-instance mutex.
+    // A failed attempt clears it, so a later one can still restart.
+    static std::atomic<bool> started{false};
+    if (started.exchange(true)) return;
+    // Without the pump loop nothing would take the WM_QUIT below, leaving the successor to lose the
+    // instance lock. The pipe path only exists once the loop does; the encoder-leak path may not.
+    const DWORD pump = g_pump_thread_id_for_ctrl_handler.load();
+    if (pump == 0) {
+        Log::Warn("EngineSelfRestart: no message loop yet -- not restarting (%s)", reason);
+        started = false;
+        return;
+    }
     wchar_t exe_path[MAX_PATH]{};
     if (GetModuleFileNameW(nullptr, exe_path, MAX_PATH) == 0) {
         Log::Warn("EngineSelfRestart: GetModuleFileNameW failed (%lu) -- not restarting", GetLastError());
+        started = false;
         return;
     }
     STARTUPINFOW si = { sizeof(si) };
@@ -190,16 +206,13 @@ void EngineSelfRestart() {
         CloseHandle(pi.hProcess);
     } else {
         Log::Warn("EngineSelfRestart: CreateProcessW failed (%lu) -- not restarting", GetLastError());
+        started = false;
         return;
     }
-    // g_pump_thread_id_for_ctrl_handler is only nonzero once wmain's resident path has installed
-    // the pump loop (main.cpp:4746-ish) -- the same precondition self-restart itself requires,
-    // since it's only reachable through a live pipe server, which only exists in that path.
-    Telemetry::Event("self_restart", "reason=config_change");
-    PostThreadMessage(g_pump_thread_id_for_ctrl_handler.load(), WM_QUIT, 0, 0);
+    Log::Info("engine self-restart: %s", reason);
+    Telemetry::Event("self_restart", "reason=%s", reason);
+    PostThreadMessage(pump, WM_QUIT, 0, 0);
 }
-
-}  // namespace
 
 // The live hotkeys, for EngineWndProc (notify/lease messages) and the pipe handler (set_config,
 // hotkeys_suspend, get_status). Null outside the resident engine. Same single-instance reasoning as
@@ -756,7 +769,7 @@ JsonValue PipeRequest::OnSetConfig() {
         std::thread([my_generation]() {
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             if (restart_generation.load(std::memory_order_acquire) == my_generation) {
-                EngineSelfRestart();
+                EngineSelfRestart("config_change");
             }
         }).detach();
     }

@@ -10,7 +10,11 @@ namespace ombra {
 
 namespace {
 std::atomic<bool> g_av1_unsupported_for_test{false};
+std::atomic<uint32_t> g_encoders_leaked{0};
 }  // namespace
+
+uint32_t NoteEncoderLeaked() { return g_encoders_leaked.fetch_add(1, std::memory_order_relaxed) + 1; }
+uint32_t EncodersLeaked() { return g_encoders_leaked.load(std::memory_order_relaxed); }
 
 void SetAv1UnsupportedForTest(bool unsupported) { g_av1_unsupported_for_test.store(unsupported); }
 bool Av1UnsupportedForTest() { return g_av1_unsupported_for_test.load(); }

@@ -863,13 +863,13 @@ TEST_CASE("gpu: AMF Close leaks an encoder whose frame never comes back, after a
     const ProcessUsage clean = SampleProcessUsage();
 
     constexpr int  kLeaks  = 4;
-    const uint32_t leaked0 = AmfEncoder::LeakedSessions();
+    const uint32_t leaked0 = EncodersLeaked();
     for (int i = 0; i < kLeaks; ++i) {
         const int64_t close_ms = generation(true);
         CHECK(close_ms >= 2000);  // waited kCloseWaitMs for the frame
         CHECK(close_ms < 3500);   // and no longer
     }
-    CHECK(AmfEncoder::LeakedSessions() == leaked0 + kLeaks);
+    CHECK(EncodersLeaked() == leaked0 + kLeaks);
     const ProcessUsage leaked = SampleProcessUsage();
     CHECK(generation(false) < 500);  // the GPU still records after the leaks
 

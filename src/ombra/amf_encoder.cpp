@@ -27,8 +27,6 @@ constexpr int64_t kLateFrameBudgetMs = 2000;
 // Bounded: Close runs on engine exit too.
 constexpr int64_t kCloseWaitMs = 2000;
 
-std::atomic<uint32_t> g_leaked_sessions{0};
-
 std::string Narrow(const wchar_t* w) {
     if (!w) return {};
     std::string out;
@@ -526,8 +524,6 @@ IVideoEncoder::AccessUnit AmfEncoder::EncodeSlot(uint32_t slot, uint32_t, uint32
 
 void AmfEncoder::UnlockLast() { last_output_.Release(); }
 
-uint32_t AmfEncoder::LeakedSessions() { return g_leaked_sessions.load(std::memory_order_relaxed); }
-
 // Asks for the frames still in flight until they come back, the device is removed, or
 // kCloseWaitMs passes. Returns the device's removed reason (S_OK while it is alive).
 HRESULT AmfEncoder::AwaitOutstanding() {
@@ -563,7 +559,7 @@ void AmfEncoder::Close() {
         if (removed == S_OK && in_flight_ > 0 && encoder_ && device_) removed = AwaitOutstanding();
         const char* why = removed != S_OK ? "device_removed" : in_flight_ > 0 ? "frame_never_returned" : nullptr;
         if (why) {
-            const uint32_t total = g_leaked_sessions.fetch_add(1, std::memory_order_relaxed) + 1;
+            const uint32_t total = NoteEncoderLeaked();
             Log::Warn("amf encoder       %s (hr=0x%08lX, %u frame(s) in flight): leaking the encoder instead of terminating it  leaked=%u",
                       why, static_cast<unsigned long>(removed), lost, total);
             crash_upload::ReportError(crash_upload::ErrorKind::Encoder, std::string("leaked:") + why, "AMF",

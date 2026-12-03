@@ -73,8 +73,6 @@ public:
     AmfEncoder& operator=(const AmfEncoder&) = delete;
     ~AmfEncoder() override { Close(); }
 
-    // Encoders Close left un-terminated in this process (see Close).
-    static uint32_t LeakedSessions();
     // Test seam: count a frame as submitted and never returned, as a stuck encode leaves one.
     void TestLoseFrame() { ++in_flight_; }
 

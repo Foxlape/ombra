@@ -1392,4 +1392,73 @@ TEST_CASE("gpu: each live-apply tier on a running pipeline leaves saves working"
     }
 }
 
+namespace {
+// x264 inside, faulting after a few frames and leaving its session leaked on Close, as AmfEncoder does
+// when a frame never comes back from a hung GPU.
+class LeakingEncoder final : public IVideoEncoder {
+public:
+    explicit LeakingEncoder(bool hangs) : inner_(CreateVideoEncoder(EncoderBackend::X264)), hangs_(hangs) {}
+    bool Open(ID3D11Device* d, uint32_t w, uint32_t h, uint32_t fps, uint32_t kbps, uint32_t key, const EncoderOptions& o) override {
+        return opened_ = inner_->Open(d, w, h, fps, kbps, key, o);
+    }
+    bool TryOpen(ID3D11Device* d, uint32_t w, uint32_t h, uint32_t fps, uint32_t kbps, uint32_t key, const EncoderOptions& o) override {
+        return opened_ = inner_->TryOpen(d, w, h, fps, kbps, key, o);
+    }
+    VideoCodec                  Codec() const override { return inner_->Codec(); }
+    VideoCodec                  CodecFor(VideoCodec) const override { return VideoCodec::H264; }
+    const std::vector<uint8_t>& SequenceParams() const override { return inner_->SequenceParams(); }
+    bool RegisterSlot(ID3D11Texture2D* t, uint32_t w, uint32_t h) override { return inner_->RegisterSlot(t, w, h); }
+    AccessUnit EncodeSlot(uint32_t a, uint32_t b, uint32_t c, uint64_t d) override {
+        if (hangs_ && ++frames_ > 10) {
+            faulted_ = true;
+            return AccessUnit{.ok = false};
+        }
+        return inner_->EncodeSlot(a, b, c, d);
+    }
+    void               UnlockLast() override { inner_->UnlockLast(); }
+    bool               Faulted() const override { return faulted_ || inner_->Faulted(); }
+    const std::string& FaultReason() const override { return reason_; }
+    std::string        FaultCode() const override { return "injected hang"; }
+    void               Close() override {
+        if (opened_) NoteEncoderLeaked();
+        opened_ = false;
+        inner_->Close();
+    }
+
+private:
+    std::unique_ptr<IVideoEncoder> inner_;
+    bool                           hangs_;
+    bool                           opened_ = false;
+    uint32_t                       frames_ = 0;
+    std::atomic<bool>              faulted_{false};
+    std::string                    reason_ = "injected: no frame within the timeout";
+};
+}  // namespace
+
+// Encoders that leak on every fault (a GPU that keeps hanging) ask the engine to restart once the
+// process holds kLeakedEncodersBeforeRestart leaks, on the fault teardown that leaked; never on Stop.
+TEST_CASE("gpu: repeated encoder leaks ask for an engine restart, never on Stop" * doctest::test_suite("gpu")) {
+    const uint32_t threshold = PipelineSupervisor::kLeakedEncodersBeforeRestart;
+    const uint32_t before    = EncodersLeaked();  // other tests in this process may have leaked
+    const uint32_t need      = before >= threshold ? before + 1 : threshold;
+    const uint32_t hanging   = need - before;  // generations that fault and leak; the next one records
+    // Declared before the rig: its destructor joins the watchdog that calls the lambdas reading them.
+    std::atomic<uint32_t> made{0}, calls{0}, first_arg{0};
+    PipelineRig rig(L"encoder-leak-restart");
+    rig.supervisor.SetEncoderFactory([&](EncoderBackend) -> std::unique_ptr<IVideoEncoder> {
+        return std::make_unique<LeakingEncoder>(++made <= hanging);
+    });
+    rig.supervisor.SetEncoderLeakCallback([&](uint32_t leaked) {
+        if (calls++ == 0) first_arg = leaked;
+    });
+    rig.Start();
+    REQUIRE(WaitFor([&] { return calls.load() > 0; }, 30000ms));
+    CHECK(first_arg.load() == need);  // not on an earlier leak
+    REQUIRE(WaitFor([&] { return made.load() > hanging && !rig.supervisor.Rebuilding(); }, 30000ms));
+    std::this_thread::sleep_for(500ms);  // the healthy generation records
+    rig.supervisor.Stop();
+    CHECK(EncodersLeaked() == need + 1);  // Stop closed (and leaked) the healthy one...
+    CHECK(calls.load() == 1);             // ...without asking
+}
+
 }  // namespace ombra::test

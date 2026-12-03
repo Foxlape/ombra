@@ -149,6 +149,9 @@ private:
 };
 
 std::map<std::string, std::string> HotkeySpecsFromConfig(const Config& cfg);
+// Spawns a fresh resident ombra.exe, then quits this one through the normal shutdown path. Only the
+// first call in a process does anything. `reason` goes to telemetry. Resident engine only.
+void EngineSelfRestart(const char* reason);
 void WaitForAutotuneCompletion(AutotuneContext* ctx);
 std::wstring TrayTooltip(bool enabled);
 // Where a screenshot goes in `root`, and in `fallback_root` if `root` can't take it: the same name and

@@ -164,4 +164,10 @@ public:
 // adapter.
 std::unique_ptr<IVideoEncoder> CreateVideoEncoder(EncoderBackend backend);
 
+// Encoder sessions Close() left un-terminated in this process because tearing them down could crash
+// the driver (a stuck encode, a removed device). Each holds its session, device and driver threads
+// until exit. NoteEncoderLeaked returns the new total.
+uint32_t NoteEncoderLeaked();
+uint32_t EncodersLeaked();
+
 }  // namespace ombra

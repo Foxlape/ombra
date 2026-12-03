@@ -688,9 +688,15 @@ void PipelineSupervisor::TeardownGeneration(FaultInfo* out_fault,
         if (out_fault->code.empty()) out_fault->code = "unknown";
         if (on_fault) on_fault(*out_fault);
     }
+    const uint32_t leaked_before = EncodersLeaked();
     if (encoder) encoder->Close();
     scaler.reset();  // after the encoder (its output was registered), before the capture slots it reads
     if (capture) capture->Close();
+    // Only on the fault path, which is where a stuck encode or a removed device lands: Stop and
+    // disarm teardowns must never restart the engine, least of all on Exit.
+    const uint32_t leaked = EncodersLeaked();
+    if (out_fault && running_.load(std::memory_order_acquire) && leaked > leaked_before && leaked >= kLeakedEncodersBeforeRestart && encoder_leak_cb_)
+        encoder_leak_cb_(leaked);
 }
 
 PipelineSupervisor::RunStats PipelineSupervisor::LastStats() const {

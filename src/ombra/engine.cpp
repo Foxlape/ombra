@@ -1214,6 +1214,11 @@ int RunEngine(int argc, wchar_t** argv) {
                 problem(code == IVideoEncoder::kFaultDriverTooOld ? L"cpu_encoder_old_driver" : L"cpu_encoder");
             });
             mp->supervisor->SetRingStorageLostCallback([problem] { problem(L"buffer_storage_lost"); });
+            // Quick and non-blocking (spawn, then WM_QUIT to the pump), so the watchdog can call it.
+            mp->supervisor->SetEncoderLeakCallback([](uint32_t leaked) {
+                Log::Warn("engine            %u encoder sessions leaked after GPU hangs: restarting to free them", leaked);
+                EngineSelfRestart("encoder_leaks");
+            });
         }
         mp->supervisor->SetRingReleaseCallbacks(
             [audio_gate] {
