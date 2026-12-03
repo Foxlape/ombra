@@ -73,10 +73,16 @@ public:
     AmfEncoder& operator=(const AmfEncoder&) = delete;
     ~AmfEncoder() override { Close(); }
 
+    // Encoders Close left un-terminated in this process (see Close).
+    static uint32_t LeakedSessions();
+    // Test seam: count a frame as submitted and never returned, as a stuck encode leaves one.
+    void TestLoseFrame() { ++in_flight_; }
+
 private:
     bool OpenFailed(const std::string& what, AMF_RESULT res);  // die()s unless opened via TryOpen
     void ReportFault(const char* what, AMF_RESULT res);
     std::string ResultText(AMF_RESULT res) const;
+    HRESULT AwaitOutstanding();
 
     bool                          nonfatal_open_ = false;
     const AmfRuntime*             runtime_ = nullptr;
@@ -89,6 +95,9 @@ private:
     VideoCodec                    codec_ = VideoCodec::H264;
     std::optional<SizeRange>      size_limits_;  // the component's input caps, read in Open
     std::vector<uint8_t>          sequence_params_;
+    // Frames SubmitInput took that QueryOutput hasn't returned. One frame in, one out keeps it at
+    // 0 between ticks; a timed-out QueryOutput leaves 1. Pacer thread, then Close after its join.
+    uint32_t                      in_flight_ = 0;
 
     std::atomic<bool>     faulted_{false};
     std::atomic<uint64_t> late_frames_{0};      // AUs that came back after the first QueryOutput timed out

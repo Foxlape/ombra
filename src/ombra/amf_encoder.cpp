@@ -1,5 +1,6 @@
 #include "ombra/amf_encoder.h"
 
+#include "ombra/crash_upload.h"
 #include "ombra/die.h"
 #include "ombra/log.h"
 #include "ombra/util.h"
@@ -22,6 +23,11 @@ constexpr const wchar_t* kTickProperty = L"OmbraTick";
 constexpr amf_int64 kQueryTimeoutMs = 500;
 // How long EncodeSlot keeps asking after that before it faults.
 constexpr int64_t kLateFrameBudgetMs = 2000;
+// How long Close waits on top of that for a frame still in flight before it leaks the encoder.
+// Bounded: Close runs on engine exit too.
+constexpr int64_t kCloseWaitMs = 2000;
+
+std::atomic<uint32_t> g_leaked_sessions{0};
 
 std::string Narrow(const wchar_t* w) {
     if (!w) return {};
@@ -457,6 +463,7 @@ IVideoEncoder::AccessUnit AmfEncoder::EncodeSlot(uint32_t slot, uint32_t, uint32
         ReportFault("SubmitInput", res);
         return AccessUnit{.ok = false};
     }
+    ++in_flight_;
 
     amf::AMFDataPtr data;
     const int64_t   asked = QpcNow();
@@ -481,6 +488,7 @@ IVideoEncoder::AccessUnit AmfEncoder::EncodeSlot(uint32_t slot, uint32_t, uint32
         ReportFault("QueryOutput returned no frame within the timeout", res);
         return AccessUnit{.ok = false};
     }
+    if (in_flight_ > 0) --in_flight_;
     amf_int64 tick = -1;
     data->GetProperty(kTickProperty, &tick);
     if (tick != static_cast<amf_int64>(timestamp)) {
@@ -518,18 +526,55 @@ IVideoEncoder::AccessUnit AmfEncoder::EncodeSlot(uint32_t slot, uint32_t, uint32
 
 void AmfEncoder::UnlockLast() { last_output_.Release(); }
 
-void AmfEncoder::Close() {
-    // On a removed device (GPU reset, driver hang) Terminate can crash inside AMD's driver: a null
-    // read in amdxx64.dll, with the adapter already gone. Leak the AMF objects instead (Detach, as
-    // a Release that drops the last reference may run the same teardown): one leak per device loss.
-    const HRESULT removed = device_ ? device_->GetDeviceRemovedReason() : S_OK;
-    if (removed != S_OK && (encoder_ || context_)) {
-        Log::Warn("amf encoder       device removed (hr=0x%08lX): leaking the encoder instead of terminating it",
-                  static_cast<unsigned long>(removed));
-        last_output_.Detach();
-        encoder_.Detach();
-        context_.Detach();
+uint32_t AmfEncoder::LeakedSessions() { return g_leaked_sessions.load(std::memory_order_relaxed); }
+
+// Asks for the frames still in flight until they come back, the device is removed, or
+// kCloseWaitMs passes. Returns the device's removed reason (S_OK while it is alive).
+HRESULT AmfEncoder::AwaitOutstanding() {
+    const int64_t started = QpcNow();
+    while (in_flight_ > 0) {
+        const int64_t    asked = QpcNow();
+        amf::AMFDataPtr  data;
+        const AMF_RESULT res = encoder_->QueryOutput(&data);  // blocks up to kQueryTimeoutMs
+        if (data) {
+            --in_flight_;
+            continue;
+        }
+        const HRESULT removed = device_->GetDeviceRemovedReason();
+        if (removed != S_OK) return removed;
+        if (res != AMF_REPEAT && res != AMF_OK) break;  // the component has failed: nothing will come
+        const int64_t now = QpcNow();
+        if ((now - started) * 1000 / QpcFrequency() >= kCloseWaitMs) break;
+        if ((now - asked) * 1000 / QpcFrequency() < kQueryTimeoutMs / 2) Sleep(5);  // returned at once: don't spin
     }
+    return device_->GetDeviceRemovedReason();
+}
+
+void AmfEncoder::Close() {
+    // Terminate has crashed inside AMD's driver (a null read in amdxx64.dll) when the GPU was
+    // removed or resetting, and when the encode engine had stopped returning frames: a frame still
+    // in flight means Terminate waits on a stuck engine (8 s, 55 s seen) and the reset that ends
+    // the hang lands under it. So the frames in flight get a bounded wait; if they don't come back
+    // or the device is gone, the AMF objects are leaked (Detach: a Release that drops the last
+    // reference runs the same teardown), one session per GPU hang.
+    if (encoder_ || context_) {
+        HRESULT removed = device_ ? device_->GetDeviceRemovedReason() : S_OK;
+        const uint32_t lost = in_flight_;
+        if (removed == S_OK && in_flight_ > 0 && encoder_ && device_) removed = AwaitOutstanding();
+        const char* why = removed != S_OK ? "device_removed" : in_flight_ > 0 ? "frame_never_returned" : nullptr;
+        if (why) {
+            const uint32_t total = g_leaked_sessions.fetch_add(1, std::memory_order_relaxed) + 1;
+            Log::Warn("amf encoder       %s (hr=0x%08lX, %u frame(s) in flight): leaking the encoder instead of terminating it  leaked=%u",
+                      why, static_cast<unsigned long>(removed), lost, total);
+            crash_upload::ReportError(crash_upload::ErrorKind::Encoder, std::string("leaked:") + why, "AMF",
+                                      "encoder leaked instead of terminated", std::nullopt,
+                                      {{"leaked_sessions", std::to_string(total)}});
+            last_output_.Detach();
+            encoder_.Detach();
+            context_.Detach();
+        }
+    }
+    in_flight_ = 0;
     last_output_.Release();
     // Component, then context, while the D3D11 device they were built on is still alive (the
     // supervisor closes the encoder before the capture source).

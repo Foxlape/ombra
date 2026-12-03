@@ -11,6 +11,7 @@
 #include "support/process.h"
 #include "support/test_env.h"
 
+#include "ombra/amf_encoder.h"
 #include "ombra/av1.h"
 #include "ombra/capture.h"
 #include "ombra/config.h"
@@ -23,7 +24,10 @@
 #include "ombra/util.h"
 
 #include <d3d11_4.h>
+#include <dxgi1_4.h>
 #include <inspectable.h>
+#include <psapi.h>
+#include <tlhelp32.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
 
 #include <algorithm>
@@ -771,6 +775,113 @@ TEST_CASE("gpu: AMF under a saturated GPU waits for late frames instead of fault
                                 << encoder->LongestWaitMs() << " ms; fault: "
                                 << (encoder->Faulted() ? encoder->FaultReason() : std::string("none")));
     CHECK(encoded == kFrames);
+}
+
+namespace {
+struct ProcessUsage {
+    double private_mb = 0, gpu_mb = 0;  // gpu: this process's local + non-local on every adapter
+    DWORD  threads = 0, handles = 0;
+};
+
+ProcessUsage SampleProcessUsage() {
+    ProcessUsage u;
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    pmc.cb = sizeof(pmc);
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
+    u.private_mb = pmc.PrivateUsage / 1048576.0;
+    winrt::com_ptr<IDXGIFactory1> factory;
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())))) {
+        winrt::com_ptr<IDXGIAdapter1> a;
+        for (UINT i = 0; factory->EnumAdapters1(i, a.put()) != DXGI_ERROR_NOT_FOUND; ++i, a = nullptr) {
+            const auto a3 = a.try_as<IDXGIAdapter3>();
+            DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+            if (!a3) continue;
+            if (SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
+                u.gpu_mb += info.CurrentUsage / 1048576.0;
+            if (SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &info)))
+                u.gpu_mb += info.CurrentUsage / 1048576.0;
+        }
+    }
+    GetProcessHandleCount(GetCurrentProcess(), &u.handles);
+    if (HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); snap != INVALID_HANDLE_VALUE) {
+        THREADENTRY32 te{};
+        te.dwSize = sizeof(te);
+        for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+            u.threads += te.th32OwnerProcessID == GetCurrentProcessId();
+        CloseHandle(snap);
+    }
+    return u;
+}
+}  // namespace
+
+// A stuck encode leaves a frame in flight, and Terminate on a stuck engine has crashed in AMD's
+// driver: Close waits for the frame (bounded), then leaks the encoder instead. The frame here is
+// counted, never submitted, so it can't come back. Also reports what one leaked 1080p session
+// costs, with its D3D11 device and texture, as a pipeline generation would leave it.
+TEST_CASE("gpu: AMF Close leaks an encoder whose frame never comes back, after a bounded wait" *
+          doctest::test_suite("gpu")) {
+    const auto amd = AmdAdapter();
+    if (!amd) {
+        MESSAGE("no AMD adapter: skipped");
+        return;
+    }
+    constexpr uint32_t kW = 1920, kH = 1080, kFps = 60;
+    // One pipeline generation: device, stage texture, encoder, a few frames, Close. Returns Close's ms.
+    auto generation = [&](bool lose_frame) {
+        winrt::com_ptr<ID3D11Device>        device;
+        winrt::com_ptr<ID3D11DeviceContext> context;
+        std::string                         error;
+        REQUIRE_MESSAGE(CreateD3D11DeviceOnAdapter(amd->luid, device, context, error), error);
+        device.as<ID3D11Multithread>()->SetMultithreadProtected(TRUE);
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = kW;
+        td.Height = kH;
+        td.MipLevels = td.ArraySize = 1;
+        td.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage            = D3D11_USAGE_DEFAULT;
+        td.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        winrt::com_ptr<ID3D11Texture2D> texture;
+        REQUIRE(SUCCEEDED(device->CreateTexture2D(&td, nullptr, texture.put())));
+        AmfEncoder encoder;
+        REQUIRE_MESSAGE(encoder.TryOpen(device.get(), kW, kH, kFps, 24000, 1), encoder.FaultReason());
+        REQUIRE(encoder.RegisterSlot(texture.get(), kW, kH));
+        for (uint64_t t = 0; t < 30; ++t) {
+            const auto au = encoder.EncodeSlot(0, kW, kH, t);
+            REQUIRE_MESSAGE(au.ok, encoder.FaultReason());
+            encoder.UnlockLast();
+        }
+        if (lose_frame) encoder.TestLoseFrame();
+        const int64_t started = QpcNow();
+        encoder.Close();
+        return (QpcNow() - started) * 1000 / QpcFrequency();
+    };
+
+    generation(false);  // the runtime's one-time allocations
+    const ProcessUsage before = SampleProcessUsage();
+    for (int i = 0; i < 3; ++i) CHECK(generation(false) < 500);
+    const ProcessUsage clean = SampleProcessUsage();
+
+    constexpr int  kLeaks  = 4;
+    const uint32_t leaked0 = AmfEncoder::LeakedSessions();
+    for (int i = 0; i < kLeaks; ++i) {
+        const int64_t close_ms = generation(true);
+        CHECK(close_ms >= 2000);  // waited kCloseWaitMs for the frame
+        CHECK(close_ms < 3500);   // and no longer
+    }
+    CHECK(AmfEncoder::LeakedSessions() == leaked0 + kLeaks);
+    const ProcessUsage leaked = SampleProcessUsage();
+    CHECK(generation(false) < 500);  // the GPU still records after the leaks
+
+    auto per = [](double a, double b) { return (b - a) / kLeaks; };
+    MESSAGE("3 clean generations: private " << clean.private_mb - before.private_mb << " MB, gpu "
+                                            << clean.gpu_mb - before.gpu_mb << " MB, threads "
+                                            << int(clean.threads) - int(before.threads) << ", handles "
+                                            << int(clean.handles) - int(before.handles));
+    MESSAGE("per leaked 1080p session: private " << per(clean.private_mb, leaked.private_mb) << " MB, gpu "
+                                                << per(clean.gpu_mb, leaked.gpu_mb) << " MB, threads "
+                                                << per(clean.threads, leaked.threads) << ", handles "
+                                                << per(clean.handles, leaked.handles));
 }
 
 }  // namespace ombra::test
