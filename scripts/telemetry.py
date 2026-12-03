@@ -112,6 +112,10 @@ def run_summary(run, warm_s):
         fps = ticks / sum(f(r, "interval_s") for r in armed)
         out.append(f"    encode p50 {p50:.1f} ms  p99(95th row) {p99:.1f}  max {mx:.1f}  ~{fps:.0f} fps"
                    f"  late {late:.0f}/{ticks:.0f} ({100 * late / ticks:.2f}%)  resyncs {resync:.0f}")
+        # cpu_pct is the engine's share of all cores; the encoder is in the events' encoder_open.
+        cpu = [f(r, "cpu_pct") for r in armed]
+        out.append(f"    engine cpu while armed: median {statistics.median(cpu):.1f}%  95th {pct(cpu, 0.95):.1f}%"
+                   f"  (system median {statistics.median(f(r, 'sys_cpu_pct') for r in armed):.0f}%)")
     out.append(f"    armed {100 * sum(f(r, 'armed') for r in run) / len(run):.0f}% of samples"
                f"  pipelines {run[-1].get('pipelines', '?')}  ring {f(run[-1], 'video_ring_mb'):.0f}"
                + (f" live, {f(run[-1], 'video_ring_committed_mb'):.0f} committed"
@@ -144,7 +148,8 @@ def events(day):
     out = ["  events: " + ", ".join(f"{k} {v}" for k, v in counts.most_common())]
     for r in rows:
         if r["type"] in ("save", "save_skipped", "engine_start", "engine_stop", "settings_change",
-                         "pipeline_rebuild", "resolution_change", "game", "previous_crash"):
+                         "pipeline_rebuild", "resolution_change", "game", "previous_crash",
+                         "encoder_open", "encoder_fallback", "encoder_other_gpu"):
             out.append(f"    {r['time'][11:19]} {r['type']} {r.get('detail', '')[:110]}")
     return out
 
