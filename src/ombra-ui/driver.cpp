@@ -25,6 +25,8 @@
 //     (NAME: a letter, f1-f12, esc, enter, tab, space, arrows, home, end, pageup, comma, period, ...)
 //     ("hold" keeps the button down so a snap shows the drag in progress; release lets go there)
 //   type "text" | set KEY JSON | commit KEY JSON (set, as if saved; no engine) | wait MS | waitfor "text" [MS]
+//     (set/commit fail on a key Settings doesn't know or before Settings loaded: `fixture settings`
+//     first. A quoted JSON arg is unescaped once before parsing, so a path needs "C:\\\\x\\\\y".)
 //   fixture settings [panel [game]]: seeds illustrative devices/memory, two displays and 60 fps, no engine
 //     (panel: the AMD iGPU drives the display and records, not the RTX)
 //   fixture windows [SAVED]: eight fake windows and One window, SAVED the saved one (chrome.exe)
@@ -595,27 +597,22 @@ private:
             for (wchar_t ch : text) host_.DispatchForDriver(WM_CHAR, ch, 0);
             return Settle();
         }
-        if (c == "set") {
+        if (c == "set" || c == "commit") {  // commit: as `set`, then as if saved (no Save bar; no engine)
+            if (c == "commit" && opt_.engine) return Fail("commit requires no engine; use set and Save");
             SettingsScreen* s = host_.GetSettingsScreen();
+            ombra::JsonValue v;
             try {
-                if (s) s->ApplySettingChangeForTest(arg(1), ombra::ParseJson(arg(2)));
+                v = ombra::ParseJson(arg(2));
             } catch (const std::string& e) {
                 return Fail(("bad JSON: " + e).c_str());
             }
-            return Settle();
-        }
-        if (c == "commit") {  // as `set`, then as if saved: no Save bar (README stills, no engine)
-            if (opt_.engine) return Fail("commit requires no engine; use set and Save");
-            SettingsScreen* s = host_.GetSettingsScreen();
-            try {
-                const ombra::JsonValue v = ombra::ParseJson(arg(2));
-                if (s) {
-                    s->UpdateConfigValue(arg(1), v);
-                    s->ApplySettingChangeForTest(arg(1), v);
-                }
-            } catch (const std::string& e) {
-                return Fail(("bad JSON: " + e).c_str());
+            // An unknown key, or one sent before Settings has loaded, used to do nothing and the
+            // next snap showed the old look.
+            if (!s || !s->HasSettingForTest(arg(1))) {
+                return Fail((c + ": no setting " + arg(1) + " (unknown key, or Settings not loaded yet)").c_str());
             }
+            if (c == "commit") s->UpdateConfigValue(arg(1), v);
+            s->ApplySettingChangeForTest(arg(1), v);
             return Settle();
         }
         if (c == "wait") return Pump(std::atoi(arg(1).c_str()));

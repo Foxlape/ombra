@@ -662,6 +662,10 @@ public:
     float MaxScrollForTest() const {
         return (std::max)(0.0f, scroll_area_.content_height - (scroll_area_.bounds.bottom - scroll_area_.bounds.top));
     }
+    // False when `key` has no spec: unknown, or Settings not loaded yet (specs_ is filled by Load).
+    bool HasSettingForTest(const std::string& key) const {
+        return std::any_of(specs_.begin(), specs_.end(), [&](const FieldSpec& s) { return s.key == key; });
+    }
     void ApplySettingChangeForTest(const std::string& key, const ombra::JsonValue& val) {
         auto it = std::find_if(specs_.begin(), specs_.end(), [&](const FieldSpec& s) { return s.key == key; });
         if (it != specs_.end()) ApplySettingChange(*it, val);
