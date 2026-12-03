@@ -513,6 +513,10 @@ bool PipelineSupervisor::OpenEncodeStage(ICaptureSource& capture, bool fatal_ope
             return false;
         }
     }
+    // What actually records (after any fallback), for telemetry.py's per-run summary.
+    Telemetry::Event("encoder_open", "backend=%s codec=%s size=%ux%u fps=%u",
+                     BackendName(CurrentEncodeAdapter().backend), VideoCodecName(encoder->Codec()), out.width,
+                     out.height, fps_);
     return true;
 }
 
