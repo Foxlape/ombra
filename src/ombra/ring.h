@@ -140,6 +140,21 @@ struct AuDescriptor {
     size_t   offset      = 0;   // into the circular arena
     size_t   length      = 0;
     bool     is_keyframe = false;  // from NV_ENC_LOCK_BITSTREAM::pictureType == NV_ENC_PIC_TYPE_IDR
+    bool     repeated    = false;  // Tick::repeated: the source had nothing new
+    // Repeated frames appended to this ring so far, this one included; wraps (differences stay
+    // right). Lets FrameHealth count a window in O(log n). Fits in the padding after the bools.
+    uint32_t repeated_total = 0;
+};
+
+// What the frames in a window of the ring say about smoothness (Ring::FrameHealth). `dropped`
+// are ticks the pacer skipped after falling behind (or a GOP the ring couldn't store): the file
+// holds the frame before them through the gap. `repeated` frames are ones the source had nothing
+// new for (a game rendering below the output rate, a still screen).
+struct FrameHealth {
+    uint64_t frames   = 0;  // stored
+    uint64_t repeated = 0;  // of `frames`
+    uint64_t dropped  = 0;  // not stored
+    int64_t  first_qpc = 0, last_qpc = 0;
 };
 
 // The encoder parameters one *segment* of the ring was encoded with — everything the muxer's
@@ -282,7 +297,13 @@ public:
     // commit, so it keeps the newest footage and saves reach less far back (CommitCapped()). An
     // access unit that still can't be committed is dropped with the rest of its GOP, never stored
     // as a fragment.
-    void Append(const uint8_t* data, size_t size, int64_t qpc, uint64_t index, bool is_keyframe);
+    void Append(const uint8_t* data, size_t size, int64_t qpc, uint64_t index, bool is_keyframe,
+                bool repeated = false);
+
+    // The frames a save from `min_qpc` on would hold: from there (or the newest barrier, whichever
+    // is later; a save never crosses one) to the newest. Empty when nothing is in range. Binary
+    // search plus O(1), under the ring's mutex.
+    FrameHealth GetFrameHealth(int64_t min_qpc) const;
 
     // Frees the ring once nothing has been appended for the max age (SetMaxAge): at that point no
     // save can reach anything it holds (a save reaches buffer.seconds back from now). Drops every
@@ -399,6 +420,7 @@ private:
     size_t                write_pos_  = 0;  // next write offset, circular
     size_t                live_bytes_ = 0;  // sole authority on how much of the arena is live
     int64_t               max_age_qpc_ = 0; // SetMaxAge; 0 = byte budget only
+    uint32_t              repeated_total_ = 0;  // AuDescriptor::repeated_total
 
     std::deque<AuDescriptor> descriptors_;
 

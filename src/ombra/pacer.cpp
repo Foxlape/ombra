@@ -160,13 +160,14 @@ void Pacer::Run(ICaptureSource* capture, IVideoEncoder* encoder, uint32_t fps, A
 
         const ICaptureSource::SlotClaim claim = capture->ClaimSlotForEncoding();
         const uint32_t                  slot  = claim.slot;
-        if (claim.frame == last_frame) {
+        const bool                      repeated = claim.frame == last_frame;
+        if (repeated) {
             ++duplicate_ticks_;
             rec.flags |= FlightRecord::kDuplicate;
         }
         last_frame = claim.frame;
 
-        Tick tick{tick_index, QpcNow()};
+        Tick tick{tick_index, QpcNow(), repeated};
         if (pre_encode_cb) pre_encode_cb(*capture, slot, tick);
         const auto encode_start = clock::now();
         IVideoEncoder::AccessUnit au;

@@ -87,6 +87,42 @@ TEST_CASE("ring: a barrier arriving late still sorts by time") {
     pinned.Unpin();
 }
 
+TEST_CASE("ring: frame health counts repeats and dropped ticks in the window, never across a barrier") {
+    Ring ring;
+    ring.Init(1000000, 10000);
+    const std::vector<uint8_t> frame(100, 1);
+    CHECK(ring.GetFrameHealth(0).frames == 0);  // empty
+    // Ticks 0..19 at qpc 100 apart; every third repeated; ticks 8, 9 and 15 never stored (a resync).
+    for (uint64_t i = 0; i < 20; ++i) {
+        if (i == 8 || i == 9 || i == 15) continue;
+        ring.Append(frame.data(), frame.size(), static_cast<int64_t>(i) * 100, i, i % 5 == 0, i % 3 == 0);
+    }
+    FrameHealth all = ring.GetFrameHealth(0);
+    CHECK(all.frames == 17);
+    CHECK(all.repeated == 5);  // 0, 3, 6, 12, 18 (9 and 15 were never stored)
+    CHECK(all.dropped == 3);
+    CHECK(all.first_qpc == 0);
+    CHECK(all.last_qpc == 1900);
+
+    // From tick 12 on (12..19 less 15): 7 stored, repeats 12 and 18, one dropped.
+    FrameHealth tail = ring.GetFrameHealth(1150);
+    CHECK(tail.frames == 7);
+    CHECK(tail.repeated == 2);
+    CHECK(tail.dropped == 1);
+    CHECK(tail.first_qpc == 1200);
+
+    // A rebuild: a barrier, then indices restart at 0. Only the new segment counts.
+    ring.Barrier(2000);
+    for (uint64_t i = 0; i < 4; ++i)
+        ring.Append(frame.data(), frame.size(), 2000 + static_cast<int64_t>(i) * 100, i, i == 0, i == 1);
+    FrameHealth after = ring.GetFrameHealth(0);
+    CHECK(after.frames == 4);
+    CHECK(after.repeated == 1);
+    CHECK(after.dropped == 0);
+    CHECK(after.first_qpc == 2000);
+    CHECK(ring.GetFrameHealth(99999).frames == 0);  // past the newest frame
+}
+
 TEST_CASE("ring: the truncate cut binds only pins that ask, and never moves back") {
     Ring ring;
     ring.Init(100000, 1000);

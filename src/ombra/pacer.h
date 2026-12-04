@@ -50,6 +50,7 @@ struct PacerLatencyStats {
 struct Tick {
     uint64_t index = 0;
     int64_t  qpc   = 0;
+    bool     repeated = false;  // the source had nothing new: the previous tick's picture again
 };
 
 class Pacer {

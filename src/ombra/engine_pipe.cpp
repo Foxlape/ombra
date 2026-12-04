@@ -1237,6 +1237,20 @@ JsonValue PipeRequest::OnApiExit() {
     return JsonValue::MakeObject();
 }
 
+// The frames a save would hold now (the last buffer.seconds): how many the source repeated and how
+// many the pacer dropped. Null while the ring holds nothing.
+static JsonValue FrameHealthJson(const Ring& ring, double buffer_seconds) {
+    const int64_t     freq = QpcFrequency();
+    const FrameHealth h = ring.GetFrameHealth(QpcNow() - static_cast<int64_t>(buffer_seconds * static_cast<double>(freq)));
+    if (h.frames == 0) return JsonValue{};
+    JsonValue o = JsonValue::MakeObject();
+    o.Set("seconds", JsonValue::MakeNum(std::round(static_cast<double>(h.last_qpc - h.first_qpc) / static_cast<double>(freq) * 10) / 10));
+    o.Set("frames", JsonValue::MakeNum(static_cast<double>(h.frames)));
+    o.Set("repeated", JsonValue::MakeNum(static_cast<double>(h.repeated)));
+    o.Set("dropped", JsonValue::MakeNum(static_cast<double>(h.dropped)));
+    return o;
+}
+
 JsonValue PipeRequest::OnGetStatus() {
     double ws_mb = 0, private_mb = 0;
     GetProcessRssMb(ws_mb, private_mb);
@@ -1307,6 +1321,7 @@ JsonValue PipeRequest::OnGetStatus() {
         fill_pct = r->Capacity() > 0 ? (live_bytes / r->Capacity()) * 100.0 : 0.0;
     }
     resp.Set("buffer_fill_pct", JsonValue::MakeNum(fill_pct));
+    if (Ring* r = supervisor.GetRing()) resp.Set("frames", FrameHealthJson(*r, cfg.buffer_seconds));
     // Real measured bytes, not the bitrate*seconds estimate preview_config computes -- Settings
     // prefers this once the engine is actually buffering.
     resp.Set("buffer_live_bytes", JsonValue::MakeNum(live_bytes));
@@ -1400,6 +1415,7 @@ JsonValue PipeRequest::OnGetStatus() {
             }
             entry.Set("buffer_fill_pct", JsonValue::MakeNum(pipeline_fill_pct));
             entry.Set("buffer_live_bytes", JsonValue::MakeNum(pipeline_live_bytes));
+            entry.Set("frames", FrameHealthJson(mp->ring, cfg.buffer_seconds));
             pipelines_json.arr.push_back(std::move(entry));
         }
         resp.Set("pipelines", std::move(pipelines_json));

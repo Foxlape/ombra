@@ -1268,7 +1268,7 @@ int RunEngine(int argc, wchar_t** argv) {
             // timedtest only: the resident engine never stops, so recording every tick there grew
             // without bound and reallocated on the tick thread.
             if (timedtest) tick_times.push_back(std::chrono::steady_clock::now());
-            ring.Append(au.data, au.size, tick.qpc, tick.index, au.is_keyframe);  // before UnlockLast
+            ring.Append(au.data, au.size, tick.qpc, tick.index, au.is_keyframe, tick.repeated);  // before UnlockLast
             total_bytes.fetch_add(au.size, std::memory_order_relaxed);
             if (au.is_keyframe) keyframes.fetch_add(1, std::memory_order_relaxed);
             frames.fetch_add(1, std::memory_order_relaxed);
@@ -1282,7 +1282,7 @@ int RunEngine(int argc, wchar_t** argv) {
         MonitorPipeline& mp = *pipelines[i];
         mp.supervisor->Start(
             [&mp](const IVideoEncoder::AccessUnit& au, const Tick& tick) {
-                mp.ring.Append(au.data, au.size, tick.qpc, tick.index, au.is_keyframe);
+                mp.ring.Append(au.data, au.size, tick.qpc, tick.index, au.is_keyframe, tick.repeated);
             },
             initial_armed);
     }

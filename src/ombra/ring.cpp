@@ -430,7 +430,8 @@ size_t Ring::BarrierCount() const {
     return barriers_.size();
 }
 
-void Ring::Append(const uint8_t* data, size_t size, int64_t qpc, uint64_t index, bool is_keyframe) {
+void Ring::Append(const uint8_t* data, size_t size, int64_t qpc, uint64_t index, bool is_keyframe,
+                  bool repeated) {
     std::lock_guard<std::mutex> lock(mutex_);
     released_        = false;
     last_append_qpc_ = qpc;
@@ -472,11 +473,32 @@ void Ring::Append(const uint8_t* data, size_t size, int64_t qpc, uint64_t index,
         }
     }
 
-    AuDescriptor desc{qpc, index, write_pos_, size, is_keyframe};
+    if (repeated) ++repeated_total_;
+    AuDescriptor desc{qpc, index, write_pos_, size, is_keyframe, repeated, repeated_total_};
     write_pos_ = (write_pos_ + size) % arena_->Size();
     live_bytes_ += size;
     descriptors_.push_back(desc);
     if (is_keyframe && max_age_qpc_ > 0) EvictAgedLocked(qpc);
+}
+
+FrameHealth Ring::GetFrameHealth(int64_t min_qpc) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    FrameHealth h;
+    // Tick indices restart with each pipeline generation, and every generation starts at a barrier:
+    // within the newest barrier's segment they are one rising count.
+    if (!barriers_.empty()) min_qpc = (std::max)(min_qpc, barriers_.back().qpc);
+    const auto first = std::lower_bound(descriptors_.begin(), descriptors_.end(), min_qpc,
+                                        [](const AuDescriptor& d, int64_t q) { return d.qpc < q; });
+    if (first == descriptors_.end()) return h;
+    const AuDescriptor& a = *first;
+    const AuDescriptor& b = descriptors_.back();
+    h.frames    = static_cast<uint64_t>(descriptors_.end() - first);
+    h.repeated  = static_cast<uint32_t>(b.repeated_total - a.repeated_total) + (a.repeated ? 1u : 0u);
+    const uint64_t ticks = b.index >= a.index ? b.index - a.index + 1 : h.frames;
+    h.dropped   = ticks > h.frames ? ticks - h.frames : 0;
+    h.first_qpc = a.qpc;
+    h.last_qpc  = b.qpc;
+    return h;
 }
 
 // The system refused a commit: evict the oldest GOPs until a whole chunk outside the write is
