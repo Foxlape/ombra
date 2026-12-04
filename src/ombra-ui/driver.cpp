@@ -39,8 +39,9 @@
 //   fixture meters: fixed levels for the Audio page built next (then `fixture audio`): Desktop
 //     -12 dB, Discord -3 dB (red), League -30 dB, Spotify -44 dB; the off mic stays unlit
 //   fixture games: 14 detected games (two switched off), two that looked like one, three added by hand
-//   fixture home [on|off|waiting] [SECONDS] [game:NAME|window:NAME|displays:N]: Home with an engine's
-//     status and config (hotkeys, folder, stats), recording that subject ("game:A B" for spaces)
+//   fixture home [on|off|waiting] [SECONDS] [game:NAME|window:NAME|displays:N] [frames:S,N,R,D]: Home
+//     with an engine's status and config (hotkeys, folder, stats), recording that subject ("game:A B"
+//     for spaces); frames: the save window held S s, N frames, R repeated, D dropped, at 60 fps
 //   fixture rec MINE|- [LEFT|-] [APPS] [KEYS]: after `fixture home`, the user's recording MINE s in
 //     with LEFT s of space left, APPS (0-5) sample apps' recordings as header pills, KEYS the record hotkey
 //   fixture run GAME|"GAME"|- TARGET MODE [off]: the status Capture > Video reads (- = no game running)
@@ -447,7 +448,7 @@ private:
         }
         if (c == "fixture") {
             if (opt_.engine) return Fail("fixtures require no engine");
-            if (arg(1) == "home") return HomeFixture(arg(2), arg(3), Unquote(arg(4)));
+            if (arg(1) == "home") return HomeFixture(arg(2), arg(3), Unquote(arg(4)), arg(5));
             if (arg(1) == "rec") return RecFixture(arg(2), arg(3), arg(4), Unquote(arg(5)));
             if (arg(1) == "run") return RunFixture(Unquote(arg(2)), arg(3), arg(4), arg(5));
             if (arg(1) == "export") {  // fixture export PCT: the open clip shows a frame-exact save at PCT
@@ -753,7 +754,8 @@ private:
     // Home with what an engine would report: switched on and keeping (on), switched off, or on with
     // nothing to record (waiting); real-length hotkeys, folder and stats line.
     // WHAT is what it records: game:NAME, window:NAME or displays:N (default one display).
-    void HomeFixture(const std::string& state, const std::string& seconds, const std::string& what) {
+    void HomeFixture(const std::string& state, const std::string& seconds, const std::string& what,
+                     const std::string& frames) {
         auto* home = host_.GetHomeScreen();
         if (!home) return Fail("no home screen");
         using ombra::JsonValue;
@@ -769,6 +771,18 @@ private:
         status.Set("encoder_backend", JsonValue::MakeStr("NVENC"));
         // SECONDS given (the demo video): that buffer length and a same-GPU encode, no "(cross-GPU)".
         status.Set("gpu_topology", JsonValue::MakeStr(seconds.empty() ? "T2" : "T1"));
+        status.Set("fps", JsonValue::MakeNum(60));
+        if (!frames.empty()) {
+            double v[4] = {};
+            if (sscanf_s(frames.c_str(), "frames:%lf,%lf,%lf,%lf", &v[0], &v[1], &v[2], &v[3]) != 4)
+                return Fail("fixture home: frames:SECONDS,FRAMES,REPEATED,DROPPED");
+            JsonValue f = JsonValue::MakeObject();
+            f.Set("seconds", JsonValue::MakeNum(v[0]));
+            f.Set("frames", JsonValue::MakeNum(v[1]));
+            f.Set("repeated", JsonValue::MakeNum(v[2]));
+            f.Set("dropped", JsonValue::MakeNum(v[3]));
+            status.Set("frames", std::move(f));
+        }
         JsonValue cfg = JsonValue::MakeObject();
         cfg.Set("buffer.seconds", JsonValue::MakeNum(seconds.empty() ? 120 : (std::max)(1, std::atoi(seconds.c_str()))));
         cfg.Set("hotkeys.save_replay", JsonValue::MakeStr("Alt+F10"));

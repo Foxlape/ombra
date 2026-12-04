@@ -72,6 +72,17 @@ UpdateView ParseUpdateView(const ombra::JsonValue& resp);
 // The card's status line, and whether it reports a failure. `now_unix` for "checked 2 hours ago".
 std::wstring UpdateStatusLine(const UpdateView& u, bool auto_install, int64_t now_unix, bool* is_error);
 
+// Home's frame notice, from get_status.frames (what a save would hold now). Empty when the clip
+// would be smooth: shown only when Ombra dropped frames, or when the recorded game or window sent
+// fewer new frames than the output rate. `source` names it ("game", "window"); empty for a display,
+// where a still screen repeats frames as a matter of course. `tone`: 1 warning, 2 danger.
+struct FrameNoticeInput {
+    double seconds = 0, frames = 0, repeated = 0, dropped = 0;
+    double fps = 0;              // get_status.fps, the output rate
+    std::wstring source;
+};
+std::wstring FrameNotice(const FrameNoticeInput& in, int* tone);
+
 // The Settings rail's pages, in order of use; Settings opens on the first.
 // Tests, snapshots, deep links and the driver name a page
 // by this (or SettingsRailByName), never by its number. Names, icons, sub-tabs: kSettingsPages.
@@ -361,6 +372,7 @@ public:
     const D2D1_RECT_F& OpenRecordingsCardBoundsForTest() const { return clips_card_.bounds; }
     const D2D1_RECT_F& StatsBoundsForTest() const { return stats_bounds_; }
     const D2D1_RECT_F& HintBarBoundsForTest() const { return hint_bounds_; }
+    const std::wstring& FrameNoticeForTest() const { return notice_text_; }
     void ClickBufferToggleForTest(bool checked) { replay_card_.toggle.on = checked; replay_card_.toggle.on_change(checked); }
     // output.root, expanded: where the Clips screen looks.
     const std::wstring& OutputFolder() const { return output_folder_str_; }
@@ -396,6 +408,11 @@ private:
     std::wstring active_text_;
     uint64_t     set_armed_generation_ = 0;
     std::wstring live_stats_str_;
+    // FrameNotice: on its own plate under the hint's, so the hint plate never resizes for it.
+    std::wstring notice_text_;
+    int          notice_tone_ = 0;
+    float        NoticeHeight(float s) const;  // the gap and plate, 0 without a notice
+    float        NoticeWidth(float s) const;   // the plate's own width, before matching the hint's
     void RefreshReplayDetail();  // the Instant Replay tile's state line: off, waiting or keeping
     std::wstring RecordingSubject() const;
     std::string  status_target_;       // get_status.target

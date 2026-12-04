@@ -5402,4 +5402,24 @@ TEST_CASE("ui: a sent record's preview keeps the first lines and never splits a 
     CHECK(cut);
 }
 
+TEST_CASE("ui: Home's frame notice speaks only when a clip would stutter, and says whose fault") {
+    int tone = -1;
+    // Smooth: a game sending nearly every frame, nothing dropped.
+    CHECK(FrameNotice({120, 7200, 300, 0, 60, L"game"}, &tone).empty());
+    CHECK(tone == 0);
+    // Ombra dropped 1.6%: a warning; 5.6%: an error. Dropped counts against the ticks, not frames stored.
+    CHECK(FrameNotice({120, 7086, 40, 114, 60, L"game"}, &tone) == L"Last 2 min: Ombra dropped 2% of frames, so clips may stutter");
+    CHECK(tone == 1);
+    FrameNotice({120, 6800, 40, 400, 60, L"game"}, &tone);
+    CHECK(tone == 2);
+    // The game sent 47 of 60: the game's doing; on a display a still desktop repeats, so nothing.
+    CHECK(FrameNotice({120, 7200, 1560, 0, 60, L"game"}, &tone) == L"Last 2 min: the game sent 47 of 60 fps; Ombra dropped none");
+    CHECK(tone == 1);
+    CHECK(FrameNotice({120, 7200, 1560, 0, 60, L""}, &tone).empty());
+    CHECK(FrameNotice({45, 2700, 900, 0, 60, L"window"}, &tone) == L"Last 45 s: the window sent 40 of 60 fps; Ombra dropped none");
+    // Dropped beats game-limited; too little footage says nothing.
+    CHECK(FrameNotice({120, 6800, 3000, 400, 60, L"game"}, &tone).find(L"Ombra dropped 6%") != std::wstring::npos);
+    CHECK(FrameNotice({5, 300, 0, 100, 60, L"game"}, &tone).empty());
+}
+
 }  // namespace ombra_ui::test

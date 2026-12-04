@@ -665,9 +665,34 @@ std::wstring HomeScreen::RecordingSubject() const {
     return display_label_.empty() ? L"Your display" : display_label_;
 }
 
+std::wstring FrameNotice(const FrameNoticeInput& in, int* tone) {
+    *tone = 0;
+    // Too little footage to say anything: the first seconds after a start or a rebuild.
+    if (in.seconds < 10 || in.frames <= 0) return {};
+    wchar_t span[32];
+    if (in.seconds >= 90) swprintf(span, std::size(span), L"Last %.0f min", std::round(in.seconds / 60));
+    else swprintf(span, std::size(span), L"Last %.0f s", in.seconds);
+    wchar_t buf[256];
+    // Thresholds as OBS's stats dock colours skipped frames: over 1% a warning, over 5% an error.
+    const double dropped_pct = in.dropped * 100.0 / (in.frames + in.dropped);
+    if (dropped_pct > 1.0) {
+        *tone = dropped_pct > 5.0 ? 2 : 1;
+        swprintf(buf, std::size(buf), L"%ls: Ombra dropped %.0f%% of frames, so clips may stutter", span, dropped_pct);
+        return buf;
+    }
+    if (in.source.empty() || in.fps <= 0) return {};
+    const double new_fps = (in.frames - in.repeated) / in.seconds;
+    if (new_fps >= in.fps * 0.9) return {};
+    *tone = 1;
+    swprintf(buf, std::size(buf), L"%ls: the %ls sent %.0f of %.0f fps%ls", span, in.source.c_str(), new_fps, in.fps,
+             in.dropped == 0 ? L"; Ombra dropped none" : L"");
+    return buf;
+}
+
 void HomeScreen::MarkEngineUnavailable() {
     engine_unavailable_ = true;
     live_stats_str_.clear();
+    notice_text_.clear();
     my_recording_ = false;  // nothing to stop; the next status says otherwise
     my_elapsed_ = {};
     RefreshReplayDetail();
@@ -709,6 +734,24 @@ void HomeScreen::UpdateState(const ombra::JsonValue* status_resp, const ombra::J
             }
             swprintf(buf, std::size(buf), L"Buffer: %.0f%%  •  RAM: %.0f MB  •  Encoder: %ls", v->num, private_mb, enc_info.c_str());
             live_stats_str_ = buf;
+        }
+        notice_text_.clear();
+        notice_tone_ = 0;
+        // Only while recording: a disarmed ring still holds the last game's footage.
+        if (const auto* f = status_resp->Find("frames"); f && f->type == ombra::JsonValue::Type::Object && have_armed && armed->b) {
+            auto num = [](const ombra::JsonValue* o, const char* key) {
+                const auto* v = o->Find(key);
+                return v && v->type == ombra::JsonValue::Type::Number ? v->num : 0.0;
+            };
+            FrameNoticeInput in;
+            in.seconds  = num(f, "seconds");
+            in.frames   = num(f, "frames");
+            in.repeated = num(f, "repeated");
+            in.dropped  = num(f, "dropped");
+            in.fps      = num(status_resp, "fps");
+            if (status_target_ == "window") in.source = L"window";
+            else if (status_target_ == "game" && !running_game_.empty()) in.source = L"game";
+            notice_text_ = FrameNotice(in, &notice_tone_);
         }
         UpdateRecording(*status_resp, 0);
     }
@@ -779,7 +822,21 @@ float HomeScreen::ColumnHeight(float s) const {
 float HomeScreen::BelowTiles(float s) const {
     const Sizes z = host_ ? host_->GetTheme().size : Sizes{};
     return z.space_lg() * s + z.control_xs() * s + z.space_xs() * s + LineHeight(TypeRole::Caption) * s +
-           2 * z.space_sm() * s;
+           2 * z.space_sm() * s + NoticeHeight(s);
+}
+
+float HomeScreen::NoticeHeight(float s) const {
+    if (notice_text_.empty()) return 0.0f;
+    const Sizes z = host_ ? host_->GetTheme().size : Sizes{};
+    return z.space_sm() * s + LineHeight(TypeRole::Caption) * s + 2 * z.space_sm() * s;
+}
+
+float HomeScreen::NoticeWidth(float s) const {
+    if (notice_text_.empty() || !host_) return 0.0f;
+    const Theme& t = host_->GetTheme();
+    const paint::Paint p{nullptr, t, s};
+    const float dot = t.size.space_xs() * 0.75f * s;
+    return 2 * dot + t.size.space_xs() * s + p.TextW(notice_text_, TypeRole::Caption) + 2 * t.size.space_md() * s;
 }
 
 float HomeScreen::HintPlateWidth(float s) const {
@@ -791,7 +848,8 @@ float HomeScreen::HintPlateWidth(float s) const {
     const float hint_w = p.TextW(L"Press", TypeRole::Body) + sp + p.Keys(keys, 0, 0, t.size.control_xs() * s, false) +
                          sp + p.TextW(hint_suffix_, TypeRole::Body);
     const float stats_w = live_stats_str_.empty() ? 0.0f : p.TextW(live_stats_str_, TypeRole::Caption);
-    return (std::max)(hint_w, stats_w) + 2 * t.size.space_md() * s;
+    // As Draw, without its clamp to the hint bounds (those come from this width).
+    return (std::max)((std::max)(hint_w, stats_w) + 2 * t.size.space_md() * s, NoticeWidth(s));
 }
 
 float HomeScreen::ColumnTileHeight(bool with_foot, float s) const {
@@ -882,17 +940,37 @@ void HomeScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_scal
     const float pw = p.TextW(press, TypeRole::Body), sw = p.TextW(hint_suffix_, TypeRole::Body);
     const float kw = p.Keys(keys, 0, 0, kh, false);
     const float hint_w = pw + sp + kw + sp + sw;
+    D2D1_RECT_F hint_plate{};
     {
         // On the bare scrim a light theme's dark text vanishes over a bright game: the lines sit on
-        // a raised plate as wide as the longer of them.
+        // a raised plate as wide as the longer of them. A frame notice's plate below shares the
+        // width: two plates a few pixels apart in width read as misaligned.
         const float sw_stats = live_stats_str_.empty() ? 0.0f : p.TextW(live_stats_str_, TypeRole::Caption);
-        const float half = ((std::min)((std::max)(hint_w, sw_stats), hint_bounds_.right - hint_bounds_.left) * 0.5f) +
-                           theme.size.space_md() * s;
+        const float pad = theme.size.space_md() * s;
+        const float half = (std::min)((std::max)((std::max)(hint_w, sw_stats) + 2 * pad, NoticeWidth(s)),
+                                      hint_bounds_.right - hint_bounds_.left + 2 * pad) * 0.5f;
         const float cx = (hint_bounds_.left + hint_bounds_.right) * 0.5f, v = theme.size.space_sm() * s;
         const float bottom = (live_stats_str_.empty() ? hint_bounds_.bottom : stats_bounds_.bottom) + v;
         const auto plate = D2D1::RectF(cx - half, hint_bounds_.top - v, cx + half, bottom);
         p.Fill(plate, theme.size.radius_card() * s, c.raised);
         p.CardEdge(plate, theme.size.radius_card() * s);
+        hint_plate = plate;
+    }
+    if (!notice_text_.empty()) {
+        // Its own plate a small gap below, as wide as the hint's; the tone dot then the words,
+        // centred as one.
+        const float v = theme.size.space_sm() * s, lc = LineHeight(TypeRole::Caption) * s;
+        const float cx = (hint_plate.left + hint_plate.right) * 0.5f;
+        const auto plate = D2D1::RectF(hint_plate.left, hint_plate.bottom + v, hint_plate.right, hint_plate.bottom + v + lc + 2 * v);
+        p.Fill(plate, theme.size.radius_card() * s, c.raised);
+        p.CardEdge(plate, theme.size.radius_card() * s);
+        const float dot = theme.size.space_xs() * 0.75f * s, lead = 2 * dot + theme.size.space_xs() * s;
+        const float tw = (std::min)(p.TextW(notice_text_, TypeRole::Caption),
+                                    plate.right - plate.left - 2 * theme.size.space_md() * s - lead);
+        const float x = cx - (lead + tw) * 0.5f, top = plate.top + v;
+        p.Circle(x + dot, top + lc * 0.5f, dot, notice_tone_ == 2 ? c.danger : c.warning);
+        p.Text(notice_text_, TypeRole::Caption, D2D1::RectF(x + lead, top, x + lead + tw + 1, top + lc), c.text,
+               {TextAlign::Leading, false, true});
     }
     float hx = (hint_bounds_.left + hint_bounds_.right - hint_w) * 0.5f;
     p.Text(press, TypeRole::Body, D2D1::RectF(hx, hint_bounds_.top, hx + pw + 1, hint_bounds_.bottom), c.text);
