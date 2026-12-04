@@ -17,6 +17,8 @@
 #include "ombra/config.h"
 #include "ombra/encode_target.h"
 #include "ombra/encoder.h"
+#include "ombra/hevc.h"
+#include "ombra/mux.h"
 #include "ombra/nvenc.h"
 #include "ombra/x264_encoder.h"
 
@@ -155,6 +157,17 @@ void RoundTripColours(const EncodeAdapter& adapter, const std::wstring& out_name
         CHECK(w == coded.width);
         CHECK(h == coded.height);
     }
+    if (codec == VideoCodec::HEVC) {
+        // One VPS, SPS and PPS and nothing else, and an hvcC made of them. The order varies (AMF
+        // gives SPS, PPS, VPS); BuildHvcC sorts them.
+        const auto& sp = encoder.SequenceParams();
+        std::vector<int> types;
+        for (size_t i = 0; i + 4 < sp.size(); ++i)
+            if (sp[i] == 0 && sp[i + 1] == 0 && sp[i + 2] == 1) types.push_back((sp[i + 3] >> 1) & 0x3F);
+        std::sort(types.begin(), types.end());
+        CHECK(types == std::vector<int>{kHevcNalVps, kHevcNalSps, kHevcNalPps});
+        CHECK_FALSE(BuildHvcC(sp).empty());
+    }
 
     const Colour colours[] = {
         {"red", 255, 0, 0},      {"green", 0, 255, 0},     {"blue", 0, 0, 255},
@@ -188,7 +201,7 @@ void RoundTripColours(const EncodeAdapter& adapter, const std::wstring& out_name
     REQUIRE_MESSAGE(probe.ok, probe.error);
     const auto video = probe.Of("video");
     REQUIRE(video.size() == 1);
-    CHECK(video[0].codec_name == (codec == VideoCodec::AV1 ? "av1" : "h264"));
+    CHECK(video[0].codec_name == VideoCodecName(codec));
     CHECK(video[0].width == coded.width);
     CHECK(video[0].height == coded.height);
     CHECK(video[0].color_range == "tv");
@@ -242,6 +255,28 @@ TEST_CASE("gpu: AMF round-trips solid colours and tags the stream BT.709 limited
         return;
     }
     RoundTripColours(*amd, L"colours-amf.h264");
+}
+
+TEST_CASE("gpu: NVENC HEVC round-trips solid colours, tags BT.709 limited, flags key frames" *
+          doctest::test_suite("gpu")) {
+    RoundTripColours(NvidiaAdapter(), L"colours.hevc", VideoCodec::HEVC);
+}
+
+TEST_CASE("gpu: NVENC HEVC through API 11.1 round-trips solid colours" * doctest::test_suite("gpu")) {
+    NvencApiCapForTest cap(kNvencApi11_1);
+    RoundTripColours(NvidiaAdapter(), L"colours-api11.hevc", VideoCodec::HEVC);
+}
+
+TEST_CASE("gpu: AMF HEVC round-trips solid colours, tags BT.709 limited, flags key frames" *
+          doctest::test_suite("gpu")) {
+    const auto amd = AmdAdapter();
+    if (!amd) {
+        MESSAGE("no AMD adapter: skipped");
+        return;
+    }
+    RoundTripColours(*amd, L"colours-amf.hevc", VideoCodec::HEVC);
+    // 1080 is off HEVC's 64-line CTB grid: the SPS conformance window must crop it back.
+    RoundTripColours(*amd, L"colours-amf-1080p.hevc", VideoCodec::HEVC, 1920, 1080);
 }
 
 TEST_CASE("gpu: NVENC AV1 round-trips solid colours, tags BT.709 limited, flags key frames" *

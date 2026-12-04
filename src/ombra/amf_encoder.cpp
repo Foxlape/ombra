@@ -120,6 +120,12 @@ int AmfAv1QualityPresetFor(const std::string& preset) {
     return AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_BALANCED;
 }
 
+int AmfHevcQualityPresetFor(const std::string& preset) {
+    if (preset == "p1" || preset == "p2" || preset == "p3") return AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED;
+    if (preset == "p6" || preset == "p7") return AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY;
+    return AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_BALANCED;
+}
+
 bool AmfAv1Alignment(const AmfRuntime& rt, amf::AMFContext* context, uint32_t& align_w, uint32_t& align_h) {
     align_w = align_h = 1;
     amf::AMFComponentPtr encoder;
@@ -307,6 +313,56 @@ std::vector<Prop> Av1Props(uint32_t w, uint32_t h, uint32_t fps, uint32_t keyfra
     return props;
 }
 
+// HEVC (AMFVideoEncoderHW_HEVC), 8-bit Main, following OBS's amf_hevc_create_internal. Same
+// one-in-one-out rules as H.264; this header version has no HEVC B-frames.
+std::vector<Prop> HevcProps(uint32_t w, uint32_t h, uint32_t fps, uint32_t keyframe_sec,
+                            const EncoderOptions& options, uint32_t bitrate_kbps) {
+    const int64_t gop = static_cast<int64_t>(fps) * keyframe_sec;
+    std::vector<Prop> props = {
+        {AMF_VIDEO_ENCODER_HEVC_USAGE, amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_HEVC_USAGE_TRANSCODING))},
+        {AMF_VIDEO_ENCODER_HEVC_FRAMESIZE, amf::AMFVariant(AMFConstructSize(amf_int32(w), amf_int32(h)))},
+        {AMF_VIDEO_ENCODER_HEVC_FRAMERATE, amf::AMFVariant(AMFConstructRate(fps, 1))},
+        {AMF_VIDEO_ENCODER_HEVC_PROFILE, amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN))},
+        {AMF_VIDEO_ENCODER_HEVC_COLOR_BIT_DEPTH, amf::AMFVariant(amf_int64(AMF_COLOR_BIT_DEPTH_8))},
+        {AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET, amf::AMFVariant(amf_int64(AmfHevcQualityPresetFor(options.preset)))},
+        {AMF_VIDEO_ENCODER_HEVC_LOWLATENCY_MODE, amf::AMFVariant(false)},
+        {AMF_VIDEO_ENCODER_HEVC_PRE_ANALYSIS_ENABLE, amf::AMFVariant(false)},
+        {AMF_VIDEO_ENCODER_HEVC_PREENCODE_ENABLE, amf::AMFVariant(false)},
+        {AMF_VIDEO_ENCODER_HEVC_GOP_SIZE, amf::AMFVariant(gop)},
+        {AMF_VIDEO_ENCODER_HEVC_NUM_GOPS_PER_IDR, amf::AMFVariant(amf_int64(1))},
+        // VPS/SPS/PPS on every IDR, like NVENC's repeatSPSPPS.
+        {AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE,
+         amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE_IDR_ALIGNED))},
+        {AMF_VIDEO_ENCODER_HEVC_DE_BLOCKING_FILTER_DISABLE, amf::AMFVariant(false)},
+        {AMF_VIDEO_ENCODER_HEVC_ENFORCE_HRD, amf::AMFVariant(true)},
+        {AMF_VIDEO_ENCODER_HEVC_HIGH_MOTION_QUALITY_BOOST_ENABLE, amf::AMFVariant(false)},
+        {AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PROFILE, amf::AMFVariant(amf_int64(AMF_VIDEO_CONVERTER_COLOR_PROFILE_709))},
+        {AMF_VIDEO_ENCODER_HEVC_OUTPUT_TRANSFER_CHARACTERISTIC, amf::AMFVariant(amf_int64(AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709))},
+        {AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PRIMARIES, amf::AMFVariant(amf_int64(AMF_COLOR_PRIMARIES_BT709))},
+        {AMF_VIDEO_ENCODER_HEVC_NOMINAL_RANGE, amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_HEVC_NOMINAL_RANGE_STUDIO))},
+        {AMF_VIDEO_ENCODER_HEVC_QUERY_TIMEOUT, amf::AMFVariant(kQueryTimeoutMs)},
+    };
+
+    const RateControl rc = RateControlFor(options, bitrate_kbps, 1);
+    if (rc.cqp) {
+        props.push_back({AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD,
+                         amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CONSTANT_QP))});
+        props.push_back({AMF_VIDEO_ENCODER_HEVC_QP_I, amf::AMFVariant(rc.qp)});
+        props.push_back({AMF_VIDEO_ENCODER_HEVC_QP_P, amf::AMFVariant(rc.qp)});
+    } else {
+        props.push_back({AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD,
+                         amf::AMFVariant(amf_int64(rc.cbr ? AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CBR
+                                                          : AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_PEAK_CONSTRAINED_VBR))});
+        props.push_back({AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, amf::AMFVariant(amf_int64(rc.bps))});
+        props.push_back({AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, amf::AMFVariant(amf_int64(rc.peak))});
+        props.push_back({AMF_VIDEO_ENCODER_HEVC_VBV_BUFFER_SIZE, amf::AMFVariant(amf_int64(rc.bps))});
+        // Off as for H.264 (see AvcProps), until encbench says otherwise for HEVC.
+        props.push_back({AMF_VIDEO_ENCODER_HEVC_ENABLE_VBAQ, amf::AMFVariant(false)});
+        if (rc.cbr) props.push_back({AMF_VIDEO_ENCODER_HEVC_FILLER_DATA_ENABLE, amf::AMFVariant(true)});
+    }
+    return props;
+}
+
 }  // namespace
 
 bool AmfEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fps,
@@ -340,8 +396,16 @@ bool AmfEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fps
             codec_ = VideoCodec::H264;
         }
     }
-    const bool av1 = codec_ == VideoCodec::AV1;
-    if (!av1) {
+    if (codec_ == VideoCodec::HEVC) {
+        res = runtime_->factory->CreateComponent(context_, AMFVideoEncoder_HEVC, &encoder_);
+        if (res != AMF_OK) {
+            Log::Info("amf               no HEVC on this GPU (%s), encoding H.264", ResultText(res).c_str());
+            codec_ = VideoCodec::H264;
+        }
+    }
+    const bool av1  = codec_ == VideoCodec::AV1;
+    const bool hevc = codec_ == VideoCodec::HEVC;
+    if (!av1 && !hevc) {
         res = runtime_->factory->CreateComponent(context_, AMFVideoEncoderVCE_AVC, &encoder_);
         if (res != AMF_OK) return OpenFailed("CreateComponent(AMFVideoEncoderVCE_AVC)", res);
     }
@@ -354,9 +418,13 @@ bool AmfEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fps
             // AV1 has no cap for it: its component postdates the timeout, and setting
             // Av1QueryTimeout below fails the open on a driver that lacks it.
             if (av1) query_timeout_ok = true;
-            else caps->GetProperty(AMF_VIDEO_ENCODER_CAP_QUERY_TIMEOUT_SUPPORT, &query_timeout_ok);
-            caps->GetProperty(av1 ? AMF_VIDEO_ENCODER_AV1_CAP_BFRAMES : AMF_VIDEO_ENCODER_CAP_BFRAMES,
-                              &bframes_supported);
+            else caps->GetProperty(hevc ? AMF_VIDEO_ENCODER_HEVC_CAP_QUERY_TIMEOUT_SUPPORT
+                                        : AMF_VIDEO_ENCODER_CAP_QUERY_TIMEOUT_SUPPORT,
+                                   &query_timeout_ok);
+            // HEVC has no B-frame cap in this header version and none by default.
+            if (!hevc)
+                caps->GetProperty(av1 ? AMF_VIDEO_ENCODER_AV1_CAP_BFRAMES : AMF_VIDEO_ENCODER_CAP_BFRAMES,
+                                  &bframes_supported);
             amf::AMFIOCapsPtr input;
             amf_int32         min_w = 0, max_w = 0, min_h = 0, max_h = 0;
             if (caps->GetInputCaps(&input) == AMF_OK && input) {
@@ -382,8 +450,9 @@ bool AmfEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fps
     // pacer's tick path. Every current driver supports it; refuse rather than poll.
     if (!query_timeout_ok) return OpenFailed("AMF driver lacks QueryOutput timeout support", AMF_OK);
 
-    const std::vector<Prop> props = av1 ? Av1Props(w, h, fps, keyframe_sec, options, bitrate_kbps, bframes_supported)
-                                        : AvcProps(w, h, fps, keyframe_sec, options, bitrate_kbps, bframes_supported);
+    const std::vector<Prop> props = av1  ? Av1Props(w, h, fps, keyframe_sec, options, bitrate_kbps, bframes_supported)
+                                  : hevc ? HevcProps(w, h, fps, keyframe_sec, options, bitrate_kbps)
+                                         : AvcProps(w, h, fps, keyframe_sec, options, bitrate_kbps, bframes_supported);
     for (const auto& p : props) {
         res = encoder_->SetProperty(p.name, p.value);
         if (res != AMF_OK) return OpenFailed("SetProperty(" + Narrow(p.name) + ")", res);
@@ -411,17 +480,20 @@ bool AmfEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fps
     }
 
     amf::AMFVariant extradata;
-    res = encoder_->GetProperty(av1 ? AMF_VIDEO_ENCODER_AV1_EXTRA_DATA : AMF_VIDEO_ENCODER_EXTRADATA, &extradata);
+    res = encoder_->GetProperty(av1    ? AMF_VIDEO_ENCODER_AV1_EXTRA_DATA
+                                : hevc ? AMF_VIDEO_ENCODER_HEVC_EXTRADATA
+                                       : AMF_VIDEO_ENCODER_EXTRADATA,
+                                &extradata);
     if (res != AMF_OK || extradata.type != amf::AMF_VARIANT_INTERFACE || !extradata.pInterface)
         return OpenFailed("GetProperty(ExtraData)", res);
     amf::AMFBufferPtr header(extradata.pInterface);
     if (!header) return OpenFailed("ExtraData is not an AMFBuffer", AMF_OK);
     const auto* bytes = static_cast<const uint8_t*>(header->GetNative());
     sequence_params_.assign(bytes, bytes + header->GetSize());
-    // H.264: the mux splits these at start codes into avcC (same shape NVENC hands back). The
-    // header says Annex B; a runtime that disagrees would corrupt every save, so refuse it here.
-    // AV1's is a sequence header OBU, which the mux parses itself.
-    if (!av1 && !IsAnnexB(sequence_params_)) return OpenFailed("ExtraData is not Annex B SPS/PPS", AMF_OK);
+    // H.264 and HEVC: the mux splits these at start codes into avcC/hvcC (same shape NVENC hands
+    // back). The header says Annex B; a runtime that disagrees would corrupt every save, so refuse
+    // it here. AV1's is a sequence header OBU, which the mux parses itself.
+    if (!av1 && !IsAnnexB(sequence_params_)) return OpenFailed("ExtraData is not Annex B parameter sets", AMF_OK);
 
     pts_per_frame_ = AMF_SECOND / static_cast<int64_t>(fps ? fps : 60);
     Log::Info("amf encoder       %s %ux%u @%u  %s  %u kbps  preset %s", VideoCodecName(codec_), w, h, fps,
@@ -509,6 +581,9 @@ IVideoEncoder::AccessUnit AmfEncoder::EncodeSlot(uint32_t slot, uint32_t, uint32
     if (codec_ == VideoCodec::AV1) {
         data->GetProperty(AMF_VIDEO_ENCODER_AV1_OUTPUT_FRAME_TYPE, &type);
         key = type == AMF_VIDEO_ENCODER_AV1_OUTPUT_FRAME_TYPE_KEY;
+    } else if (codec_ == VideoCodec::HEVC) {
+        data->GetProperty(AMF_VIDEO_ENCODER_HEVC_OUTPUT_DATA_TYPE, &type);
+        key = type == AMF_VIDEO_ENCODER_HEVC_OUTPUT_DATA_TYPE_IDR;
     } else {
         data->GetProperty(AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE, &type);
         key = type == AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_IDR;

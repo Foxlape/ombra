@@ -1,5 +1,5 @@
 // NVENC through the vendored API 11.1 header (third_party/ffnvcodec-11.1): drivers 471.41 to 569,
-// H.264 only.
+// H.264 and HEVC (11.1 has no AV1).
 #include "ombra/nvenc.h"
 
 #pragma warning(push, 0)

@@ -2,7 +2,7 @@
 // compiled twice, against the vendored API 13.0 header (nvenc13.cpp) and the API 11.1 one
 // (nvenc11.cpp), from one body (nvenc_impl.inl). A driver older than 570 stops at an older API and
 // refuses 13.0 sessions; NVIDIA keeps older APIs working on newer drivers, so such a driver records
-// through the 11.1 copy (H.264 only: 11.1 has no AV1). Which copy runs is decided here, once, for
+// through the 11.1 copy (H.264 and HEVC: 11.1 has no AV1). Which copy runs is decided here, once, for
 // both the encoder and the startup probe.
 //
 // No NVIDIA header is included here: the two define the same names under the same include guard.
@@ -23,8 +23,8 @@ inline constexpr uint32_t kNvencApi13_0 = (13u << 4) | 0u;
 inline constexpr uint32_t kNvencApi11_1 = (11u << 4) | 1u;
 
 enum class NvencApi {
-    V13_0,   // the vendored 13.0 header: H.264 and AV1
-    V11_1,   // the vendored 11.1 header: H.264
+    V13_0,   // the vendored 13.0 header: H.264, HEVC and AV1
+    V11_1,   // the vendored 11.1 header: H.264 and HEVC
     TooOld,  // below 11.1: no copy this build carries will open
 };
 // The copy that runs on a driver whose maximum API is `driver_max`.

@@ -69,19 +69,18 @@ public:
                           uint32_t bitrate_kbps, uint32_t keyframe_sec,
                           const EncoderOptions& options = {}) = 0;
 
-    // The codec Open() actually opened: options.codec, or H.264 when that was AV1 and the GPU
-    // can't encode it.
+    // The codec Open() actually opened: options.codec, or H.264 when the GPU can't encode that.
     virtual VideoCodec Codec() const = 0;
     // The codec Open() will open when asked for `requested`, where that is known before opening
-    // (an encoder or API with no AV1); the bitrate is sized for it. A GPU without AV1 is only found
-    // inside Open, so it still answers `requested`.
+    // (an encoder or API without it); the bitrate is sized for it. A GPU without AV1 or HEVC is only
+    // found inside Open, so it still answers `requested`.
     virtual VideoCodec CodecFor(VideoCodec requested) const { return requested; }
 
-    // The codec header pulled once at Open(): H.264 SPS/PPS in Annex-B (start-code-prefixed)
-    // form, or the AV1 sequence header OBU. Every key frame also carries it in-band, but the
-    // muxer's avcC/av1C needs it regardless of what the ring currently holds (the key frame that
-    // started the buffer is the first thing GOP eviction drops once the ring wraps), so pulling it
-    // once here avoids depending on the ring still having it at mux time.
+    // The codec header pulled once at Open(): H.264 SPS/PPS or HEVC VPS/SPS/PPS in Annex-B
+    // (start-code-prefixed) form, or the AV1 sequence header OBU. Every key frame also carries it
+    // in-band, but the muxer's avcC/hvcC/av1C needs it regardless of what the ring currently holds
+    // (the key frame that started the buffer is the first thing GOP eviction drops once the ring
+    // wraps), so pulling it once here avoids depending on the ring still having it at mux time.
     virtual const std::vector<uint8_t>& SequenceParams() const = 0;
 
     // Registers one texture as an NVENC input resource; call once per Capture stage slot, in slot

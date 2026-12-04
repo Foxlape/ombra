@@ -8,6 +8,7 @@
 
 #pragma warning(push, 0)
 #include "AMF/components/VideoEncoderAV1.h"
+#include "AMF/components/VideoEncoderHEVC.h"
 #include "AMF/components/VideoEncoderVCE.h"
 #include "AMF/core/Factory.h"
 #pragma warning(pop)
@@ -36,8 +37,9 @@ std::string AmfVersionString(uint64_t version);  // "1.4.36"
 int AmfH264Level(uint32_t width, uint32_t height, uint32_t fps);
 // encode.preset (NVENC-style p1..p7) to AMF's H.264 quality preset.
 int AmfQualityPresetFor(const std::string& preset);
-// The same mapping onto AMF's AV1 quality presets.
+// The same mapping onto AMF's AV1 and HEVC quality presets.
 int AmfAv1QualityPresetFor(const std::string& preset);
+int AmfHevcQualityPresetFor(const std::string& preset);
 bool IsAnnexB(const std::vector<uint8_t>& bytes);
 // The AV1 encoder's size alignment caps on `context`'s device (1x1 when it reports none). False when
 // the device has no AV1 encoder. Read without Init, so it's cheap; the probe child calls it.
