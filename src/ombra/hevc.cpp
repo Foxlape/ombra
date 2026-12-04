@@ -82,7 +82,9 @@ bool ParseHevcSps(const uint8_t* nal, size_t size, HevcSpsInfo& out) {
     out.tier                  = static_cast<uint8_t>(r.Bits(1));
     out.profile_idc           = static_cast<uint8_t>(r.Bits(5));
     out.profile_compatibility = r.Bits(32);
-    out.constraint_flags      = (uint64_t{r.Bits(16)} << 32) | r.Bits(32);
+    const uint64_t constraint_hi = r.Bits(16);  // separate statements: `|` doesn't order its reads
+    const uint64_t constraint_lo = r.Bits(32);
+    out.constraint_flags      = (constraint_hi << 32) | constraint_lo;
     out.level_idc             = static_cast<uint8_t>(r.Bits(8));
     bool profile_present[8] = {}, level_present[8] = {};
     for (uint32_t i = 0; i < max_sub_layers_minus1; ++i) {

@@ -194,7 +194,8 @@ std::string FreeformTag(Bytes udta, std::string_view key) {
 }
 
 // The codec of a video sample entry this reader handles. hev1 (parameter sets may also be in-band,
-// as ffmpeg stream copies can be) reads like hvc1: its samples' NALs pass through as they are.
+// as ffmpeg stream copies can be) reads like hvc1: its samples' NALs pass through as they are. Its
+// hvcC must still carry them: CodecHeader refuses one with none.
 std::optional<VideoCodec> CodecOfEntry(const std::string& entry) {
     if (entry == "avc1") return VideoCodec::H264;
     if (entry == "hvc1" || entry == "hev1") return VideoCodec::HEVC;
