@@ -231,7 +231,8 @@ private:
     int          selected_ = -1;       // index into clips_, -1 = grid
     std::unique_ptr<ClipPlayer> player_;
     bool         player_failed_init_ = false;
-    bool         needs_av1_extension_ = false;
+    // The clip's codec when Windows has no decoder for it (AV1 or HEVC): the store button's notice.
+    std::optional<ombra::VideoCodec> needs_extension_;
     double       trim_in_ = 0.0, trim_out_ = 0.0;
     double       fps_ = 0.0;           // the open clip's, 0 unknown
     int64_t      step_frame_ = -1;     // the frame the last step went to, -1 after any other seek or play

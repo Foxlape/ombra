@@ -486,7 +486,8 @@ private:
                 host_.SwitchScreen(ActiveScreen::Setup);
                 ombra::SetupFacts facts;
                 facts.display_hz = 120;
-                facts.gpus = {{"nvidia", true, 1, 1}, {"amd", true, 64, 16}, {"cpu", false, 1, 1}};
+                facts.gpus = {{"nvidia", true, 1, 1, false, true, true}, {"amd", true, 64, 16, false, true, true},
+                              {"cpu", false, 1, 1}};
                 host_.GetSetupScreen()->SetFactsForTest(facts,
                     {{"nvidia", L"NVIDIA GeForce RTX 5060 Laptop GPU", true, 1, 1},
                      {"amd", L"AMD Radeon 780M Graphics", true, 64, 16},

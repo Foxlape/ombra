@@ -293,10 +293,10 @@ struct SettingMeta {
       "The CPU encoder (x264) works on any PC but uses much more CPU, which can lower game FPS.") \
     /* Replaces encode.codec, which never did anything: the old default config wrote "h264" into\
        every file, so MigrateLegacyConfig drops it rather than let it pin users to H.264. */ \
-    X(encode_video_codec, "encode.video_codec", "av1", "av1|h264", Tier::Advanced, "Encoder", \
-      "av1|h264", "", ApplyTier::Rebuild, true, \
-      "Codec", "AV1 makes sharper clips at the same size; H.264 plays on anything.", \
-      "GPUs without AV1 encoding (before RTX 40 / RX 7000) record H.264 instead.")     /* Radeon RX 7000 / 780M code AV1 only at multiples of 64x16 and pad anything else (1080 lines        come out as 1082). The user can pick; pad is the default. AV1 needs 24-45% fewer bits than H.264 on the 780M. PlanEncode applies it. */     X(encode_amf_av1_unaligned, "encode.amf_av1_unaligned", "pad", "h264|pad|scale", Tier::Advanced, "Encoder",       "h264|pad|scale", "", ApplyTier::Rebuild, true,       "AV1 at an unsupported size", "This GPU codes AV1 only at some sizes: record H.264, pad the "       "picture with a few lines, or scale it slightly smaller.", "") \
+    X(encode_video_codec, "encode.video_codec", "av1", "av1|hevc|h264", Tier::Advanced, "Encoder", \
+      "av1|hevc|h264", "", ApplyTier::Rebuild, true, \
+      "Codec", "AV1 makes sharper clips at the same size; HEVC is close and works on older GPUs; H.264 plays on anything.", \
+      "GPUs without AV1 (before RTX 40 / RX 7000) or HEVC encoding record H.264 instead. Windows plays HEVC only with the HEVC Video Extensions.")     /* Radeon RX 7000 / 780M code AV1 only at multiples of 64x16 and pad anything else (1080 lines        come out as 1082). The user can pick; pad is the default. AV1 needs 24-45% fewer bits than H.264 on the 780M. PlanEncode applies it. */     X(encode_amf_av1_unaligned, "encode.amf_av1_unaligned", "pad", "h264|pad|scale", Tier::Advanced, "Encoder",       "h264|pad|scale", "", ApplyTier::Rebuild, true,       "AV1 at an unsupported size", "This GPU codes AV1 only at some sizes: record H.264, pad the "       "picture with a few lines, or scale it slightly smaller.", "") \
     X(encode_rate_control, "encode.rate_control", "vbr", "vbr|cbr|cqp", Tier::Advanced, "Encoder", \
       "vbr|cbr|cqp", "", ApplyTier::Rebuild, true, \
       "Rate control", "How the encoder targets bitrate.", "") \
@@ -471,6 +471,12 @@ std::string BitrateToQualityPreset(int bitrate_kbps, int width, int height, int 
 // savings (BD-rate) were 22-30% on NVENC at 60 fps, 14-30% at 30, and 24-45% on the 780M's AMF.
 // Only 1080p was measured; AV1's lead usually grows with resolution, so 0.8 is conservative above.
 inline constexpr double kAv1BitrateFactor = 0.8;
+// HEVC's, measured the same way (2026-12-04, the same four clips at 1080p60; AV1 re-measured
+// alongside reproduced +0.9 at 0.8x). At 0.9x, NVENC HEVC averaged -0.2 VMAF against H.264 at 1x
+// (worst -0.8, Witcher 3 high) and AMF +1.7 (worst -0.1); at 0.8x NVENC lost 1.0 on average.
+// Equal-VMAF savings: 5-17% on NVENC, 30-35% on the 780M's AMF (CSGO saturates near VMAF 97.5 at
+// every rate and says nothing). NVENC records most clips, so its parity sets the factor.
+inline constexpr double kHevcBitrateFactor = 0.9;
 
 // The size a pipeline encodes at for a capture.resolution value, given the captured size. The preset
 // names the short side and the long side follows the source's aspect: at 1080p, 3440x1440 ->
@@ -512,6 +518,7 @@ struct RecordingGpuCaps {
     uint32_t    av1_align_w = 1, av1_align_h = 1;
     bool        drives_display = false;  // owns the recorded monitor
     bool        usable = true;  // false: listed only to say why it can't record (a driver too old)
+    bool        hevc = false;
 };
 // The GPU encode.adapter resolves to among `gpus`, as PickEncodeAdapter orders it: the named
 // vendor if present, else the GPU that drives the display, else NVIDIA, AMD, the CPU. Null when

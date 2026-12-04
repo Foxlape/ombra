@@ -302,7 +302,8 @@ void SetupScreen::Open(const JsonValue* status, const JsonValue* config) {
                 info.av1 = BoolOf(&g, "av1", false);
                 if (const JsonValue* a = g.Find("av1_align_w"); a && a->type == JsonValue::Type::Number) info.align_w = static_cast<uint32_t>((std::max)(1.0, a->num));
                 if (const JsonValue* a = g.Find("av1_align_h"); a && a->type == JsonValue::Type::Number) info.align_h = static_cast<uint32_t>((std::max)(1.0, a->num));
-                facts_.gpus.push_back({info.vendor, info.av1, info.align_w, info.align_h});
+                const bool hevc = BoolOf(&g, "hevc", false);
+                facts_.gpus.push_back({info.vendor, info.av1, info.align_w, info.align_h, false, true, hevc});
                 gpus_.push_back(std::move(info));
             }
         }
@@ -554,7 +555,8 @@ void SetupScreen::DrawOpenRow(float x, float y, float w, int index) {
         PutMid(Select("gpu", names, selected, 220, [this](int i) {
             if (i < 0 || i >= static_cast<int>(gpus_.size())) return;
             plan_.adapter = gpus_[i].vendor;
-            if (!gpus_[i].av1) plan_.codec = "h264";
+            const ombra::RecordingGpuCaps& caps = facts_.gpus[i];
+            if ((plan_.codec == "av1" && !caps.av1) || (plan_.codec == "hevc" && !caps.hevc)) plan_.codec = "h264";
         }), ox, y, h);
     } else if (index == 1) {
         static const std::pair<const wchar_t*, const char*> kSizes[] = {{L"Native", "native"}, {L"1440p", "1440p"}, {L"1080p", "1080p"}, {L"720p", "720p"}};
@@ -583,10 +585,19 @@ void SetupScreen::DrawOpenRow(float x, float y, float w, int index) {
         PutMid(Seg("fps", labels, sel, [this, rates](int i) { plan_.framerate = rates[i]; }), ox, y, h);
     } else if (index == 2) {
         const ombra::RecordingGpuCaps* pick = ombra::PickRecordingGpu(facts_.gpus, plan_.adapter);
-        const bool av1_ok = !pick || pick->av1;
-        std::vector<std::wstring> codecs = av1_ok ? std::vector<std::wstring>{L"AV1", L"H.264"} : std::vector<std::wstring>{L"H.264"};
-        ox += PutMid(Select("codec", codecs, plan_.codec == "av1" && av1_ok ? 0 : (av1_ok ? 1 : 0), 88, [this, av1_ok](int i) {
-            plan_.codec = av1_ok && i == 0 ? "av1" : "h264";
+        // Only what the picked GPU records, in the Settings order: AV1, HEVC, H.264.
+        std::vector<std::string> values;
+        if (!pick || pick->av1) values.push_back("av1");
+        if (!pick || pick->hevc) values.push_back("hevc");
+        values.push_back("h264");
+        std::vector<std::wstring> codecs;
+        int codec_sel = static_cast<int>(values.size()) - 1;
+        for (size_t i = 0; i < values.size(); ++i) {
+            codecs.push_back(values[i] == "av1" ? L"AV1" : values[i] == "hevc" ? L"HEVC" : L"H.264");
+            if (values[i] == plan_.codec) codec_sel = static_cast<int>(i);
+        }
+        ox += PutMid(Select("codec", codecs, codec_sel, 88, [this, values](int i) {
+            if (i >= 0 && i < static_cast<int>(values.size())) plan_.codec = values[i];
         }), ox, y, h) + 8;
         static const char* kRates[] = {"vbr", "cbr", "cqp"};
         int rc = 0;
@@ -759,10 +770,12 @@ void SetupScreen::DrawRecording() {
     const ombra::VideoSize out = ombra::ResolveOutputSize(static_cast<uint32_t>(facts_.width), static_cast<uint32_t>(facts_.height), plan_.resolution);
     const std::wstring picture = std::to_wstring((std::min)(out.width, out.height)) + L"p, " + std::to_wstring(plan_.framerate) + L" fps";
     const std::wstring mbps = std::to_wstring(static_cast<int>(std::round(ombra::SetupBitrateKbps(plan_, facts_) / 1000.0))) + L" Mbps";
-    const std::wstring codec = plan_.codec == "av1" ? L"AV1" : L"H.264";
+    const std::wstring codec = plan_.codec == "av1" ? L"AV1" : plan_.codec == "hevc" ? L"HEVC" : L"H.264";
     const std::wstring quality_desc = plan_.rate_control == "cqp" ? L"Quality stays fixed, so a busy scene can shorten the replay"
                                     : plan_.preset == "custom" ? L"Your bitrate: it won't follow size or frame rate"
-                                    : plan_.codec == "av1" ? L"Sharper clips at the same size" : L"Plays on anything";
+                                    : plan_.codec == "av1"  ? L"Sharper clips at the same size"
+                                    : plan_.codec == "hevc" ? L"Smaller clips; Windows needs the HEVC Video Extensions"
+                                                            : L"Plays on anything";
     const int secs = static_cast<int>(plan_.seconds);
     const std::wstring length = secs < 60 ? L"Last " + std::to_wstring(secs) + L" seconds"
                               : secs == 60 ? L"Last 1 minute" : L"Last " + std::to_wstring(secs / 60) + L" minutes";

@@ -35,6 +35,7 @@ SetupPlan RecommendSetup(const SetupFacts& facts) {
     SetupPlan plan;
     plan.framerate = RecommendedFramerate(facts.display_hz);
     const RecordingGpuCaps* gpu = PickRecordingGpu(facts.gpus, "auto");
+    // Never HEVC: Windows plays it only with the HEVC Video Extensions, so it stays a choice.
     plan.codec = !gpu || gpu->av1 ? "av1" : "h264";
     return plan;
 }

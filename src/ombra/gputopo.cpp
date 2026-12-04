@@ -326,7 +326,7 @@ Topology ClassifyTopology(bool encoder_present, bool display_on_encoder, bool ga
 std::vector<RecordingGpuCaps> RecordingGpuCapsOf(const StartupGpuSummary& summary) {
     std::vector<RecordingGpuCaps> caps;
     for (const auto& g : summary.recording_gpus)
-        caps.push_back({g.vendor, g.av1, g.av1_align_w, g.av1_align_h, g.drives_display, !g.driver_too_old});
+        caps.push_back({g.vendor, g.av1, g.av1_align_w, g.av1_align_h, g.drives_display, !g.driver_too_old, g.hevc});
     return caps;
 }
 

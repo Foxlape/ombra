@@ -69,8 +69,9 @@ public:
     UINT VideoWidth() const { return video_w_; }
     UINT VideoHeight() const { return video_h_; }
 
-    // True when Media Foundation has an AV1 decoder (the Store's AV1 Video Extension).
-    static bool HasAv1Decoder();
+    // True when Media Foundation has a decoder for `subtype` (MFVideoFormat_AV1: the Store's AV1
+    // Video Extension; MFVideoFormat_HEVC: the HEVC Video Extensions).
+    static bool HasDecoder(const GUID& subtype);
 
 private:
     class Notify;

@@ -140,15 +140,21 @@ TEST_CASE("schema: fps scales the derived bitrate (Settings-IA-V2, 2026-09-06)")
     CHECK(BitrateToQualityPreset(QualityPresetToBitrate("high", 2560, 1440, 30), 2560, 1440, 30) == "high");
 }
 
-TEST_CASE("schema: AV1 presets take kAv1BitrateFactor of H.264's bitrate and read back as the same preset") {
+TEST_CASE("schema: AV1 and HEVC presets take their factor of H.264's bitrate and read back as the same preset") {
     for (const char* p : {"low", "medium", "high", "ultra"}) {
         INFO("preset ", p);
         const int h264 = QualityPresetToBitrate(p, 1920, 1080, 30);
         const int av1  = QualityPresetToBitrate(p, 1920, 1080, 30, VideoCodec::AV1);
+        const int hevc = QualityPresetToBitrate(p, 1920, 1080, 30, VideoCodec::HEVC);
         CHECK(std::abs(av1 - h264 * kAv1BitrateFactor) <= 1.0);  // each side rounds once
+        CHECK(std::abs(hevc - h264 * kHevcBitrateFactor) <= 1.0);
         CHECK(BitrateToQualityPreset(av1, 1920, 1080, 30, VideoCodec::AV1) == p);
+        CHECK(BitrateToQualityPreset(hevc, 1920, 1080, 30, VideoCodec::HEVC) == p);
         CHECK(BitrateToQualityPreset(h264, 1920, 1080, 30, VideoCodec::AV1) == "custom");
     }
+    const uint32_t hevc = QualityPresetToBitrate("high", 1920, 1080, 30, VideoCodec::HEVC);
+    const uint32_t h264 = QualityPresetToBitrate("high", 1920, 1080, 30);
+    CHECK(std::abs(int(BitrateForOpenedCodec(hevc, VideoCodec::HEVC, VideoCodec::H264)) - int(h264)) <= 1);
 }
 
 TEST_CASE("schema: a preset's bitrate moves to the codec a fallback opened; Custom's doesn't") {
@@ -179,6 +185,15 @@ TEST_CASE("schema: RecordedCodec is what the pipeline records, H.264 wherever AV
     CHECK(RecordedCodec(gpus, "amd", "av1", "h264", p1440) == VideoCodec::AV1);         // 1440 is on it
     CHECK(RecordedCodec({{"nvidia", false}}, "auto", "av1", "h264", p1080) == VideoCodec::H264);  // pre-RTX 40
     CHECK(RecordedCodec({}, "auto", "av1", "h264", p1080) == VideoCodec::AV1);         // unprobed: trust it
+    // HEVC has no size grid: any GPU that lists it records it; one that doesn't, and x264, H.264.
+    const std::vector<RecordingGpuCaps> hevc = {{"nvidia", true, 1, 1, false, true, true},
+                                                {"amd", true, 64, 16, false, true, true}, {"cpu", false}};
+    CHECK(RecordedCodec(hevc, "auto", "hevc", "h264", p1080) == VideoCodec::HEVC);
+    CHECK(RecordedCodec(hevc, "amd", "hevc", "h264", p1080) == VideoCodec::HEVC);
+    CHECK(RecordedCodec(hevc, "cpu", "hevc", "h264", p1080) == VideoCodec::H264);
+    CHECK(RecordedCodec(gpus, "nvidia", "hevc", "h264", p1080) == VideoCodec::H264);    // no HEVC listed
+    CHECK(RecordedCodec({}, "auto", "hevc", "h264", p1080) == VideoCodec::HEVC);
+    CHECK(ParseVideoCodec("hevc") == VideoCodec::HEVC);
     CHECK(PickRecordingGpu(gpus, "amd")->vendor == "amd");
     CHECK(PickRecordingGpu({{"amd", true}, {"cpu", false}}, "nvidia")->vendor == "amd");  // missing: auto
     CHECK(PickRecordingGpu({}, "auto") == nullptr);

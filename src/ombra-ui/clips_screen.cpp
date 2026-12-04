@@ -10,6 +10,7 @@
 #include "ombra/paths.h"
 #include "ombra/util.h"
 
+#include <mfapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -285,11 +286,14 @@ ClipsScreen::ClipsScreen(ScreenHost* host) : host_(host) {
         if (player_->Muted()) player_->SetMuted(false);
         if (host_) host_->RequestRepaint();
     };
-    store_btn_.label = L"Get the AV1 Video Extension";
+    store_btn_.label = L"Get the AV1 Video Extension";  // OpenClip relabels it for HEVC
     store_btn_.kind = ButtonControl::Kind::Primary;
     store_btn_.on_click = [this] {
-        const wchar_t* url = L"ms-windows-store://pdp/?ProductId=9MVZQVXJBQ9V";
-        if (!NativeWindowBlocked(L"Microsoft Store (AV1 Video Extension)"))
+        const bool hevc = needs_extension_ == ombra::VideoCodec::HEVC;
+        const wchar_t* url = hevc ? L"ms-windows-store://pdp/?ProductId=9NMZLZ57R3T7"
+                                  : L"ms-windows-store://pdp/?ProductId=9MVZQVXJBQ9V";
+        if (!NativeWindowBlocked(hevc ? L"Microsoft Store (HEVC Video Extensions)"
+                                      : L"Microsoft Store (AV1 Video Extension)"))
             ShellExecuteW(nullptr, L"open", url, nullptr, nullptr, SW_SHOWNORMAL);
         if (host_) host_->CloseOverlay();
     };
@@ -577,7 +581,7 @@ void ClipsScreen::OpenClip(int index) {
     const ClipEntry& c = clips_[index];
     trim_in_ = 0.0;
     trim_out_ = c.duration_s;
-    needs_av1_extension_ = false;
+    needs_extension_.reset();
 
     if (!player_ && !player_failed_init_) {
         player_ = std::make_unique<ClipPlayer>();
@@ -601,8 +605,10 @@ void ClipsScreen::OpenClip(int index) {
     }
     track_on_.assign(track_names_.size(), true);
     if (player_) {
-        if (info_ok && info.codec == ombra::VideoCodec::AV1 && !ClipPlayer::HasAv1Decoder()) {
-            needs_av1_extension_ = true;
+        const bool av1 = info.codec == ombra::VideoCodec::AV1, hevc = info.codec == ombra::VideoCodec::HEVC;
+        if (info_ok && (av1 || hevc) && !ClipPlayer::HasDecoder(av1 ? MFVideoFormat_AV1 : MFVideoFormat_HEVC)) {
+            needs_extension_ = info.codec;
+            store_btn_.label = hevc ? L"Get the HEVC Video Extensions" : L"Get the AV1 Video Extension";
             player_->Close();
         } else {
             player_->Open(c.path);
@@ -610,7 +616,7 @@ void ClipsScreen::OpenClip(int index) {
         }
     }
     if (host_) {
-        host_->SetFrameTimer(player_ != nullptr && !needs_av1_extension_);
+        host_->SetFrameTimer(player_ != nullptr && !needs_extension_);
         host_->RequestRepaint();
     }
 }
@@ -1253,7 +1259,7 @@ void ClipsScreen::Layout(const D2D1_RECT_F& outer, float dpi_scale) {
         for (int i = 0; i < static_cast<int>(std::size(kPreviewRates)); ++i)
             if (kPreviewRates[i] == rate) speed_select_.selected = i;
     }
-    store_btn_.visible = needs_av1_extension_;
+    store_btn_.visible = needs_extension_.has_value();
     const D2D1_SIZE_F sb = store_btn_.Measure(LayoutConstraints{}, ctx);
     const float scx = (video_rect_.left + video_rect_.right) * 0.5f;
     const float scy = (video_rect_.top + video_rect_.bottom) * 0.5f + LineHeight(TypeRole::Body) * s + z.space_md() * s;
@@ -1415,14 +1421,16 @@ void ClipsScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_sca
         // On the black video box in either theme: light text, not a theme colour.
         std::wstring msg;
         if (export_.active && export_.replace) msg = L"Replacing the original…";
-        else if (needs_av1_extension_) msg = L"This clip is AV1. Windows plays it with Microsoft's free AV1 Video Extension.";
+        else if (needs_extension_ == ombra::VideoCodec::HEVC)
+            msg = L"This clip is HEVC. Windows plays it with Microsoft's HEVC Video Extensions.";
+        else if (needs_extension_) msg = L"This clip is AV1. Windows plays it with Microsoft's free AV1 Video Extension.";
         else if (!player_) msg = L"Preview isn't available on this graphics device.";
         else if (st == ClipPlayer::State::Failed) msg = player_->Error();
         else msg = L"Loading…";
         const float cy = paint::Cy(video_rect_), m = z.space_lg() * s;
         p.Text(msg, TypeRole::Body, D2D1::RectF(video_rect_.left + m, cy - LineHeight(TypeRole::Body) * s, video_rect_.right - m, cy),
                D2D1::ColorF(1, 1, 1, 0.75f), {TextAlign::Center});
-        if (needs_av1_extension_) store_btn_.Draw(dc, theme, s);
+        if (needs_extension_) store_btn_.Draw(dc, theme, s);
     }
 
     // Timeline: kept range, keyframe ticks, trim handles, playhead.

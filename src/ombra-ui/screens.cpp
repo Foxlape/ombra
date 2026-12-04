@@ -184,6 +184,7 @@ const OptionLabel kOptionLabels[] = {
     { "encode.quality_preset", "ultra",    L"Ultra" },
     { "encode.quality_preset", "custom",   L"Custom" },
     { "encode.video_codec",    "av1",      L"AV1" },
+    { "encode.video_codec",    "hevc",     L"HEVC" },
     { "encode.video_codec",    "h264",     L"H.264" },
     { "encode.amf_av1_unaligned", "h264",  L"H.264" },
     { "encode.amf_av1_unaligned", "pad",   L"Pad" },
@@ -1105,7 +1106,7 @@ void SettingsScreen::ApplyRecordingGpus(const ombra::JsonValue& status) {
 std::vector<ombra::RecordingGpuCaps> SettingsScreen::RecordingGpuCapsNow() const {
     std::vector<ombra::RecordingGpuCaps> caps;
     for (const auto& g : recording_gpus_)
-        caps.push_back({g.vendor, g.av1, g.av1_align_w, g.av1_align_h, g.drives_display, !g.driver_too_old});
+        caps.push_back({g.vendor, g.av1, g.av1_align_w, g.av1_align_h, g.drives_display, !g.driver_too_old, g.hevc});
     return caps;
 }
 
@@ -2503,11 +2504,16 @@ void SettingsScreen::BuildReplayQualityPage() {
         }
         if (const FieldSpec* spec = FindSpecIn(specs_, "encode.video_codec")) {
             // Same bitrate either way (the preset has no codec input), so AV1 buys sharpness, not size.
-            auto row = row_of(L"Codec", codec == "h264" ? L"Plays in every app" : L"Sharper at the same bitrate",
+            auto row = row_of(L"Codec", codec == "h264"   ? L"Plays in every app"
+                                        : codec == "hevc" ? L"Smaller than H.264, needs Windows' HEVC Video Extensions"
+                                                          : L"Sharper at the same bitrate",
                               {MakeSegmented(*spec, plain(spec->key))});
-            // AV1 the staged encoder can't record: say so here; Advanced > Encoder explains why.
-            if (const RecordingGpu* gpu = StagedRecordingGpu();
-                codec == "av1" && (recording_on_cpu_ || (gpu && (gpu->vendor == "cpu" || !gpu->av1)))) {
+            // A codec the staged encoder can't record: say so here; Advanced > Encoder explains why.
+            const RecordingGpu* gpu = StagedRecordingGpu();
+            if (codec == "hevc" && (recording_on_cpu_ || (gpu && (gpu->vendor == "cpu" || !gpu->hevc)))) {
+                row->help = L"This GPU can't record HEVC, so it falls back to H.264";
+                row->help_tone = SettingRow::Tone::Warning;
+            } else if (codec == "av1" && (recording_on_cpu_ || (gpu && (gpu->vendor == "cpu" || !gpu->av1)))) {
                 row->help = gpu && gpu->av1_needs_driver && !recording_on_cpu_
                                 ? L"Your NVIDIA driver is too old for AV1, so it falls back to H.264"
                                 : L"This GPU can't record AV1, so it falls back to H.264";
@@ -3357,8 +3363,18 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
         }
 
         // How the staged GPU handles the codec picked on Replay & Quality (its one home): a row only
-        // when there's a caveat. The engine falls back to H.264 on a GPU without AV1.
-        const bool av1 = str_of("encode.video_codec", "av1") != "h264";
+        // when there's a caveat. The engine falls back to H.264 on a GPU without AV1 or HEVC.
+        const std::string staged_codec = str_of("encode.video_codec", "av1");
+        const bool av1 = staged_codec != "h264" && staged_codec != "hevc";
+        if (staged_codec == "hevc" && ((staged_gpu && staged_gpu->vendor == "cpu") || recording_on_cpu_)) {
+            auto row = row_of(L"HEVC", L"The CPU encoder records H.264 only.", {});
+            row->help_tone = SettingRow::Tone::Warning;
+            card->rows.push_back(row);
+        } else if (staged_codec == "hevc" && staged_gpu && !staged_gpu->hevc) {
+            auto row = row_of(L"HEVC", L"This GPU can't encode HEVC, so it records H.264.", {});
+            row->help_tone = SettingRow::Tone::Warning;
+            card->rows.push_back(row);
+        }
         // A Radeon RX 7000 / 780M codes AV1 only at multiples of 64x16; at any other recorded size
         // the user picks what happens (encode.amf_av1_unaligned), and the help names the result.
         const ombra::VideoSize wanted = preview_source_w_ > 0 && preview_source_h_ > 0
@@ -3408,6 +3424,10 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
                                         })}));
         } else if (av1 && codec_now_ == "h264" && staged_gpu && staged_gpu->name == recording_gpu_now_) {
             auto row = row_of(L"AV1", L"Recording H.264 right now: this GPU didn't open AV1. The log says why.", {});
+            row->help_tone = SettingRow::Tone::Warning;
+            card->rows.push_back(row);
+        } else if (staged_codec == "hevc" && codec_now_ == "h264" && staged_gpu && staged_gpu->name == recording_gpu_now_) {
+            auto row = row_of(L"HEVC", L"Recording H.264 right now: this GPU didn't open HEVC. The log says why.", {});
             row->help_tone = SettingRow::Tone::Warning;
             card->rows.push_back(row);
         }

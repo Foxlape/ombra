@@ -210,14 +210,14 @@ void CheckCleanH264(const std::wstring& file, uint32_t width, uint32_t height) {
     CheckCleanVideo(file, width, height, "h264");
 }
 
-// The ring, the save and the av01 mux on real encoder output: a 3 s window of AV1 asked of `adapter`
-// (with encode.amf_av1_unaligned = `unaligned`) saves as a clean constant-rate clip in `codec` at
-// `size`, starting on a key frame, whose image is `picture` (the clap; 0: all of `size`).
-void SaveAv1Through(const char* adapter, const std::wstring& name, const char* unaligned = "h264",
-                    VideoCodec codec = VideoCodec::AV1, VideoSize size = {320, 180}, VideoSize picture = {}) {
+// The ring, the save and the mux on real encoder output: a 3 s window of `requested` asked of
+// `adapter` (with encode.amf_av1_unaligned = `unaligned`) saves as a clean constant-rate clip in
+// `codec` at `size`, starting on a key frame, whose image is `picture` (the clap; 0: all of `size`).
+void SaveThrough(const char* adapter, const std::wstring& name, VideoCodec requested, const char* unaligned,
+                 VideoCodec codec, VideoSize size = {320, 180}, VideoSize picture = {}) {
     EncoderOptions opts;
     opts.adapter       = adapter;
-    opts.codec         = VideoCodec::AV1;
+    opts.codec         = requested;
     opts.av1_unaligned = unaligned;
     PipelineRig rig(name, opts);
     rig.Start();
@@ -229,7 +229,7 @@ void SaveAv1Through(const char* adapter, const std::wstring& name, const char* u
 
     REQUIRE(rig.Save(QpcNow()) == SaveOutcome::kSaved);
     const std::wstring file = rig.SavedPath();
-    CheckCleanVideo(file, size.width, size.height, codec == VideoCodec::AV1 ? "av1" : "h264");
+    CheckCleanVideo(file, size.width, size.height, VideoCodecName(codec));
     ClipInfo info;
     REQUIRE(ReadClipInfo(file, info));
     CHECK(info.picture_width == (picture.width ? picture.width : size.width));
@@ -244,10 +244,31 @@ void SaveAv1Through(const char* adapter, const std::wstring& name, const char* u
     CHECK(rig.supervisor.RebuildCount() == 0);
 }
 
+void SaveAv1Through(const char* adapter, const std::wstring& name, const char* unaligned = "h264",
+                    VideoCodec codec = VideoCodec::AV1, VideoSize size = {320, 180}, VideoSize picture = {}) {
+    SaveThrough(adapter, name, VideoCodec::AV1, unaligned, codec, size, picture);
+}
+
 }  // namespace
 
 TEST_CASE("gpu: NVENC AV1 through the real pipeline saves a clean av01 clip" * doctest::test_suite("gpu")) {
     SaveAv1Through("nvidia", L"av1-nvenc");
+}
+
+// HEVC has no size grid on either vendor: 320x180 records as is, and AMF's 180 isn't padded.
+TEST_CASE("gpu: HEVC through the real pipeline saves a clean hvc1 clip" * doctest::test_suite("gpu")) {
+    SUBCASE("nvenc") { SaveThrough("nvidia", L"hevc-nvenc", VideoCodec::HEVC, "pad", VideoCodec::HEVC); }
+    SUBCASE("amf") {
+        bool any_amd = false;
+        for (const auto& a : EnumerateAdapters(nullptr)) any_amd |= a.vendor_id == kVendorAmd && !a.software;
+        if (!any_amd) {
+            MESSAGE("no AMD adapter: skipped");
+            return;
+        }
+        SeedAmfCapsInProcess();
+        SaveThrough("amd", L"hevc-amf", VideoCodec::HEVC, "pad", VideoCodec::HEVC);
+        SetAmfAdapterCaps({});
+    }
 }
 
 // The synthetic source is 320x180, off RDNA3's 64x16 AV1 grid, so each encode.amf_av1_unaligned

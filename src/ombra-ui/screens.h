@@ -972,7 +972,7 @@ private:
     bool                      recording_on_cpu_ = false;  // get_status.encoder_backend == "x264"
     bool                      driver_too_old_   = false;  // get_status.encoder_fallback == "driver_too_old"
     std::string               recording_gpu_now_;  // the adapter the engine records on right now
-    std::string               codec_now_;          // get_status encoder_codec: "av1"/"h264", "" before a pipeline runs
+    std::string               codec_now_;          // get_status encoder_codec: "av1"/"hevc"/"h264", "" before a pipeline runs
     std::string               display_owner_gpu_;
     void ApplyRecordingGpus(const ombra::JsonValue& status);
     // The GPU the staged encode.adapter resolves to (encode_target.cpp's rule: an explicit vendor if
