@@ -749,8 +749,9 @@ void HomeScreen::UpdateState(const ombra::JsonValue* status_resp, const ombra::J
             in.repeated = num(f, "repeated");
             in.dropped  = num(f, "dropped");
             in.fps      = num(status_resp, "fps");
-            if (status_target_ == "window") in.source = L"window";
-            else if (status_target_ == "game" && !running_game_.empty()) in.source = L"game";
+            // Only a game: a still window (a paused video, an editor) repeats frames as a display
+            // does, and its clip doesn't stutter.
+            if (status_target_ == "game" && !running_game_.empty()) in.source = L"game";
             notice_text_ = FrameNotice(in, &notice_tone_);
         }
         UpdateRecording(*status_resp, 0);

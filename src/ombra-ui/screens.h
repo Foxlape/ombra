@@ -73,9 +73,9 @@ UpdateView ParseUpdateView(const ombra::JsonValue& resp);
 std::wstring UpdateStatusLine(const UpdateView& u, bool auto_install, int64_t now_unix, bool* is_error);
 
 // Home's frame notice, from get_status.frames (what a save would hold now). Empty when the clip
-// would be smooth: shown only when Ombra dropped frames, or when the recorded game or window sent
-// fewer new frames than the output rate. `source` names it ("game", "window"); empty for a display,
-// where a still screen repeats frames as a matter of course. `tone`: 1 warning, 2 danger.
+// would be smooth: shown only when Ombra dropped frames, or when the recorded game sent fewer new
+// frames than the output rate. `source` names it ("game"); empty for a display or a window, where a
+// still screen repeats frames as a matter of course. `tone`: 1 warning, 2 danger.
 struct FrameNoticeInput {
     double seconds = 0, frames = 0, repeated = 0, dropped = 0;
     double fps = 0;              // get_status.fps, the output rate

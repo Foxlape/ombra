@@ -5416,10 +5416,38 @@ TEST_CASE("ui: Home's frame notice speaks only when a clip would stutter, and sa
     CHECK(FrameNotice({120, 7200, 1560, 0, 60, L"game"}, &tone) == L"Last 2 min: the game sent 47 of 60 fps; Ombra dropped none");
     CHECK(tone == 1);
     CHECK(FrameNotice({120, 7200, 1560, 0, 60, L""}, &tone).empty());
-    CHECK(FrameNotice({45, 2700, 900, 0, 60, L"window"}, &tone) == L"Last 45 s: the window sent 40 of 60 fps; Ombra dropped none");
+    CHECK(FrameNotice({45, 2700, 900, 0, 60, L"game"}, &tone) == L"Last 45 s: the game sent 40 of 60 fps; Ombra dropped none");
     // Dropped beats game-limited; too little footage says nothing.
     CHECK(FrameNotice({120, 6800, 3000, 400, 60, L"game"}, &tone).find(L"Ombra dropped 6%") != std::wstring::npos);
     CHECK(FrameNotice({5, 300, 0, 100, 60, L"game"}, &tone).empty());
+}
+
+TEST_CASE("ui: Home's frame notice blames only a game; a still window repeats frames harmlessly") {
+    FakeScreenHost host;
+    HomeScreen screen(&host);
+    JsonValue frames = JsonValue::MakeObject();
+    frames.Set("seconds", JsonValue::MakeNum(25));
+    frames.Set("frames", JsonValue::MakeNum(3000));
+    frames.Set("repeated", JsonValue::MakeNum(2999));
+    frames.Set("dropped", JsonValue::MakeNum(0));
+    JsonValue status = JsonValue::MakeObject();
+    status.Set("enabled", JsonValue::MakeBool(true));
+    status.Set("armed", JsonValue::MakeBool(true));
+    status.Set("fps", JsonValue::MakeNum(120));
+    status.Set("target", JsonValue::MakeStr("window"));
+    status.Set("frames", frames);
+    screen.UpdateState(&status, nullptr);
+    CHECK(screen.FrameNoticeForTest().empty());
+    status.Set("target", JsonValue::MakeStr("game"));
+    status.Set("current_game", JsonValue::MakeStr("Deadlock"));
+    screen.UpdateState(&status, nullptr);
+    CHECK(screen.FrameNoticeForTest() == L"Last 25 s: the game sent 0 of 120 fps; Ombra dropped none");
+    // Ombra's own drops warn whatever the target.
+    frames.Set("dropped", JsonValue::MakeNum(300));
+    status.Set("target", JsonValue::MakeStr("window"));
+    status.Set("frames", std::move(frames));
+    screen.UpdateState(&status, nullptr);
+    CHECK(screen.FrameNoticeForTest().find(L"Ombra dropped 9%") != std::wstring::npos);
 }
 
 }  // namespace ombra_ui::test
