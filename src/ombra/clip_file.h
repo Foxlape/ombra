@@ -1,5 +1,5 @@
 // Reading and trimming saved clips: the MP4s MuxWriteMp4 writes (and ffmpeg stream copies of
-// them). Not a general MP4 demuxer: one video track (avc1/av01), AAC audio tracks, no B-frames,
+// them). Not a general MP4 demuxer: one video track (avc1/hvc1/hev1/av01), AAC audio tracks, no B-frames,
 // no fragments. Used by ombra-ui's Clips screen, off the UI thread.
 #pragma once
 
@@ -62,11 +62,11 @@ struct MoovFormats {
     uint32_t             width = 0, height = 0;  // the sample entry's coded size
     MuxPicture           picture;                // the clean aperture, else the coded size
     uint32_t             video_timescale = 0;
-    std::vector<uint8_t> video_config;           // avcC / av1C payload
+    std::vector<uint8_t> video_config;           // avcC / hvcC / av1C payload
     std::vector<MuxAudioTrack> audio;            // in file order; skip_samples from the edit list
     bool                 fragmented = false;     // has mvex
 };
-// `moov`: the moov box's payload. False with `error` for anything but one video track (avc1/av01)
+// `moov`: the moov box's payload. False with `error` for anything but one video track (avc1/hvc1/hev1/av01)
 // followed by AAC tracks.
 bool ParseMoovFormats(const uint8_t* moov, size_t size, MoovFormats& out, std::string* error = nullptr);
 

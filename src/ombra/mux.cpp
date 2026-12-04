@@ -18,6 +18,7 @@
 
 #include "ombra/av1.h"
 #include "ombra/clip_file.h"
+#include "ombra/hevc.h"
 #include "ombra/die.h"
 #include "ombra/log.h"
 
@@ -205,6 +206,58 @@ std::vector<uint8_t> BuildAvcC(const std::vector<uint8_t>& sps_pps_annexb) {
     out.push_back(uint8_t(pps->length >> 8));
     out.push_back(uint8_t(pps->length));
     out.insert(out.end(), sps_pps_annexb.begin() + pps->offset, sps_pps_annexb.begin() + pps->offset + pps->length);
+    return out;
+}
+
+// ISO/IEC 14496-15 §8.3.3.1 HEVCDecoderConfigurationRecord: every VPS, SPS and PPS of the header,
+// in that order, array_completeness 1 (hvc1: samples carry none, WriteVideoSample drops them), and
+// the general profile/tier/level, chroma format and bit depths from the first SPS (an encoder's VPS
+// carries the same profile). Reserved bits are 1 as the record's syntax defines them.
+// avgFrameRate, constantFrameRate, min_spatial_segmentation_idc and parallelismType are 0
+// (unspecified). Other arrays (SEI) are not carried. Tests compare the bytes with ffmpeg's record
+// for the same stream.
+std::vector<uint8_t> BuildHvcC(const std::vector<uint8_t>& vps_sps_pps_annexb) {
+    const uint8_t*         d = vps_sps_pps_annexb.data();
+    std::vector<NalSpan>   sets[3];  // VPS, SPS, PPS
+    for (const NalSpan& n : SplitAnnexB(d, vps_sps_pps_annexb.size())) {
+        if (n.length < 2 || n.length > 0xFFFF) continue;
+        const uint8_t t = HevcNalType(d[n.offset]);
+        if (t >= kHevcNalVps && t <= kHevcNalPps) sets[t - kHevcNalVps].push_back(n);
+    }
+    HevcSpsInfo sps;
+    if (sets[0].empty() || sets[1].empty() || sets[2].empty() ||
+        !ParseHevcSps(d + sets[1][0].offset, sets[1][0].length, sps)) {
+        Log::Error("mux: HEVC codec header lacks a VPS, SPS or PPS, or its SPS doesn't parse");
+        return {};
+    }
+
+    std::vector<uint8_t> out;
+    auto w8  = [&](uint32_t v) { out.push_back(uint8_t(v)); };
+    auto w16 = [&](uint32_t v) { w8(v >> 8); w8(v); };
+    auto w32 = [&](uint32_t v) { w16(v >> 16); w16(v); };
+    w8(1);  // configurationVersion
+    w8(uint32_t(sps.profile_space) << 6 | uint32_t(sps.tier) << 5 | sps.profile_idc);
+    w32(sps.profile_compatibility);
+    w32(uint32_t(sps.constraint_flags >> 16));
+    w16(uint32_t(sps.constraint_flags));
+    w8(sps.level_idc);
+    w16(0xF000);  // reserved(4), min_spatial_segmentation_idc(12) = 0
+    w8(0xFC);     // reserved(6), parallelismType(2) = 0
+    w8(0xFC | sps.chroma_format_idc);
+    w8(0xF8 | sps.bit_depth_luma_minus8);
+    w8(0xF8 | sps.bit_depth_chroma_minus8);
+    w16(0);       // avgFrameRate
+    // constantFrameRate(2) = 0, numTemporalLayers(3), temporalIdNested(1), lengthSizeMinusOne(2) = 3
+    w8(uint32_t(sps.max_sub_layers & 7) << 3 | uint32_t(sps.temporal_id_nested) << 2 | 3);
+    w8(3);        // numOfArrays
+    for (uint8_t i = 0; i < 3; ++i) {
+        w8(0x80 | (kHevcNalVps + i));  // array_completeness 1, reserved 0, NAL_unit_type
+        w16(uint32_t(sets[i].size()));
+        for (const NalSpan& n : sets[i]) {
+            w16(uint32_t(n.length));
+            out.insert(out.end(), d + n.offset, d + n.offset + n.length);
+        }
+    }
     return out;
 }
 
@@ -917,7 +970,8 @@ void WriteFtyp(ByteWriter& w, VideoCodec codec, bool fragments = false) {
     w.WriteBytes("isom", 4);
     w.WriteBytes("iso2", 4);
     if (fragments) w.WriteBytes("iso6", 4);
-    w.WriteBytes(codec == VideoCodec::AV1 ? "av01" : "avc1", 4);
+    // The codec brand, where one is registered (none for HEVC; FFmpeg writes none either).
+    if (codec != VideoCodec::HEVC) w.WriteBytes(codec == VideoCodec::AV1 ? "av01" : "avc1", 4);
     w.WriteBytes("mp41", 4);
     WriteBoxSize(w, start);
 }
@@ -1141,36 +1195,55 @@ bool AudioTracksFit(const std::vector<MuxAudioTrack>& tracks) {
     return true;
 }
 
+// The sample entry and config box names for `codec`. HEVC is hvc1, not hev1: samples carry no
+// parameter sets, and Apple's players take only hvc1.
+VideoEntry EntryFor(VideoCodec codec, std::vector<uint8_t> config, MuxPicture picture) {
+    switch (codec) {
+        case VideoCodec::AV1:  return {"av01", "av1C", std::move(config), picture};
+        case VideoCodec::HEVC: return {"hvc1", "hvcC", std::move(config), picture};
+        default:               return {"avc1", "avcC", std::move(config), picture};
+    }
+}
+
 // The video sample entry for `codec_header`; its config is empty when the header doesn't parse.
 VideoEntry MakeVideoEntry(const std::vector<uint8_t>& codec_header, uint32_t width, uint32_t height,
                           VideoCodec codec, MuxPicture picture) {
-    const bool av1 = codec == VideoCodec::AV1;
-    VideoEntry entry = av1 ? VideoEntry{"av01", "av1C", BuildAv1C(codec_header.data(), codec_header.size()), {}}
-                           : VideoEntry{"avc1", "avcC", BuildAvcC(codec_header), {}};
+    std::vector<uint8_t> config = codec == VideoCodec::AV1    ? BuildAv1C(codec_header.data(), codec_header.size())
+                                  : codec == VideoCodec::HEVC ? BuildHvcC(codec_header)
+                                                              : BuildAvcC(codec_header);
+    VideoEntry entry = EntryFor(codec, std::move(config), {});
     entry.picture.width = picture.width ? (std::min)(picture.width, width) : width;
     entry.picture.height = picture.height ? (std::min)(picture.height, height) : height;
     if (entry.config.empty())
-        Log::Error("mux: %s codec header did not parse (%zu bytes)", av1 ? "AV1" : "H.264", codec_header.size());
+        Log::Error("mux: %s codec header did not parse (%zu bytes)", VideoCodecName(codec), codec_header.size());
     return entry;
 }
 
-// One video sample as MP4 stores it, handed to `write` in pieces: H.264's NALs length-prefixed
-// without SPS/PPS (avcC carries them), AV1's temporal unit minus the OBUs MP4 keeps out of samples
-// (through `obus`, reused). Returns the sample's size; false on a malformed AV1 sample.
+// One video sample as MP4 stores it, handed to `write` in pieces: H.264's and HEVC's NALs
+// length-prefixed without parameter sets (avcC/hvcC carry them), AV1's temporal unit minus the OBUs
+// MP4 keeps out of samples (through `obus`, reused). Returns the sample's size; false on a
+// malformed AV1 sample.
 template <class Write>
-bool WriteVideoSample(bool av1, const std::vector<uint8_t>& annexb, std::vector<uint8_t>& obus,
+bool WriteVideoSample(VideoCodec codec, const std::vector<uint8_t>& annexb, std::vector<uint8_t>& obus,
                       const Write& write, uint32_t& size) {
     size = 0;
-    if (av1) {
+    if (codec == VideoCodec::AV1) {
         obus.clear();
         if (!FilterAv1Sample(annexb.data(), annexb.size(), obus)) return false;
         write(obus.data(), obus.size());
         size = static_cast<uint32_t>(obus.size());
         return true;
     }
+    const bool hevc = codec == VideoCodec::HEVC;
     for (const auto& n : SplitAnnexB(annexb.data(), annexb.size())) {
-        const uint8_t type = NalType(annexb.data(), n);
-        if (type == 7 || type == 8) continue;  // SPS / PPS
+        if (n.length == 0) continue;
+        if (hevc) {
+            const uint8_t type = HevcNalType(annexb[n.offset]);
+            if (type >= kHevcNalVps && type <= kHevcNalPps) continue;
+        } else {
+            const uint8_t type = NalType(annexb.data(), n);
+            if (type == 7 || type == 8) continue;  // SPS / PPS
+        }
         const uint8_t len_be[4] = {uint8_t(n.length >> 24), uint8_t(n.length >> 16),
                                    uint8_t(n.length >> 8), uint8_t(n.length)};
         write(len_be, 4);
@@ -1224,7 +1297,6 @@ bool MuxWriteMp4Stream(const std::wstring& path, const std::vector<uint8_t>& cod
                         uint32_t width, uint32_t height, uint32_t fps, const MuxPullSample& next,
                         const MuxTakeTail& take_tail, VideoCodec codec, uint32_t last_sample_ticks,
                         MuxPicture picture) {
-    const bool       av1   = codec == VideoCodec::AV1;
     const VideoEntry entry = MakeVideoEntry(codec_header, width, height, codec, picture);
     if (entry.config.empty()) return false;
     Mp4FileSink sink(path);
@@ -1262,7 +1334,7 @@ bool MuxWriteMp4Stream(const std::wstring& path, const std::vector<uint8_t>& cod
         else t.deltas.push_back({1, delta});
     };
 
-    // H.264: ConvertAnnexBSample's conversion, written straight to the sink with no per-sample copy.
+    // H.264, HEVC: ConvertAnnexBSample's conversion, written straight to the sink with no per-sample copy.
     // AV1: the temporal unit minus the OBUs MP4 keeps out of samples, through one reused buffer.
     // Only the sample tables grow (MuxWriteMp4Stream); the bytes go straight to disk.
     std::vector<uint8_t> annexb, obus;
@@ -1294,7 +1366,7 @@ bool MuxWriteMp4Stream(const std::wstring& path, const std::vector<uint8_t>& cod
         }
         prev_tick = sample.tick_index;
         uint32_t sample_size = 0;
-        if (!WriteVideoSample(av1, annexb, obus, [&](const uint8_t* p, size_t n) { sink.Write(p, n); },
+        if (!WriteVideoSample(codec, annexb, obus, [&](const uint8_t* p, size_t n) { sink.Write(p, n); },
                               sample_size)) {
             Log::Error("mux: malformed AV1 OBU in sample %zu", i);
             sink.Discard();
@@ -1456,7 +1528,7 @@ struct Mp4FragmentedWriter::Impl {
     std::unique_ptr<Mp4FileSink> sink;
     VideoEntry                   entry{};
     uint32_t                     width = 0, height = 0, fps = 0;
-    bool                         av1 = false;
+    VideoCodec                   codec = VideoCodec::H264;
     std::vector<MuxAudioTrack>   audio;  // formats; frames unused
     uint64_t                     placeholder = 0;
     uint32_t                     fragments = 0;
@@ -1617,7 +1689,7 @@ bool Mp4FragmentedWriter::Open(const std::wstring& path, const std::vector<uint8
     m.width  = width;
     m.height = height;
     m.fps    = fps;
-    m.av1    = codec == VideoCodec::AV1;
+    m.codec  = codec;
     m.audio  = audio;
     for (MuxAudioTrack& a : m.audio) a.frames.clear();
     m.video.timescale = fps;
@@ -1679,7 +1751,7 @@ bool Mp4FragmentedWriter::AddVideo(const MuxVideoSample& sample, const std::vect
         }
     }
     uint32_t size = 0;
-    if (!WriteVideoSample(m.av1, bytes, m.obus,
+    if (!WriteVideoSample(m.codec, bytes, m.obus,
                           [&](const uint8_t* p, size_t n) { m.pending_bytes.insert(m.pending_bytes.end(), p, p + n); },
                           size)) {
         Log::Error("mux: malformed AV1 OBU in a recording");
@@ -1855,17 +1927,20 @@ bool ReadBoxHead(Mp4FileSink& f, uint64_t pos, uint64_t end, BoxHead& h) {
     return h.size >= h.hdr && h.size <= end - pos;
 }
 
-// A video sample as FlushFragment wrote it, checked byte by byte: H.264 length-prefixed NALs with
-// sizes adding up, or AV1 OBUs.
-bool VideoSampleWellFormed(bool av1, const uint8_t* p, size_t n) {
-    if (av1) return Av1SampleWellFormed(p, n);
+// A video sample as FlushFragment wrote it, checked byte by byte: H.264 or HEVC length-prefixed
+// NALs with sizes adding up, or AV1 OBUs.
+bool VideoSampleWellFormed(VideoCodec codec, const uint8_t* p, size_t n) {
+    if (codec == VideoCodec::AV1) return Av1SampleWellFormed(p, n);
+    const bool hevc = codec == VideoCodec::HEVC;
     if (n == 0) return false;
     while (n > 0) {
         if (n < 5) return false;
         const uint32_t len = (uint32_t{p[0]} << 24) | (uint32_t{p[1]} << 16) | (uint32_t{p[2]} << 8) | p[3];
         if (len == 0 || len > n - 4) return false;
         const uint8_t nal = p[4];
-        if ((nal & 0x80) || (nal & 0x1F) == 0) return false;  // forbidden_zero_bit, a reserved type
+        if (nal & 0x80) return false;  // forbidden_zero_bit
+        // H.264: type 0 is reserved. HEVC: nuh_temporal_id_plus1 0 is forbidden (H.265 §7.4.2.2).
+        if (hevc ? len < 2 || (p[5] & 7) == 0 : (nal & 0x1F) == 0) return false;
         p += 4 + len;
         n -= 4 + len;
     }
@@ -1936,7 +2011,6 @@ Mp4FragmentedWriter::Recovered Mp4FragmentedWriter::Recover(const std::wstring& 
     if (!ParseMoovFormats(moov_bytes.data(), moov_bytes.size(), formats, &why) || !formats.fragmented ||
         !AudioTracksFit(formats.audio))
         return result(Recovery::kNotOurs, "opening moov isn't a recording's");
-    const bool     av1    = formats.codec == VideoCodec::AV1;
     const size_t   tracks = 1 + formats.audio.size();
 
     // Each fragment: a moof (mfhd, a traf per track that has samples) and its mdat.
@@ -2092,7 +2166,7 @@ Mp4FragmentedWriter::Recovered Mp4FragmentedWriter::Recover(const std::wstring& 
             for (size_t k = 0; k < run.sizes.size() && sound; ++k) {
                 const uint8_t* p = data.data() + at;
                 const uint32_t n = run.sizes[k];
-                sound = run.track == 0 ? VideoSampleWellFormed(av1, p, n)
+                sound = run.track == 0 ? VideoSampleWellFormed(formats.codec, p, n)
                                        : n > 0 && std::any_of(p, p + n, [](uint8_t c) { return c != 0; });
                 at += n;
             }
@@ -2113,12 +2187,11 @@ Mp4FragmentedWriter::Recovered Mp4FragmentedWriter::Recover(const std::wstring& 
 
     out.cut_bytes = file_size - kept_end;
     Impl m;
-    m.entry       = av1 ? VideoEntry{"av01", "av1C", formats.video_config, formats.picture}
-                        : VideoEntry{"avc1", "avcC", formats.video_config, formats.picture};
+    m.entry       = EntryFor(formats.codec, formats.video_config, formats.picture);
     m.width       = formats.width;
     m.height      = formats.height;
     m.fps         = formats.video_timescale;
-    m.av1         = av1;
+    m.codec       = formats.codec;
     m.audio       = formats.audio;
     m.placeholder = placeholder;
     m.fragments   = fragments;

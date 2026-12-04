@@ -305,7 +305,8 @@ TrimResult ReencodeClip(const std::wstring& src, const std::wstring& dst, double
 
     // The encoder first: no point decoding for one that won't open.
     const bool hardware = adapter->backend != EncoderBackend::X264;
-    const VideoCodec wanted = hardware ? info.codec : VideoCodec::H264;
+    // No encoder makes HEVC yet: an HEVC source re-encodes to H.264.
+    const VideoCodec wanted = hardware && info.codec != VideoCodec::HEVC ? info.codec : VideoCodec::H264;
     // The image, not the coded size: a padded source's extra rows would become picture.
     const EncodePlan plan = PlanEncode({info.picture_width, info.picture_height}, wanted, adapter->av1_align_w, adapter->av1_align_h,
                                        options.av1_unaligned);
@@ -373,7 +374,9 @@ TrimResult ReencodeClip(const std::wstring& src, const std::wstring& dst, double
     type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
     hr = reader->SetCurrentMediaType(kVideo, nullptr, type.get());
     if (FAILED(hr)) {
-        r.error = info.codec == VideoCodec::AV1 ? "no AV1 decoder (the AV1 Video Extension)" : Hr("SetCurrentMediaType(NV12)", hr);
+        r.error = info.codec == VideoCodec::AV1    ? "no AV1 decoder (the AV1 Video Extension)"
+                  : info.codec == VideoCodec::HEVC ? "no HEVC decoder (the HEVC Video Extensions)"
+                                                   : Hr("SetCurrentMediaType(NV12)", hr);
         return r;
     }
     uint32_t frame_w = 0, frame_h = 0;

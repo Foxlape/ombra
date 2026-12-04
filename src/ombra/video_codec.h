@@ -6,10 +6,13 @@
 
 namespace ombra {
 
-enum class VideoCodec { H264, AV1 };
+enum class VideoCodec { H264, AV1, HEVC };
 
-// encode.codec's config values.
-inline const char* VideoCodecName(VideoCodec c) { return c == VideoCodec::AV1 ? "av1" : "h264"; }
-inline VideoCodec  ParseVideoCodec(std::string_view s) { return s == "h264" ? VideoCodec::H264 : VideoCodec::AV1; }
+// encode.codec's config values. No encoder makes HEVC yet: the muxer and clip reader do (saved
+// clips, ffmpeg copies), so "hevc" isn't a value to parse.
+inline const char* VideoCodecName(VideoCodec c) {
+    return c == VideoCodec::AV1 ? "av1" : c == VideoCodec::HEVC ? "hevc" : "h264";
+}
+inline VideoCodec ParseVideoCodec(std::string_view s) { return s == "h264" ? VideoCodec::H264 : VideoCodec::AV1; }
 
 }  // namespace ombra

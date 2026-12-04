@@ -1,4 +1,4 @@
-// MP4 muxer: H.264 or AV1 video plus AAC audio tracks, written plain in one pass (clips) or
+// MP4 muxer: H.264, HEVC or AV1 video plus AAC audio tracks, written plain in one pass (clips) or
 // fragmented as footage arrives and made plain at the end (recordings). See the provenance note at
 // the top of mux.cpp for what this adapts from OBS's mp4-mux.c (GPL-2.0-or-later).
 #pragma once
@@ -30,7 +30,7 @@ struct MuxVideoSample {
     uint64_t tick_index  = 0;
 };
 
-// Fills `annexb` with video sample `i`'s bytes (Annex-B for H.264, a temporal unit for AV1),
+// Fills `annexb` with video sample `i`'s bytes (Annex-B for H.264/HEVC, a temporal unit for AV1),
 // called once per sample in order. False aborts the mux: the partial file is deleted and
 // MuxWriteMp4 returns false.
 using MuxReadSample = std::function<bool(size_t i, std::vector<uint8_t>& annexb)>;
@@ -90,8 +90,8 @@ inline constexpr const char* kStartChapter = "Start";
 // `audio_tracks` empty means video-only output (the default when a save
 // has no audio ring or the audio window came up empty).
 //
-// `codec_header` is the encoder's SequenceParams(): Annex-B SPS+PPS for H.264 (avcC), the sequence
-// header OBU for AV1 (av1C). AV1 AUs are low-overhead OBU temporal units.
+// `codec_header` is the encoder's SequenceParams(): Annex-B SPS+PPS for H.264 (avcC), VPS+SPS+PPS
+// for HEVC (hvcC), the sequence header OBU for AV1 (av1C). AV1 AUs are low-overhead OBU temporal units.
 //
 // Returns false (does not die()) on a file I/O failure or a codec header that can't be parsed, so
 // the caller can report it as a save failure rather than crashing the engine.
@@ -113,7 +113,7 @@ enum class MuxPull {
     kFail,    // abort: the partial file is deleted and the mux returns false
 };
 
-// Fills the next video sample's metadata and bytes (Annex-B for H.264, a temporal unit for AV1).
+// Fills the next video sample's metadata and bytes (Annex-B for H.264/HEVC, a temporal unit for AV1).
 // Samples come in rising tick_index order, the first a keyframe. May block while the source waits
 // for footage that hasn't been encoded yet (an open clip).
 using MuxPullSample = std::function<MuxPull(MuxVideoSample& sample, std::vector<uint8_t>& bytes)>;
@@ -215,6 +215,10 @@ private:
 // ISO/IEC 14496-15 AVCDecoderConfigurationRecord built from Encoder::SequenceParams()'s Annex-B
 // SPS/PPS. Exported for mux_tests.cpp, which checks it against a real x264 fixture.
 std::vector<uint8_t> BuildAvcC(const std::vector<uint8_t>& sps_pps_annexb);
+
+// ISO/IEC 14496-15 HEVCDecoderConfigurationRecord from Annex-B VPS/SPS/PPS. Empty when one of them
+// is missing or the SPS doesn't parse. Exported for hevc_mux_tests.cpp.
+std::vector<uint8_t> BuildHvcC(const std::vector<uint8_t>& vps_sps_pps_annexb);
 
 // Converts one AU's Annex-B NALs to length-prefixed form, dropping in-band SPS/PPS (avcC already
 // carries them).

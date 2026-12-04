@@ -126,7 +126,7 @@ struct Track {
     std::string          entry;           // sample entry type
     uint32_t             width = 0, height = 0;
     uint32_t             clap_w = 0, clap_h = 0;  // clean aperture, 0 without one
-    std::vector<uint8_t> config;          // avcC / av1C payload, or the ASC for audio
+    std::vector<uint8_t> config;          // avcC / hvcC / av1C payload, or the ASC for audio
     uint32_t             avg_bitrate = 0;
     std::vector<Sample>  samples;
     uint64_t             duration = 0;    // media timescale, sum of stts
@@ -193,6 +193,15 @@ std::string FreeformTag(Bytes udta, std::string_view key) {
     return value;
 }
 
+// The codec of a video sample entry this reader handles. hev1 (parameter sets may also be in-band,
+// as ffmpeg stream copies can be) reads like hvc1: its samples' NALs pass through as they are.
+std::optional<VideoCodec> CodecOfEntry(const std::string& entry) {
+    if (entry == "avc1") return VideoCodec::H264;
+    if (entry == "hvc1" || entry == "hev1") return VideoCodec::HEVC;
+    if (entry == "av01") return VideoCodec::AV1;
+    return std::nullopt;
+}
+
 bool ParseSampleEntry(Track& t, Bytes b) {
     std::optional<Bytes> entry;
     const bool ok = ForEachBox(b, [&](const std::string& type, Bytes payload) {
@@ -201,14 +210,14 @@ bool ParseSampleEntry(Track& t, Bytes b) {
     });
     if (!ok || !entry) return false;
     Bytes e = *entry;
-    if (t.entry == "avc1" || t.entry == "av01") {
+    if (CodecOfEntry(t.entry)) {
         e.Skip(24);
         t.width = e.U16();
         t.height = e.U16();
         e.Skip(50);
         if (!e.Ok()) return false;
         return ForEachBox(e, [&](const std::string& type, Bytes payload) {
-            if (type == "avcC" || type == "av1C") t.config.assign(payload.Here(), payload.Here() + payload.Left());
+            if (type == "avcC" || type == "hvcC" || type == "av1C") t.config.assign(payload.Here(), payload.Here() + payload.Left());
             if (type == "clap") {
                 // Only the size: every writer of these clips puts the aperture at the top left.
                 const uint32_t wn = payload.U32(), wd = payload.U32(), hn = payload.U32(), hd = payload.U32();
@@ -433,9 +442,9 @@ bool ReadMovie(const File& f, Movie& m, std::string& error) {
     if (!ok) { error = "malformed moov"; return false; }
 
     for (const Track& t : m.tracks) {
-        if (t.handler == "vide" && (t.entry == "avc1" || t.entry == "av01")) { m.video = &t; break; }
+        if (t.handler == "vide" && CodecOfEntry(t.entry)) { m.video = &t; break; }
     }
-    if (!m.video || m.video->samples.empty() || !m.video->timescale) { error = "no H.264 or AV1 video track"; return false; }
+    if (!m.video || m.video->samples.empty() || !m.video->timescale) { error = "no H.264, HEVC or AV1 video track"; return false; }
     if (!m.video->samples.front().sync) { error = "video doesn't start on a keyframe"; return false; }
     return true;
 }
@@ -456,15 +465,33 @@ uint32_t VideoFps(const Track& v) {
     return delta ? static_cast<uint32_t>(std::lround(static_cast<double>(v.timescale) / static_cast<double>(delta))) : 0;
 }
 
-// The codec header MuxWriteMp4 takes: Annex-B SPS+PPS from avcC, the sequence header OBU from av1C.
+// The codec header MuxWriteMp4 takes: Annex-B SPS+PPS from avcC, every NAL of hvcC's arrays (of
+// which BuildHvcC keeps VPS, SPS and PPS), the sequence header OBU from av1C.
 bool CodecHeader(const Track& v, std::vector<uint8_t>& out, uint32_t& nal_len_size) {
     out.clear();
+    static const uint8_t kStart[4] = {0, 0, 0, 1};
     Bytes b(v.config.data(), v.config.size());
     if (v.entry == "av01") {
         b.Skip(4);
         if (!b.Ok() || b.Left() == 0) return false;
         out.assign(b.Here(), b.Here() + b.Left());
         return true;
+    }
+    if (CodecOfEntry(v.entry) == VideoCodec::HEVC) {
+        b.Skip(21);  // configurationVersion .. avgFrameRate
+        nal_len_size = (b.U8() & 3) + 1u;
+        const uint8_t arrays = b.U8();
+        for (uint8_t a = 0; a < arrays && b.Ok(); ++a) {
+            b.U8();  // array_completeness, NAL_unit_type
+            const uint16_t count = b.U16();
+            for (uint16_t i = 0; i < count && b.Ok(); ++i) {
+                Bytes nal = b.Sub(b.U16());
+                if (!b.Ok()) return false;
+                out.insert(out.end(), kStart, kStart + 4);
+                out.insert(out.end(), nal.Here(), nal.Here() + nal.Left());
+            }
+        }
+        return b.Ok() && !out.empty();
     }
     b.Skip(4);
     nal_len_size = (b.U8() & 3) + 1u;
@@ -474,7 +501,6 @@ bool CodecHeader(const Track& v, std::vector<uint8_t>& out, uint32_t& nal_len_si
             const uint16_t len = b.U16();
             Bytes nal = b.Sub(len);
             if (!b.Ok()) return false;
-            static const uint8_t kStart[4] = {0, 0, 0, 1};
             out.insert(out.end(), kStart, kStart + 4);
             out.insert(out.end(), nal.Here(), nal.Here() + nal.Left());
         }
@@ -557,7 +583,7 @@ bool ReadClipInfo(const std::wstring& path, ClipInfo& out, std::string* error) {
     }
     const Track& v = *m.video;
     out = {};
-    out.codec = v.entry == "av01" ? VideoCodec::AV1 : VideoCodec::H264;
+    out.codec = *CodecOfEntry(v.entry);
     out.width = v.width;
     out.height = v.height;
     const MuxPicture picture = PictureOf(v);
@@ -602,9 +628,9 @@ bool ParseMoovFormats(const uint8_t* moov, size_t size, MoovFormats& out, std::s
     if (!ok) return fail("malformed moov");
     if (m.tracks.empty()) return fail("no tracks");
     const Track& v = m.tracks.front();
-    if (v.handler != "vide" || (v.entry != "avc1" && v.entry != "av01") || v.config.empty() || !v.timescale)
-        return fail("the first track isn't H.264 or AV1 video");
-    out.codec           = v.entry == "av01" ? VideoCodec::AV1 : VideoCodec::H264;
+    if (v.handler != "vide" || !CodecOfEntry(v.entry) || v.config.empty() || !v.timescale)
+        return fail("the first track isn't H.264, HEVC or AV1 video");
+    out.codec           = *CodecOfEntry(v.entry);
     out.width           = v.width;
     out.height          = v.height;
     out.picture         = PictureOf(v);
@@ -683,7 +709,7 @@ TrimResult TrimClip(const std::wstring& src, const std::wstring& dst, double sta
             uint32_t len = 0;
             for (uint32_t n = 0; n < nal_len_size; ++n) len = (len << 8) | b.U8();
             Bytes nal = b.Sub(len);
-            if (!b.Ok()) { r.error = "malformed H.264 sample"; return false; }
+            if (!b.Ok()) { r.error = "malformed video sample"; return false; }
             static const uint8_t kStart[4] = {0, 0, 0, 1};
             annexb.insert(annexb.end(), kStart, kStart + 4);
             annexb.insert(annexb.end(), nal.Here(), nal.Here() + nal.Left());
@@ -696,7 +722,7 @@ TrimResult TrimClip(const std::wstring& src, const std::wstring& dst, double sta
 
     // Written beside the target and renamed into place: a write cut short (the overlay process
     // exiting, a full disk) never leaves an unplayable .mp4 the Clips grid would list.
-    const VideoCodec codec = v.entry == "av01" ? VideoCodec::AV1 : VideoCodec::H264;
+    const VideoCodec codec = *CodecOfEntry(v.entry);
     const std::wstring part = dst + L".part";
     const uint32_t last_ticks = static_cast<uint32_t>((dts1 - v.samples[v1 - 1].dts) / frame_dur);
     // A marker's `ms` counts from the source's first frame, not its presentation time.

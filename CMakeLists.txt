@@ -141,6 +141,7 @@ add_library(ombra_core STATIC
     src/ombra/screenshot.cpp
     src/ombra/ring.cpp
     src/ombra/av1.cpp
+    src/ombra/hevc.cpp
     src/ombra/clip_file.cpp
     src/ombra/clip_ops.cpp
     src/ombra/clip_reencode.cpp
@@ -258,6 +259,7 @@ add_executable(ombra-tests
     tests/support/process.cpp
     tests/support/amf_caps.cpp
     tests/support/av1_fixture.cpp
+    tests/support/hevc_fixture.cpp
     tests/support/h264_fixture.cpp
     tests/support/audio_analysis.cpp
     tests/support/media_probe.cpp
@@ -273,6 +275,7 @@ add_executable(ombra-tests
     tests/gpu_encode_tests.cpp
     tests/pipeline_gpu_tests.cpp
     tests/av1_mux_tests.cpp
+    tests/hevc_mux_tests.cpp
     tests/frame_scaler_tests.cpp
     tests/memory_soak_gpu_tests.cpp
     tests/clip_player_tests.cpp
@@ -367,6 +370,7 @@ add_executable(ombra-ui WIN32
     src/ombra/marker.cpp
     src/ombra/mux.cpp
     src/ombra/av1.cpp
+    src/ombra/hevc.cpp
     src/ombra-ui/ombra-ui.rc
     src/ombra-ui/fonts.rc
     src/ombra-ui/sounds.rc)
@@ -386,7 +390,7 @@ target_include_directories(ombra-ui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generat
 # config.cpp: step 6's first-run flow needs ConfigDirW() (the first-run marker lives alongside
 # config.json) and AllSettings() (--selftest's get_schema/get_config ground truth). Its only
 # external dependency is SHGetKnownFolderPath, already covered by shell32 above.
-# clip_file.cpp + mux.cpp + av1.cpp: the Clips screen's keyframe trim writes through the same muxer
+# clip_file.cpp + mux.cpp + av1.cpp + hevc.cpp: the Clips screen's keyframe trim writes through the same muxer
 # a save does.
 # paths.cpp: the instance's pipe/mutex names and folders (OMBRA_HOME). Deliberately NOT linking
 # src/ombra/pipe.cpp: ombra-ui is a pipe client, never a PipeServer.
