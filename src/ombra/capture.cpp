@@ -753,6 +753,15 @@ void Capture::OnFrameArrived(wgc::Direct3D11CaptureFramePool const& sender,
         ++frames_published_;
         latest_slot_.store(next_slot, std::memory_order_release);
         has_frame_.store(true, std::memory_order_release);
+        if (arrival_probe_) {
+            LARGE_INTEGER now{}, freq{};
+            QueryPerformanceCounter(&now);
+            QueryPerformanceFrequency(&freq);
+            // SystemRelativeTime is QPC time in 100 ns units.
+            const int64_t t100 = frame.SystemRelativeTime().count();
+            const int64_t wgc_qpc = (t100 / 10'000'000) * freq.QuadPart + (t100 % 10'000'000) * freq.QuadPart / 10'000'000;
+            arrival_probe_({now.QuadPart, wgc_qpc, next_slot});
+        }
     }
     frame.Close();
 }
@@ -784,6 +793,19 @@ void Capture::SetOutputFramerate(uint32_t fps) {
                   session_.MinUpdateInterval().count() / 1e4, fps, wgc_default / 1e4);
     } catch (winrt::hresult_error const& e) {
         Log::Warn("capture interval  not set  hr=0x%08lX", static_cast<unsigned long>(static_cast<HRESULT>(e.code())));
+    }
+}
+
+bool Capture::ProbeMinUpdateInterval(int64_t set_hns, int64_t* before_hns, int64_t* after_hns) {
+    if (!session_) return false;
+    try {
+        if (!HasMinUpdateInterval()) return false;
+        *before_hns = session_.MinUpdateInterval().count();
+        if (set_hns >= 0) session_.MinUpdateInterval(winrt::Windows::Foundation::TimeSpan{set_hns});
+        *after_hns = session_.MinUpdateInterval().count();
+        return true;
+    } catch (winrt::hresult_error const&) {
+        return false;
     }
 }
 

@@ -25,6 +25,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -198,6 +199,21 @@ public:
     // any time; the next ReadSlotRegionBGRA call just recreates it lazily as before.
     void ReleaseReadbackStaging();
 
+    // Diagnostic use only (`capturebench`): when each published frame arrived (QPC), WGC's own
+    // timestamp for it (SystemRelativeTime, converted to QPC ticks) and the slot it went into.
+    // Called on the WGC pool thread under the copy lock, so calls never overlap; keep it cheap.
+    // Set before StartCapture(); the real pipeline never sets one.
+    struct FrameArrival {
+        int64_t  arrival_qpc = 0;
+        int64_t  wgc_qpc     = 0;
+        uint32_t slot        = 0;
+    };
+    void SetArrivalProbe(std::function<void(const FrameArrival&)> probe) { arrival_probe_ = std::move(probe); }
+    // Diagnostic use only (`capturebench`): WGC's MinUpdateInterval in 100 ns units, read before
+    // and after setting it. `set_hns` < 0 only reads. False if this Windows lacks the property
+    // (before 24H2) or the session isn't open. Call between Open() and StartCapture().
+    bool ProbeMinUpdateInterval(int64_t set_hns, int64_t* before_hns, int64_t* after_hns);
+
     // DXGI_ERROR_DEVICE_REMOVED/RESET and "WGC item closed" are recoverable-at-
     // runtime faults, not die()s. Cheap on purpose — GetDeviceRemovedReason() just returns cached
     // driver state, no GPU wait — so PipelineSupervisor/Pacer can poll it once per tick.
@@ -275,6 +291,7 @@ private:
     uint64_t              frames_published_ = 0;  // under context_mutex_; never reset (SlotClaim)
     std::atomic<uint32_t> encoding_slot_{kNoSlot};
     std::atomic<bool>     has_frame_{false};  // set with latest_slot_, cleared by Recreate
+    std::function<void(const FrameArrival&)> arrival_probe_;  // SetArrivalProbe; empty in the engine
 
     std::atomic<uint32_t> width_{0};
     std::atomic<uint32_t> height_{0};

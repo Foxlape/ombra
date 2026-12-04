@@ -45,7 +45,7 @@
 
 #include <windows.h>
 #include <d3d11_1.h>
-#include <dxgi1_2.h>
+#include <dxgi1_4.h>
 #include <knownfolders.h>
 #include <shlobj.h>
 
@@ -146,7 +146,9 @@ public:
     ~BenchWindow() { Destroy(); }
     BenchWindow(const BenchWindow&) = delete;
 
-    bool Create(const RECT& monitor) {
+    // `adapter` null: the system's default GPU. Diagnostic runs pass the capture GPU so a GPU load
+    // (`SetLoad`) competes with capture the way a game on that GPU would.
+    bool Create(const RECT& monitor, IDXGIAdapter* adapter = nullptr) {
         WNDCLASSEXW wc{};
         wc.cbSize        = sizeof(wc);
         wc.lpfnWndProc   = BenchWndProc;
@@ -178,7 +180,8 @@ public:
 
         D3D_FEATURE_LEVEL got{};
         if (FAILED(D3D11CreateDeviceAndSwapChain(
-                nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                adapter, adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 nullptr, 0, D3D11_SDK_VERSION, &scd, swapchain_.put(), device_.put(), &got,
                 context_.put())))
             return false;
@@ -201,6 +204,9 @@ public:
 
     void Destroy() {
         rtv_ = nullptr;
+        load_a_ = nullptr;
+        load_b_ = nullptr;
+        if (limit_timer_) { CloseHandle(limit_timer_); limit_timer_ = nullptr; }
         context1_ = nullptr;
         context_ = nullptr;
         swapchain_ = nullptr;
@@ -236,19 +242,85 @@ public:
                            kMarginX + lane * kDetailWidth + kDetailWidth, kDetailY + kDetailHeight};
         context1_->ClearView(rtv_.get(), white, &detail, 1);
 
-        swapchain_->Present(1, 0);
+        for (int i = 0; i < load_copies_; ++i)
+            context_->CopyResource((i & 1) ? load_a_.get() : load_b_.get(), (i & 1) ? load_b_.get() : load_a_.get());
+        // A game's frame limiter: wait for the next slot of a fixed grid, then present without
+        // vsync, so frames land on whichever refresh comes next.
+        if (limit_period_qpc_ > 0) {
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            if (next_present_qpc_ == 0 || now.QuadPart > next_present_qpc_ + limit_period_qpc_)
+                next_present_qpc_ = now.QuadPart;
+            while (now.QuadPart < next_present_qpc_) {
+                const int64_t left_100ns = (next_present_qpc_ - now.QuadPart) * 10'000'000 / qpc_freq_;
+                if (left_100ns > 20'000 && limit_timer_) {  // > 2 ms: sleep most of it
+                    LARGE_INTEGER due{};
+                    due.QuadPart = -(left_100ns - 10'000);
+                    SetWaitableTimer(limit_timer_, &due, 0, nullptr, nullptr, FALSE);
+                    WaitForSingleObject(limit_timer_, INFINITE);
+                }
+                QueryPerformanceCounter(&now);
+            }
+            next_present_qpc_ += limit_period_qpc_;
+            swapchain_->Present(0, 0);
+        } else {
+            swapchain_->Present(sync_interval_, 0);
+        }
+    }
+
+    // Diagnostic (`OMBRA_BENCH_SYNC`): 1 draws every refresh, 0 as fast as it can.
+    void SetSyncInterval(UINT sync) { sync_interval_ = sync; }
+
+    // Diagnostic (`OMBRA_BENCH_CONTENT_FPS`): present at this rate like a game's frame limiter.
+    void SetContentFps(uint32_t content_fps) {
+        LARGE_INTEGER f{};
+        QueryPerformanceFrequency(&f);
+        qpc_freq_ = f.QuadPart;
+        limit_period_qpc_ = f.QuadPart / content_fps;
+        limit_timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                              TIMER_ALL_ACCESS);
+    }
+
+    // Diagnostic (`OMBRA_BENCH_LOAD`): `copies` 3840x2160 copies a frame between two noise-filled
+    // textures (noise defeats compression and fast clears), a memory-bandwidth load standing in
+    // for a game rendering on the same GPU.
+    bool SetLoad(int copies) {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = 3840;
+        d.Height = 2160;
+        d.MipLevels = 1;
+        d.ArraySize = 1;
+        d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        d.SampleDesc.Count = 1;
+        d.Usage = D3D11_USAGE_DEFAULT;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET;
+        std::vector<uint32_t> noise(static_cast<size_t>(d.Width) * d.Height);
+        uint32_t x = 2463534242u;
+        for (uint32_t& p : noise) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; p = x; }
+        const D3D11_SUBRESOURCE_DATA init{noise.data(), d.Width * 4, 0};
+        if (FAILED(device_->CreateTexture2D(&d, &init, load_a_.put()))) return false;
+        if (FAILED(device_->CreateTexture2D(&d, &init, load_b_.put()))) return false;
+        load_copies_ = copies;
+        return true;
     }
 
     ID3D11Device* Device() const { return device_.get(); }
 
 private:
-    HWND  hwnd_       = nullptr;
+    HWND  hwnd_          = nullptr;
+    UINT  sync_interval_ = 1;
     ATOM  class_atom_ = 0;
     winrt::com_ptr<ID3D11Device>          device_;
     winrt::com_ptr<ID3D11DeviceContext>   context_;
     winrt::com_ptr<ID3D11DeviceContext1>  context1_;
     winrt::com_ptr<IDXGISwapChain>        swapchain_;
     winrt::com_ptr<ID3D11RenderTargetView> rtv_;
+    winrt::com_ptr<ID3D11Texture2D>       load_a_, load_b_;
+    int     load_copies_      = 0;
+    HANDLE  limit_timer_      = nullptr;
+    int64_t qpc_freq_         = 1;
+    int64_t limit_period_qpc_ = 0;
+    int64_t next_present_qpc_ = 0;
 };
 
 // Reads one block's centre pixel out of a region already fetched via Capture::ReadSlotRegionBGRA.
@@ -389,8 +461,24 @@ int RunCaptureBench(const Config& cfg, const std::string& monitor_device) {
         std::printf("  FAIL  monitor %s is not connected\n", monitor_device.c_str());
         return 1;
     }
+    const auto selected = ResolveEncodeAdapter(cfg.encode_adapter, monitor);
+    if (!selected) {
+        std::printf("  FAIL  no usable encode adapter for encode.adapter=%s\n", cfg.encode_adapter.c_str());
+        return 1;
+    }
+    const EncodeAdapter encode_adapter = *selected;
+
+    // OMBRA_BENCH_LOAD (clears per frame): the window renders on the capture GPU under a load.
+    const wchar_t* load_env = _wgetenv(L"OMBRA_BENCH_LOAD");
+    winrt::com_ptr<IDXGIAdapter> window_adapter;
+    if (load_env) {
+        winrt::com_ptr<IDXGIFactory4> factory;
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))))
+            factory->EnumAdapterByLuid(encode_adapter.luid, IID_PPV_ARGS(window_adapter.put()));
+    }
     BenchWindow window;
-    if (!window.Create(monitor_info.rcMonitor)) {
+    if (!window.Create(monitor_info.rcMonitor, window_adapter.get()) ||
+        (load_env && !window.SetLoad(_wtoi(load_env)))) {
         std::printf("  FAIL  could not create the bench window/D3D11 device\n");
         return 1;
     }
@@ -398,13 +486,6 @@ int RunCaptureBench(const Config& cfg, const std::string& monitor_device) {
     // WS_EX_TOOLWINDOW/WS_POPUP for why this is a narrow, self-contained window rather than
     // anything that looks like taking over the desktop.
     SetForegroundWindow(window.Hwnd());
-
-    const auto selected = ResolveEncodeAdapter(cfg.encode_adapter, monitor);
-    if (!selected) {
-        std::printf("  FAIL  no usable encode adapter for encode.adapter=%s\n", cfg.encode_adapter.c_str());
-        return 1;
-    }
-    const EncodeAdapter encode_adapter = *selected;
     Capture capture;
     CaptureTarget target;
     target.monitor_device = monitor_device;
@@ -443,7 +524,21 @@ int RunCaptureBench(const Config& cfg, const std::string& monitor_device) {
             return 1;
         }
     }
-    capture.StartCapture();
+    // Diagnostics for comparing WGC update intervals: OMBRA_BENCH_MUI_US sets the capture's
+    // MinUpdateInterval (microseconds; "wgc" keeps WGC's default), else the engine's own setting
+    // applies. OMBRA_BENCH_SYNC sets the window's present interval.
+    int64_t mui_before_hns = 0, mui_after_hns = 0;
+    const wchar_t* mui_us = _wgetenv(L"OMBRA_BENCH_MUI_US");
+    const bool mui_wgc = mui_us && std::wcscmp(mui_us, L"wgc") == 0;
+    const bool mui_supported = capture.ProbeMinUpdateInterval(-1, &mui_before_hns, &mui_after_hns);
+    if (!mui_us) capture.SetOutputFramerate(fps);
+    if (mui_supported) {
+        int64_t unused = 0;
+        capture.ProbeMinUpdateInterval(mui_us && !mui_wgc ? _wtoi64(mui_us) * 10 : -1, &unused, &mui_after_hns);
+    }
+    if (const wchar_t* sync = _wgetenv(L"OMBRA_BENCH_SYNC")) window.SetSyncInterval(static_cast<UINT>(_wtoi(sync)));
+    if (const wchar_t* cf = _wgetenv(L"OMBRA_BENCH_CONTENT_FPS"); cf && _wtoi(cf) > 0)
+        window.SetContentFps(static_cast<uint32_t>(_wtoi(cf)));
 
     const size_t expected_ticks = static_cast<size_t>(kMaxSeconds) * fps + 64;
 
@@ -464,16 +559,42 @@ int RunCaptureBench(const Config& cfg, const std::string& monitor_device) {
     QueryPerformanceFrequency(&qpc_freq_li);
     const double qpc_freq = static_cast<double>(qpc_freq_li.QuadPart);
 
+    // Timing trace, written to capturebench_timing.csv after the run: every frame WGC delivered
+    // and every tick, so arrival jitter can be told apart from the pacer's frame choice. Reserved
+    // up front and never grown, so neither callback allocates.
+    struct TickRecord {
+        int64_t  qpc;
+        uint64_t index;
+        uint32_t slot;
+        int64_t  ordinal;  // -1: undecodable
+    };
+    const size_t trace_cap = static_cast<size_t>(kMaxSeconds + 2) * 1000;
+    std::vector<Capture::FrameArrival> arrivals;
+    std::vector<TickRecord>            ticks;
+    arrivals.reserve(trace_cap);
+    ticks.reserve(trace_cap);
+    // Counted separately: the vector is only safe to read after capture.Close().
+    std::atomic<size_t> arrival_count{0};
+    capture.SetArrivalProbe([&](const Capture::FrameArrival& a) {
+        arrival_count.fetch_add(1, std::memory_order_relaxed);
+        if (arrivals.size() < trace_cap) arrivals.push_back(a);
+    });
+    capture.StartCapture();
+
+    uint64_t au_bytes = 0;  // pacer thread only, read after Stop()
     Pacer pacer;
     pacer.Start(
         capture, encoder, fps,
-        [](const IVideoEncoder::AccessUnit&, const Tick&) {},  // real encode happens; output is discarded
+        // Real encode happens; output is discarded after counting its size.
+        [&](const IVideoEncoder::AccessUnit& au, const Tick&) { au_bytes += au.size; },
         [&](ICaptureSource& cap, uint32_t slot, const Tick& tick) {
             std::vector<uint8_t> buf;
             uint32_t             row_pitch = 0;
             cap.ReadSlotRegionBGRA(slot, kMarginX, kBlockY, kBlockAreaW, kBlockSize, buf, row_pitch);
             uint32_t decoded = 0;
-            if (buf.empty() || !DecodeOrdinal(buf, row_pitch, &decoded)) {
+            const bool ok = !buf.empty() && DecodeOrdinal(buf, row_pitch, &decoded);
+            if (ticks.size() < trace_cap) ticks.push_back({tick.qpc, tick.index, slot, ok ? static_cast<int64_t>(decoded) : -1});
+            if (!ok) {
                 decode_failures.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
@@ -497,6 +618,8 @@ int RunCaptureBench(const Config& cfg, const std::string& monitor_device) {
     uint32_t ordinal = 0;
     bool     aborted_esc = false, aborted_focus = false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kMaxSeconds);
+    LARGE_INTEGER main_start{}, main_end{};
+    QueryPerformanceCounter(&main_start);
     while (std::chrono::steady_clock::now() < deadline) {
         PumpMessages();
         if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) { aborted_esc = true; break; }
@@ -509,13 +632,138 @@ int RunCaptureBench(const Config& cfg, const std::string& monitor_device) {
         ++ordinal;
     }
     const uint32_t frames_presented = ordinal;
+    QueryPerformanceCounter(&main_end);
+    const size_t main_arrivals = arrival_count.load(std::memory_order_relaxed);
 
     pacer.Stop();
+
+    // OMBRA_BENCH_COPYCOST: GPU time of one full-size copy like the one OnFrameArrived makes,
+    // on the capture device (timestamp queries around 100 copies).
+    double copy_ms = -1.0;
+    const uint32_t copy_w = capture.Width(), copy_h = capture.Height();
+    if (_wgetenv(L"OMBRA_BENCH_COPYCOST")) {
+        ID3D11Device* dev = capture.Device();
+        winrt::com_ptr<ID3D11DeviceContext> ctx;
+        dev->GetImmediateContext(ctx.put());
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = capture.Width();
+        d.Height = capture.Height();
+        d.MipLevels = 1;
+        d.ArraySize = 1;
+        d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        d.SampleDesc.Count = 1;
+        d.Usage = D3D11_USAGE_DEFAULT;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        winrt::com_ptr<ID3D11Texture2D> a, b;
+        winrt::com_ptr<ID3D11Query> disjoint, t0, t1;
+        D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+        D3D11_QUERY_DESC qt{D3D11_QUERY_TIMESTAMP, 0};
+        // Noise, so compression can't make the copy cheaper than a game frame's.
+        std::vector<uint32_t> noise(static_cast<size_t>(d.Width) * d.Height);
+        uint32_t x = 2463534242u;
+        for (uint32_t& p : noise) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; p = x; }
+        const D3D11_SUBRESOURCE_DATA init{noise.data(), d.Width * 4, 0};
+        if (SUCCEEDED(dev->CreateTexture2D(&d, &init, a.put())) &&
+            SUCCEEDED(dev->CreateTexture2D(&d, &init, b.put())) &&
+            SUCCEEDED(dev->CreateQuery(&qd, disjoint.put())) && SUCCEEDED(dev->CreateQuery(&qt, t0.put())) &&
+            SUCCEEDED(dev->CreateQuery(&qt, t1.put()))) {
+            constexpr int kCopies = 100;
+            ctx->CopyResource(b.get(), a.get());  // warm-up
+            ctx->Begin(disjoint.get());
+            ctx->End(t0.get());
+            for (int i = 0; i < kCopies; ++i) ctx->CopyResource((i & 1) ? a.get() : b.get(), (i & 1) ? b.get() : a.get());
+            ctx->End(t1.get());
+            ctx->End(disjoint.get());
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+            while (ctx->GetData(disjoint.get(), &dj, sizeof(dj), 0) == S_FALSE) Sleep(1);
+            UINT64 s = 0, e = 0;
+            while (ctx->GetData(t0.get(), &s, sizeof(s), 0) == S_FALSE) Sleep(1);
+            while (ctx->GetData(t1.get(), &e, sizeof(e), 0) == S_FALSE) Sleep(1);
+            if (!dj.Disjoint && dj.Frequency) copy_ms = static_cast<double>(e - s) * 1000.0 / dj.Frequency / kCopies;
+        }
+    }
+
     const VideoCodec measured_codec = encoder.Codec();
     const bool encoder_failed = encoder.Faulted();
     encoder.Close();
     scaler.reset();
     capture.Close();
+
+    // Optional WGC delivery-rate passes (OMBRA_BENCH_WGC=1): capture only, no encoder, one pass
+    // per MinUpdateInterval setting, so delivery rate can be compared within one run.
+    struct WgcPass {
+        int64_t  requested_hns = -1;  // -1: left at the default
+        bool     supported     = false;
+        int64_t  before_hns = 0, after_hns = 0;
+        std::vector<int64_t>               presents;
+        std::vector<Capture::FrameArrival> arrivals;
+    };
+    std::vector<WgcPass> wgc_passes;
+    wgc_passes.reserve(3);
+    if (!aborted_esc && !aborted_focus && _wgetenv(L"OMBRA_BENCH_WGC")) {
+        const int64_t interval_hns = 10'000'000LL / fps;
+        for (const int64_t req : {int64_t{-1}, interval_hns / 2, interval_hns * 2 / 5}) {
+            WgcPass& pass = wgc_passes.emplace_back();
+            pass.requested_hns = req;
+            pass.presents.reserve(trace_cap);
+            pass.arrivals.reserve(trace_cap);
+            Capture c;
+            if (!c.Open(cfg.capture_capture_cursor, target, encode_adapter.luid)) {
+                wgc_passes.pop_back();
+                break;
+            }
+            pass.supported = c.ProbeMinUpdateInterval(req, &pass.before_hns, &pass.after_hns);
+            c.SetArrivalProbe([&pass, trace_cap](const Capture::FrameArrival& a) {
+                if (pass.arrivals.size() < trace_cap) pass.arrivals.push_back(a);
+            });
+            c.StartCapture();
+            const auto pass_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+            while (std::chrono::steady_clock::now() < pass_deadline) {
+                PumpMessages();
+                if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) { aborted_esc = true; break; }
+                if (GetForegroundWindow() != window.Hwnd()) { aborted_focus = true; break; }
+                LARGE_INTEGER now{};
+                QueryPerformanceCounter(&now);
+                if (pass.presents.size() < trace_cap) pass.presents.push_back(now.QuadPart);
+                window.DrawAndPresent(ordinal++ % (1u << kOrdinalBits));
+            }
+            c.Close();
+            if (aborted_esc || aborted_focus) break;
+        }
+    }
+
+    // kind,qpc,a,b: present (a = ordinal), arrival (a = slot, b = WGC timestamp in QPC ticks),
+    // tick (a = slot, b = decoded ordinal, -1 if undecodable). QPC frequency on the first line.
+    // WGC passes: wgcpass,index,requested,before,after,supported; then p_present,index,qpc and
+    // p_arrival,index,qpc,wgc_qpc.
+    std::wstring timing_path;
+    if (const std::wstring& dir = Instance().data_dir; !dir.empty()) {
+        timing_path = dir + L"\\capturebench_timing.csv";
+        if (FILE* f = _wfopen(timing_path.c_str(), L"w")) {
+            std::fprintf(f, "qpc_freq,%lld,%u,0\n", static_cast<long long>(qpc_freq_li.QuadPart), fps);
+            for (uint32_t i = 0; i < frames_presented && i < (1u << kOrdinalBits); ++i)
+                std::fprintf(f, "present,%lld,%u,0\n", static_cast<long long>(present_qpc_by_ordinal[i]), i);
+            for (const auto& a : arrivals)
+                std::fprintf(f, "arrival,%lld,%u,%lld\n", static_cast<long long>(a.arrival_qpc), a.slot,
+                             static_cast<long long>(a.wgc_qpc));
+            for (const auto& t : ticks)
+                std::fprintf(f, "tick,%lld,%u,%lld\n", static_cast<long long>(t.qpc), t.slot,
+                             static_cast<long long>(t.ordinal));
+            for (size_t i = 0; i < wgc_passes.size(); ++i) {
+                const WgcPass& p = wgc_passes[i];
+                std::fprintf(f, "wgcpass,%zu,%lld,%lld,%lld,%d\n", i, static_cast<long long>(p.requested_hns),
+                             static_cast<long long>(p.before_hns), static_cast<long long>(p.after_hns),
+                             p.supported ? 1 : 0);
+                for (const int64_t q : p.presents) std::fprintf(f, "p_present,%zu,%lld\n", i, static_cast<long long>(q));
+                for (const auto& a : p.arrivals)
+                    std::fprintf(f, "p_arrival,%zu,%lld,%lld\n", i, static_cast<long long>(a.arrival_qpc),
+                                 static_cast<long long>(a.wgc_qpc));
+            }
+            std::fclose(f);
+        } else {
+            timing_path.clear();
+        }
+    }
 
     // Control pass ("presents without capturing"): same window, no Capture/Encoder/Pacer
     // running at all, just measuring achieved present rate so the report can say whether
@@ -540,6 +788,30 @@ int RunCaptureBench(const Config& cfg, const std::string& monitor_device) {
     if (aborted_focus) std::printf("  aborted          window lost foreground focus\n");
     std::printf("  frames presented %u  decode failures %llu\n", frames_presented,
                 static_cast<unsigned long long>(decode_failures.load()));
+    if (!timing_path.empty()) std::printf("  timing trace     %ls\n", timing_path.c_str());
+    {
+        const double secs = static_cast<double>(main_end.QuadPart - main_start.QuadPart) / qpc_freq;
+        std::printf("  main pass        MinUpdateInterval %s  default %.2f ms  now %.2f ms  content %.1f fps  "
+                    "arrivals %.1f/s  output %u fps\n",
+                    !mui_supported ? "unsupported" : mui_wgc ? "wgc" : mui_us ? "set" : "engine", mui_before_hns / 1e4,
+                    mui_after_hns / 1e4, secs > 0 ? frames_presented / secs : 0.0,
+                    secs > 0 ? static_cast<double>(main_arrivals) / secs : 0.0, fps);
+        std::printf("  encoded          %.0f kbit/s over %llu ticks\n",
+                    pacer.TicksSubmitted() ? au_bytes * 8.0 * fps / pacer.TicksSubmitted() / 1000.0 : 0.0,
+                    static_cast<unsigned long long>(pacer.TicksSubmitted()));
+        if (copy_ms >= 0)
+            std::printf("  copy cost        %.3f ms GPU per %ux%u copy (%ls)\n", copy_ms, copy_w, copy_h,
+                        encode_adapter.description.c_str());
+    }
+    for (const WgcPass& p : wgc_passes) {
+        const double secs = p.presents.size() > 1
+            ? static_cast<double>(p.presents.back() - p.presents.front()) / qpc_freq : 0.0;
+        std::printf("  wgc pass         MinUpdateInterval %s  default %.2f ms  now %.2f ms  "
+                    "presents %zu  arrivals %zu (%.1f/s)\n",
+                    !p.supported ? "unsupported" : p.requested_hns < 0 ? "default" : "set",
+                    p.before_hns / 1e4, p.after_hns / 1e4, p.presents.size(), p.arrivals.size(),
+                    secs > 0 ? static_cast<double>(p.arrivals.size()) / secs : 0.0);
+    }
     std::printf("  ordinals         duplicated %llu  dropped %llu\n",
                 static_cast<unsigned long long>(duplicated.load()),
                 static_cast<unsigned long long>(dropped.load()));
