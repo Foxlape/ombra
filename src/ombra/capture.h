@@ -119,6 +119,13 @@ public:
     bool TryOpen(bool capture_cursor, const CaptureTarget& target, const LUID& adapter) override;
     const std::string& FaultReason() const { return fault_reason_; }
     void SetCursorCaptureEnabled(bool enabled);
+    // Sets WGC's MinUpdateInterval to a quarter of the output frame interval. WGC hands a frame
+    // over only on a display refresh and no sooner than that interval after the last one, so its
+    // default (16 ms) skips refreshes: a 60 fps output on 120 Hz got ~59 new frames/s and repeated
+    // ~3%; on 144 Hz it caps at 48. A full or half interval still skips; a quarter delivered every
+    // refresh in the measured cases at 60 and 30 fps, at no bitrate cost. Logs what it set. No-op
+    // before 24H2 (the property doesn't exist) and for fps 0. Call between Open() and StartCapture().
+    void SetOutputFramerate(uint32_t fps);
 
     ID3D11Device*     Device() const { return device_.get(); }
     ID3D11Texture2D*  SlotTexture(uint32_t slot) const { return stage_[slot].get(); }

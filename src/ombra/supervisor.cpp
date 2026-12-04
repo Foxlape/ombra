@@ -320,6 +320,7 @@ bool PipelineSupervisor::BuildGeneration(bool fatal_open) {
         return built;
     }
 
+    capture->SetOutputFramerate(fps_);
     capture->StartCapture();
 
     ICaptureSource* cap = capture.get();

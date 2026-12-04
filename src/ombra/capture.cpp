@@ -11,6 +11,7 @@
 #include <inspectable.h>
 
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Metadata.h>
 #include <winrt/Windows.Graphics.h>
 #include <winrt/Windows.Graphics.DirectX.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
@@ -754,6 +755,36 @@ void Capture::OnFrameArrived(wgc::Direct3D11CaptureFramePool const& sender,
         has_frame_.store(true, std::memory_order_release);
     }
     frame.Close();
+}
+
+namespace {
+bool HasMinUpdateInterval() {
+    static const bool present = [] {
+        try {
+            return winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+                L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval");
+        } catch (winrt::hresult_error const&) {
+            return false;
+        }
+    }();
+    return present;
+}
+}  // namespace
+
+void Capture::SetOutputFramerate(uint32_t fps) {
+    if (!session_ || fps == 0) return;
+    if (!HasMinUpdateInterval()) {
+        Log::Info("capture interval  WGC default (no MinUpdateInterval before 24H2)");
+        return;
+    }
+    try {
+        const int64_t wgc_default = session_.MinUpdateInterval().count();
+        session_.MinUpdateInterval(winrt::Windows::Foundation::TimeSpan{10'000'000LL / fps / 4});
+        Log::Info("capture interval  %.2f ms for %u fps (WGC default %.2f ms)",
+                  session_.MinUpdateInterval().count() / 1e4, fps, wgc_default / 1e4);
+    } catch (winrt::hresult_error const& e) {
+        Log::Warn("capture interval  not set  hr=0x%08lX", static_cast<unsigned long>(static_cast<HRESULT>(e.code())));
+    }
 }
 
 void Capture::StartCapture() {

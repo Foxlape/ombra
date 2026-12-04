@@ -319,6 +319,22 @@ TEST_CASE("gpu: an NVIDIA driver below API 11.1 falls back to x264 and names the
     CheckCleanH264(rig.SavedPath(), 320, 180);
 }
 
+// The capture's update interval follows the output framerate: set on the first build and again
+// on the fresh source a live capture.framerate change builds.
+TEST_CASE("gpu: the capture source is told the output framerate on every build" * doctest::test_suite("gpu")) {
+    PipelineRig rig(L"capture-output-fps");
+    rig.Start();
+    CHECK(rig.scene->output_fps.load() == kFps);
+
+    PipelineSupervisor::SupervisorReconfigParams req;
+    req.tier         = ApplyTier::Rebuild;
+    req.fps          = 30;
+    req.bitrate_kbps = kBitrateKbps;
+    req.keyframe_sec = kKeyframeSec;
+    REQUIRE(rig.supervisor.RequestReconfigure(req));
+    CHECK(rig.scene->output_fps.load() == 30u);
+}
+
 // Switching to the NVIDIA GPU in Settings with a driver below 11.1: straight to the CPU, without
 // the backoff through builds that can't open (1 + 2 s with nothing recording).
 TEST_CASE("gpu: picking an NVIDIA GPU whose driver is too old records on the CPU at once" * doctest::test_suite("gpu")) {

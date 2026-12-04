@@ -59,6 +59,7 @@ struct SyntheticScene {
     // The cursor setting the newest source was opened with or last told. on_opened runs at the end
     // of a successful Open(), before the supervisor publishes the source.
     std::atomic<bool>     cursor{true};
+    std::atomic<uint32_t> output_fps{0};  // what the newest source was told (SetOutputFramerate)
     std::function<void()> on_opened;
 };
 
@@ -75,6 +76,7 @@ public:
     void StartCapture() override;
     void Close() override;
     void SetCursorCaptureEnabled(bool enabled) override { scene_->cursor.store(enabled); }
+    void SetOutputFramerate(uint32_t fps) override { scene_->output_fps.store(fps); }
 
     ID3D11Device*    Device() const override { return device_.get(); }
     ID3D11Texture2D* SlotTexture(uint32_t slot) const override { return slots_[slot].get(); }

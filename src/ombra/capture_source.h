@@ -119,6 +119,9 @@ public:
     virtual void StartCapture() = 0;
     virtual void Close()        = 0;
     virtual void SetCursorCaptureEnabled(bool enabled) = 0;
+    // The rate the pacer will sample this source at. Called between Open() and StartCapture() on
+    // every build; a source whose delivery doesn't depend on it ignores it.
+    virtual void SetOutputFramerate(uint32_t fps) { (void)fps; }
 
     virtual ID3D11Device*    Device() const                  = 0;
     virtual ID3D11Texture2D* SlotTexture(uint32_t slot) const = 0;
