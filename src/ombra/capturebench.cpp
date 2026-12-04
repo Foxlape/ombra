@@ -2,14 +2,12 @@
 //
 // SAFETY CONTRACT: an automatically launched fullscreen media player plausibly crashed
 // a test machine mid-game.
-//   1. Never runs except as `ombra.exe capturebench`, and never from a caller that isn't a direct,
-//      immediate result of a person's own action. The caller is main.cpp's set_config handler,
-//      spawning this on receipt of {"engine.autotune":"run"}
-//      — but only after ombra-ui's Settings "Run" button has shown an explicit confirm-or-cancel
-//      modal warning that a window is about to appear, and only fires this on the "confirm" branch.
-//      A human clicking through that warning is the same shape as a human typing the command line
-//      directly; what's still forbidden is spawning this on a timer, on startup, on a config
-//      change, or any other path with no confirming click in front of it.
+//   1. Never runs except as `ombra.exe capturebench`, started deliberately: from a command line
+//      (typed, or a benchmark script someone chose to run), or by main.cpp's set_config handler on
+//      {"engine.autotune":"run"}, which ombra-ui sends only from the "confirm" branch of the
+//      Settings "Run" button's modal warning that a window is about to appear. The engine never
+//      spawns it on a timer, on startup, on a config change, or on any path with no confirming
+//      click in front of it. Checks 2-7 below hold for every caller.
 //   2. Refuses before drawing anything if a fullscreen/full-monitor window already owns the
 //      foreground — see ForegroundLooksFullscreen() below.
 //   3. Prints an explicit warning and a countdown before the window appears, so a person who just
