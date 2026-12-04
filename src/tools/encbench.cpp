@@ -4,7 +4,7 @@
 // quality presets per codec (scripts/encbench.py drives the sweep and VMAF). Not shipped.
 //
 //   ffmpeg -i in.y4m -vf scale=in_color_matrix=bt709:in_range=tv,format=bgra -f rawvideo - |
-//     ombra-encbench nvidia|amd|cpu av1|h264 WIDTH HEIGHT FPS BITRATE_KBPS OUT [PRESET] [RC]
+//     ombra-encbench nvidia|amd|cpu h264|hevc|av1 WIDTH HEIGHT FPS BITRATE_KBPS OUT [PRESET] [RC]
 //
 // AMD's AV1 pads off its alignment grid (1080 lines come out as 1082), as the engine's "pad" mode
 // does; the caller crops. AMF runs in-process here, as the gpu tests do (amf_caps.h).
@@ -36,11 +36,14 @@ int main(int argc, char** argv) {
         SetEnvironmentVariableW(L"OMBRA_HOME", home.c_str());
     }
     if (argc < 8) {
-        std::fprintf(stderr, "usage: ombra-encbench nvidia|amd|cpu av1|h264 W H FPS KBPS OUT [PRESET] [RC] [CQ] [MAXKBPS]\n");
+        std::fprintf(stderr, "usage: ombra-encbench nvidia|amd|cpu h264|hevc|av1 W H FPS KBPS OUT [PRESET] [RC] [CQ] [MAXKBPS]\n");
         return 2;
     }
     const std::string vendor = argv[1];
-    const VideoCodec  codec  = std::string(argv[2]) == "av1" ? VideoCodec::AV1 : VideoCodec::H264;
+    const std::string codec_arg = argv[2];
+    const VideoCodec  codec     = codec_arg == "av1"  ? VideoCodec::AV1
+                                : codec_arg == "hevc" ? VideoCodec::HEVC
+                                                      : VideoCodec::H264;
     const uint32_t    w = std::strtoul(argv[3], nullptr, 10), h = std::strtoul(argv[4], nullptr, 10);
     const uint32_t    fps  = std::strtoul(argv[5], nullptr, 10);
     const uint32_t    kbps = std::strtoul(argv[6], nullptr, 10);

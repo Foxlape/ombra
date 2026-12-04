@@ -1,8 +1,10 @@
 """Quality-preset calibration: the engine's own encoders (ombra-encbench) over a bitrate ladder,
-scored with VMAF against a lossless source, then AV1's bitrate saving over H.264 at equal VMAF
-(BD-rate) per clip and GPU.
+scored with VMAF against a lossless source, then each codec's bitrate saving over H.264 at equal
+VMAF (BD-rate) per clip and GPU, and how its VMAF compares with H.264's at a share of the presets'
+bitrates (the table kAv1BitrateFactor and kHevcBitrateFactor are read from).
 
-  py scripts/encbench.py --clips DIR [--out DIR] [--vendors nvidia,amd] [--fps 60] [--height 1080]
+  py scripts/encbench.py --clips DIR [--out DIR] [--vendors nvidia,amd] [--codecs h264,hevc,av1]
+                         [--fps 60] [--height 1080]
   py scripts/encbench.py --clips DIR --height 720     # then: the row matching 1080p's presets
   py scripts/encbench.py --clips DIR --cqp 16,20,24   # what constant quality really costs
 
@@ -32,9 +34,12 @@ LADDER_720 = [2000, 3000, 4000, 6000, 8000, 11000, 15000, 20000]
 W, H = 1920, 1080
 SOURCE_FPS = 60
 SCORE_EVEN_FRAMES = False  # above 60 fps; see the module comment
-# config.cpp's 1080p row at low/medium/high, 60 fps, per codec (kAv1BitrateFactor).
+# config.cpp's 1080p row at low/medium/high, 60 fps, per codec (kHevcBitrateFactor, kAv1BitrateFactor).
 PRESETS_1080 = {"h264": {"low": 12500, "medium": 18750, "high": 25000},
+                "hevc": {"low": 11250, "medium": 16875, "high": 22500},
                 "av1": {"low": 10000, "medium": 15000, "high": 20000}}
+EXT = {"h264": "h264", "hevc": "hevc", "av1": "obu"}
+FACTORS = [0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 1.0]
 
 
 def run(cmd, **kw):
@@ -147,6 +152,7 @@ def main():
     ap.add_argument("--clips", required=True)
     ap.add_argument("--out", default=None)
     ap.add_argument("--vendors", default="nvidia,amd")
+    ap.add_argument("--codecs", default="h264,hevc,av1", help="h264 is the baseline the others are compared with")
     ap.add_argument("--fps", type=int, default=60, choices=[30, 60, 120])
     ap.add_argument("--source-fps", type=int, default=60, choices=[60, 120], help="the clips' own frame rate")
     ap.add_argument("--height", type=int, default=1080, choices=[720, 900, 1080])
@@ -164,6 +170,7 @@ def main():
     results = json.load(open(results_path)) if os.path.exists(results_path) else {}
     # CQP ignores the bitrate; it's only there because the encoder's Open wants one.
     points = [int(q) for q in args.cqp.split(",")] if args.cqp else (LADDER_720 if H == 720 else LADDER)
+    codecs = args.codecs.split(",")
 
     clips = sorted(os.path.join(args.clips, c) for c in os.listdir(args.clips) if c.endswith(".y4m"))
     for clip in clips:
@@ -171,12 +178,12 @@ def main():
         raw = raw_bgra(clip, out_dir, args.fps)
         ref = reference(raw, args.fps)
         for vendor in args.vendors.split(","):
-            for codec in ("h264", "av1"):
+            for codec in codecs:
                 for point in points:
                     key = f"{name}/{vendor}/{codec}/{point}"
                     if key in results:
                         continue
-                    dist = os.path.join(out_dir, f"{name}-{vendor}-{point}.{'obu' if codec == 'av1' else 'h264'}")
+                    dist = os.path.join(out_dir, f"{name}-{vendor}-{point}.{EXT[codec]}")
                     actual, ms = encode(raw, vendor, codec, 25000 if args.cqp else point, args.fps, dist,
                                         point if args.cqp else None)
                     mean, low = vmaf(dist, ref, dist + ".vmaf.json")
@@ -209,7 +216,7 @@ def main():
         for clip in clips:
             name = os.path.splitext(os.path.basename(clip))[0]
             for vendor in args.vendors.split(","):
-                for codec in ("h264", "av1"):
+                for codec in (c for c in codecs if c in PRESETS_1080):
                     prefix = f"{name}/{vendor}/{codec}/"
                     c1080 = sorted((v["kbps"], v["vmaf"]) for k, v in full.items() if k.startswith(prefix))
                     c720 = sorted((v["kbps"], v["vmaf"]) for k, v in results.items() if k.startswith(prefix))
@@ -227,23 +234,44 @@ def main():
             print(f"  median ratio {ratios[len(ratios) // 2]:.2f}, range {ratios[0]:.2f}-{ratios[-1]:.2f}, n={len(ratios)}")
         return 0
 
-    print(f"\n{args.fps} fps. AV1 vs H.264 at equal VMAF (BD-rate), and kbps reaching VMAF 90/93/95:")
-    for clip in clips:
-        name = os.path.splitext(os.path.basename(clip))[0]
-        for vendor in args.vendors.split(","):
-            curves = {}
-            for codec in ("h264", "av1"):
-                curves[codec] = [(results[k]["kbps"], results[k]["vmaf"]) for k in results
-                                 if k.startswith(f"{name}/{vendor}/{codec}/")]
-            if not curves["h264"] or not curves["av1"]:
-                continue
-            bd = bd_rate(curves["h264"], curves["av1"])
-            marks = []
-            for t in (90, 93, 95):
-                rh, ra = rate_for(curves["h264"], t), rate_for(curves["av1"], t)
-                marks.append(f"{t}: {rh / 1000 if rh else float('nan'):.1f}/{ra / 1000 if ra else float('nan'):.1f}")
-            print(f"  {name:10} {vendor:6} BD-rate {bd if bd is not None else float('nan'):+.1f}%   "
-                  f"Mbps h264/av1  " + "  ".join(marks))
+    def curve(name, vendor, codec):
+        return [(v["kbps"], v["vmaf"]) for k, v in results.items() if k.startswith(f"{name}/{vendor}/{codec}/")]
+
+    nan = float("nan")
+    for other in (c for c in codecs if c != "h264"):
+        print(f"\n{args.fps} fps. {other} vs h264 at equal VMAF (BD-rate), and kbps reaching VMAF 90/93/95:")
+        for clip in clips:
+            name = os.path.splitext(os.path.basename(clip))[0]
+            for vendor in args.vendors.split(","):
+                base, test = curve(name, vendor, "h264"), curve(name, vendor, other)
+                if not base or not test:
+                    continue
+                bd = bd_rate(base, test)
+                marks = []
+                for t in (90, 93, 95):
+                    rh, ro = rate_for(base, t), rate_for(test, t)
+                    marks.append(f"{t}: {rh / 1000 if rh else nan:.1f}/{ro / 1000 if ro else nan:.1f}")
+                print(f"  {name:10} {vendor:6} BD-rate {bd if bd is not None else nan:+.1f}%   "
+                      f"Mbps h264/{other}  " + "  ".join(marks))
+
+        # The preset factor: `other` at f x H.264's preset bitrate, VMAF minus H.264's at 1x. The
+        # presets name 60 fps bitrates; at another rate the table compares the same kbps.
+        if args.fps != 60:
+            continue
+        print(f"\n{other} at a share of H.264's 1080p{args.fps} preset bitrates: VMAF minus H.264's"
+              " (mean over clips, GPUs and presets; worst)")
+        for f in FACTORS:
+            deltas = []
+            for clip in clips:
+                name = os.path.splitext(os.path.basename(clip))[0]
+                for vendor in args.vendors.split(","):
+                    base, test = curve(name, vendor, "h264"), curve(name, vendor, other)
+                    for kbps in PRESETS_1080["h264"].values():
+                        qb, qo = vmaf_at(base, kbps), vmaf_at(test, kbps * f)
+                        if qb is not None and qo is not None:
+                            deltas.append(qo - qb)
+            if deltas:
+                print(f"  {f:.2f}x  mean {sum(deltas) / len(deltas):+.2f}  worst {min(deltas):+.2f}  n={len(deltas)}")
 
 
 if __name__ == "__main__":
