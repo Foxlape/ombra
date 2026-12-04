@@ -960,6 +960,7 @@ void MenuPopup::OnMouseWheel(float delta) {
 
 std::wstring StepperControl::Format(double v) const {
     if (!min_label.empty() && v <= min) return min_label;
+    if (format) return format(v);
     wchar_t num[32];
     std::swprintf(num, 32, step < 1 ? L"%.1f" : L"%.0f", v);
     return unit.empty() ? std::wstring(num) : std::wstring(num) + L" " + unit;
@@ -996,9 +997,13 @@ void LevelMeter::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
 D2D1_SIZE_F StepperControl::Measure(const LayoutConstraints&, const LayoutContext& ctx) {
     const Sizes z = ctx.theme ? ctx.theme->size : Sizes{};
     float vw = 64;
-    if (ctx.theme)
-        for (double v : {min, max})  // not `value`: an out-of-range entry must not move layout
-            vw = (std::max)(vw, std::ceil(ctx.theme->MeasureText(ctx.theme->Font(TypeRole::Body), Format(v)).width / ctx.dpi_scale));
+    if (ctx.theme) {
+        auto fit = [&](const std::wstring& text) {
+            vw = (std::max)(vw, std::ceil(ctx.theme->MeasureText(ctx.theme->Font(TypeRole::Body), text).width / ctx.dpi_scale));
+        };
+        for (double v : {min, max}) fit(Format(v));  // not `value`: an out-of-range entry must not move layout
+        if (!widest.empty()) fit(widest);
+    }
     return D2D1::SizeF((z.control_sm() * 2 + vw + 2 * z.space_md()) * ctx.dpi_scale, z.control_sm() * ctx.dpi_scale);
 }
 
@@ -1049,11 +1054,11 @@ void StepperControl::Press(D2D1_POINT_2F pt) {
 
 void StepperControl::StepBy(int direction) {
     if (direction == 0) return;
-    const double next = direction > 0 && first_step_above_min > min && value <= min
-                            ? (std::min)(first_step_above_min, max)
-                            : (std::clamp)(value + direction * step, min, max);
-    if (next == value) return;
-    value = next;
+    const double to = direction > 0 && first_step_above_min > min && value <= min
+                          ? (std::min)(first_step_above_min, max)
+                          : (std::clamp)(next ? next(value, direction) : value + direction * step, min, max);
+    if (to == value) return;
+    value = to;
     if (on_change) on_change(value);
 }
 

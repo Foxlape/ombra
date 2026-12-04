@@ -215,7 +215,7 @@ struct SettingMeta {
 // field, key, default, min, max, tier, group, presets, unit, apply, implemented, title, help, tradeoff
 #define OMBRA_CONFIG_DOUBLES(X) \
     X(buffer_seconds, "buffer.seconds", 60.0, 1.0, 1800.0, Tier::Preset, "Replay", \
-      "30|60|120|300", "s", ApplyTier::Realloc, true, \
+      "15|30|45|60|120|180|300|600|1200|1800", "s", ApplyTier::Realloc, true, \
       "Replay length", "How far back " OMBRA_PRODUCT_NAME " can rewind when you hit the save hotkey.", \
       "Longer means more memory; the Memory card shows how much.")
 

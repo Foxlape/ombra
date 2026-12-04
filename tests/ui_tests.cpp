@@ -3141,16 +3141,73 @@ TEST_CASE("ui: Replay length names its lengths without changing the committed va
     auto replay = ContainerTitled(screen, L"Replay");
     REQUIRE(replay);
     CHECK(RowTitles(*replay) == std::vector<std::wstring>{ L"Replay length", L"Keep it in" });
-    auto seg = std::dynamic_pointer_cast<SegmentedControl>(screen.ControlForTest("buffer.seconds"));
-    REQUIRE(seg);
-    CHECK(seg->options == std::vector<std::wstring>{ L"30 s", L"1 min", L"2 min", L"5 min" });
+    auto menu = std::dynamic_pointer_cast<SelectControl>(screen.ControlForTest("buffer.seconds"));
+    REQUIRE(menu);
+    CHECK(menu->options == std::vector<std::wstring>{ L"15 s", L"30 s", L"45 s", L"1 min", L"2 min", L"3 min",
+                                                      L"5 min", L"10 min", L"20 min", L"30 min", L"Custom" });
+    CHECK(menu->options[menu->selected] == L"1 min");
+    CHECK_FALSE(screen.ControlForTest("buffer.seconds.custom"));
 
     // Pick "2 min"; the staged value must be the number of seconds, not the label.
-    seg->on_change(2);
+    menu->on_change(4);
     const ombra::JsonValue* staged = screen.StagedValueForTest("buffer.seconds");
     REQUIRE(staged);
     CHECK(staged->type == ombra::JsonValue::Type::Number);
     CHECK(staged->num == doctest::Approx(120.0));
+}
+
+TEST_CASE("ui: Replay length's Custom steps a length of its own") {
+    FakeScreenHost host;
+    SettingsScreen screen(&host);
+    const auto specs = RealSpecs();
+    auto config = DefaultConfigJson();
+    config.Set("buffer.seconds", JsonValue::MakeNum(120.0));
+    screen.InitSchema(specs, &config);
+    screen.SetActiveRail(kRailReplay);
+    screen.SetActiveSubTab(0);
+    screen.Layout(D2D1::RectF(0, 0, 1280, 800), 1.0f);
+
+    auto menu = [&] { return std::dynamic_pointer_cast<SelectControl>(screen.ControlForTest("buffer.seconds")); };
+    auto custom = [&] { return std::dynamic_pointer_cast<StepperControl>(screen.ControlForTest("buffer.seconds.custom")); };
+    auto staged = [&] {
+        const ombra::JsonValue* v = screen.StagedValueForTest("buffer.seconds");
+        return v ? v->num : -1.0;
+    };
+    auto step = [&](UINT vk) {
+        auto s = custom();
+        REQUIRE(s);
+        s->focused = true;
+        s->OnKeyDown(vk);
+    };
+    REQUIRE(menu());
+    menu()->on_change(10);  // Custom: nothing staged yet, the stepper starts at the length
+    REQUIRE(custom());
+    CHECK(custom()->value == doctest::Approx(120.0));
+    CHECK(staged() == -1.0);
+
+    // 15 s steps under 2 min, 30 s under 5 min, then minutes; landing on a listed length keeps Custom.
+    step(VK_LEFT);
+    CHECK(staged() == doctest::Approx(105.0));
+    step(VK_RIGHT);
+    CHECK(staged() == -1.0);  // back at the saved 2 min: no edit
+    REQUIRE(custom());
+    CHECK(custom()->value == doctest::Approx(120.0));
+    CHECK(menu()->options[menu()->selected] == L"Custom");
+    step(VK_RIGHT);
+    CHECK(staged() == doctest::Approx(150.0));
+    // From 5 min up goes by a minute, and down by 30 s.
+    custom()->value = 300.0;
+    step(VK_RIGHT);
+    CHECK(staged() == doctest::Approx(360.0));
+    custom()->value = 300.0;
+    step(VK_LEFT);
+    CHECK(staged() == doctest::Approx(270.0));
+
+    // A listed length drops the stepper.
+    menu()->on_change(4);
+    CHECK(staged() == -1.0);  // the saved length
+    CHECK_FALSE(custom());
+    CHECK(menu()->options[menu()->selected] == L"2 min");
 }
 
 // A value outside the presets used to leave the control on index 0: a 90 s buffer showed "30s" as
@@ -3167,17 +3224,19 @@ TEST_CASE("ui: a choice shows a current value that isn't one of its presets") {
     screen.SetActiveSubTab(0);
     screen.Layout(D2D1::RectF(0, 0, 1280, 800), 1.0f);
 
-    auto seg = std::dynamic_pointer_cast<SegmentedControl>(screen.ControlForTest("buffer.seconds"));
-    REQUIRE(seg);
-    REQUIRE(seg->options.size() == 5);
-    CHECK(seg->options[4] == L"90 s");
-    CHECK(seg->selected == 4);
+    // Replay length has a Custom of its own: the menu says Custom and the stepper holds the length.
+    auto menu = std::dynamic_pointer_cast<SelectControl>(screen.ControlForTest("buffer.seconds"));
+    REQUIRE(menu);
+    CHECK(menu->options[menu->selected] == L"Custom");
+    auto custom = std::dynamic_pointer_cast<StepperControl>(screen.ControlForTest("buffer.seconds.custom"));
+    REQUIRE(custom);
+    CHECK(custom->value == doctest::Approx(90.0));
     auto fps = std::dynamic_pointer_cast<SelectControl>(screen.ControlForTest("capture.framerate"));
     REQUIRE(fps);
     CHECK(fps->options.back() == L"165 fps");
     CHECK(fps->selected == static_cast<int>(fps->options.size()) - 1);
 
-    seg->on_change(0);
+    menu->on_change(1);
     const ombra::JsonValue* staged = screen.StagedValueForTest("buffer.seconds");
     REQUIRE(staged);
     CHECK(staged->num == doctest::Approx(30.0));

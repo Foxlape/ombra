@@ -335,6 +335,9 @@ public:
     // + goes from there when min + one step would mean nothing (Auto -> 1.25x the target, not 1).
     std::wstring min_label;
     double first_step_above_min = 0;
+    std::function<std::wstring(double)> format;  // the shown text, instead of "value unit" ("1 min 30 s")
+    std::wstring widest;  // with `format`: the widest text it gives, so the width never follows the value
+    std::function<double(double value, int direction)> next;  // uneven steps (a duration's); clamped to min..max
     std::function<void(double)> on_change;
     D2D1_SIZE_F Measure(const LayoutConstraints& c, const LayoutContext& ctx) override;
     void Draw(ID2D1DeviceContext* dc, const Theme& theme, float s) override;

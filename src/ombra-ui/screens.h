@@ -1046,6 +1046,9 @@ private:
     bool        rows_dirty_ = true;
     std::map<std::string, std::weak_ptr<Widget>> controls_by_key_;  // ControlForTest; the page builders fill it
     size_t      rebuild_count_for_test_ = 0;
+    // Replay length's Custom was picked: the stepper stays while it lands on a listed length.
+    // Cleared by picking a listed length, Discard and closing Settings.
+    bool        replay_length_custom_ = false;
     float       current_dpi_scale_ = 1.0f;  // last dpi_scale seen from Layout(); explicit
                                              // RebuildGroupRows() call sites (tab switch, apply,
                                              // browse) reuse this instead of a hardcoded 1.0f.

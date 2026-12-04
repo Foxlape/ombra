@@ -548,6 +548,25 @@ constexpr double kLowSpaceSeconds = 10 * 60;
 // How far back the Record tile's "N s ago" starts, at most.
 constexpr int kRecordBackSeconds = 30;
 
+// A replay length: "45 s", "2 min", "1 min 30 s".
+std::wstring LengthLabel(int s) {
+    if (s < 60) return std::to_wstring(s) + L" s";
+    if (s % 60 == 0) return std::to_wstring(s / 60) + L" min";
+    return std::to_wstring(s / 60) + L" min " + std::to_wstring(s % 60) + L" s";
+}
+
+// The custom length's steps: 15 s up to 2 min, 30 s up to 5 min, then whole minutes. A value off
+// the grid (a typed 50 s) snaps to it.
+double NextLength(double v, int direction) {
+    auto step_at = [](double at) { return at < 120 ? 15.0 : at < 300 ? 30.0 : 60.0; };
+    if (direction > 0) {
+        const double step = step_at(v);
+        return std::floor(v / step) * step + step;
+    }
+    const double step = step_at(v - 1);  // stepping down from 2 min goes by 15 s
+    return std::ceil(v / step) * step - step;
+}
+
 std::wstring SpaceLeftText(double seconds) {
     if (seconds < 60) return L"Under a minute of space left";
     const long long minutes = static_cast<long long>(seconds / 60), hours = minutes / 60;
@@ -1366,6 +1385,7 @@ void SettingsScreen::InitSchema(const std::vector<FieldSpec>& specs, const ombra
     audio_sources_dirty_ = false;
     // Same close/reopen boundary for every other staged-but-unsaved field edit.
     pending_changes_.clear();
+    replay_length_custom_ = false;
     pending_worst_apply_ = ApplyKind::Free;
     ++bitrate_sync_generation_;
 
@@ -2513,6 +2533,7 @@ void SettingsScreen::BuildReplayQualityPage() {
         auto card = std::make_shared<CardContainer>();
         card->title = L"Replay";
         const bool file = StagedRingIsFile();
+        std::weak_ptr<SelectControl> length_select;
         if (const FieldSpec* spec = FindSpecIn(specs_, "buffer.seconds")) {
             // What the length costs: the engine's projection when there is one.
             std::wstring use = RingUseText();
@@ -2521,17 +2542,60 @@ void SettingsScreen::BuildReplayQualityPage() {
                 use = std::to_wstring(secs) + L" s of video is about " + std::to_wstring(secs * kbps / 8000) +
                       (file ? L" MB on disk, plus audio" : L" MB of RAM once full, plus audio");
             }
-            auto length = MakeSegmented(*spec, [](const std::string& v) {
-                const int s = std::atoi(v.c_str());
-                return s >= 60 && s % 60 == 0 ? std::to_wstring(s / 60) + L" min" : std::to_wstring(s) + L" s";
-            });
-            card->rows.push_back(row_of(L"Replay length", use + L".", {length}));
+            // A menu of lengths and Custom, as Bitrate: Custom puts a stepper before the menu. A
+            // length that isn't listed (set in the file or the CLI) shows as Custom.
+            const int secs = static_cast<int>(num_of("buffer.seconds"));
+            const std::vector<std::string> listed = spec->presets;
+            const auto at = std::find(listed.begin(), listed.end(), std::to_string(secs));
+            const bool custom = replay_length_custom_ || at == listed.end();
+            auto sel = MakeSelect(*spec, plain(spec->key));
+            sel->options.clear();
+            for (const auto& v : listed) sel->options.push_back(LengthLabel(std::atoi(v.c_str())));
+            sel->options.push_back(L"Custom");
+            sel->selected = custom ? static_cast<int>(listed.size()) : static_cast<int>(at - listed.begin());
+            const FieldSpec length_spec = *spec;
+            sel->on_change = [this, length_spec, listed](int i) {
+                if (i < 0 || i > static_cast<int>(listed.size())) return;
+                replay_length_custom_ = i == static_cast<int>(listed.size());
+                if (replay_length_custom_) {
+                    RebuildGroupRows(current_dpi_scale_);
+                    if (host_) host_->RequestRepaint();
+                } else {
+                    ChoosePreset(length_spec, listed[i]);  // rebuilds, even for the same length
+                }
+            };
+            length_select = sel;
+            std::vector<std::shared_ptr<Widget>> controls{sel};
+            if (custom) {
+                auto stepper = std::make_shared<StepperControl>();
+                stepper->id = "buffer.seconds.custom";
+                stepper->min = spec->min_val;
+                stepper->max = spec->max_val;
+                stepper->value = std::clamp(static_cast<double>(secs), stepper->min, stepper->max);
+                stepper->format = [](double v) { return LengthLabel(static_cast<int>(v)); };
+                stepper->widest = LengthLabel(29 * 60 + 45);
+                stepper->next = NextLength;
+                stepper->on_change = [this, length_spec](double v) {
+                    ApplySettingChange(length_spec, ombra::JsonValue::MakeNum(v));
+                };
+                controls_by_key_[stepper->id] = stepper;
+                controls.insert(controls.begin(), stepper);
+            }
+            card->rows.push_back(row_of(L"Replay length", use + L".", std::move(controls)));
         }
         if (const FieldSpec* spec = FindSpecIn(specs_, "buffer.storage")) {
+            auto where = MakeSegmented(*spec, plain(spec->key));
+            // The length menu is as wide as this control under it, so the column lines up.
+            if (auto sel = length_select.lock(); sel && host_) {
+                LayoutContext ctx;
+                ctx.dpi_scale = current_dpi_scale_;
+                ctx.theme = &host_->GetTheme();
+                sel->width_dip = where->Measure(LayoutConstraints{}, ctx).width / current_dpi_scale_;
+            }
             card->rows.push_back(row_of(L"Keep it in",
                                         file ? L"The file is recreated on every start; it doesn't survive a restart."
                                              : L"Memory is fastest; a disk file trades RAM for disk space.",
-                                        {MakeSegmented(*spec, plain(spec->key))}));
+                                        {where}));
         }
         if (file) {
             // The folder, and whether the buffer file fits on its drive.
@@ -6120,6 +6184,7 @@ void SettingsScreen::DiscardAll() {
     save_error_.clear();
     pending_changes_.clear();
     pending_worst_apply_ = ApplyKind::Free;
+    replay_length_custom_ = false;
     SyncUiTheme();  // staged appearance edits were being previewed live; put them back
     if (audio_sources_dirty_) DiscardAudioSources();
     else {
