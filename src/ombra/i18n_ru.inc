@@ -1,81 +1,125 @@
 // English -> Russian for ombra/i18n.cpp. One line per distinct English UI string, sorted by where it
 // appears. Keep {0}, {1}... placeholders and the key spelling exactly as the source writes them.
-// Everything but the Settings screen (that one is i18n_ru_settings.inc).
+// Everything but the Settings screen (that one is i18n_ru_settings.inc). This table is included
+// first, so on a key both tables have, this one's wording wins.
 
 // Home (screens.cpp, HomeScreen)
 {L"Instant Replay", L"Мгновенный повтор"},
+// The hint line: {0} is where the key caps go; the Russian line leads with them.
+{L"Press {0} to save your replay", L"{0} — сохранить повтор"},
+{L"Press {0} to save the last {1} seconds", L"{0} — сохранить последние {1} с"},
 {L"Replay Save Unconfirmed", L"Сохранение не подтверждено"},
 {L"The engine did not confirm this save. It may still finish. Check Clips before saving again.", L"Движок не подтвердил сохранение. Оно ещё может завершиться. Проверьте клипы, прежде чем сохранять снова."},
 {L"Replay buffer", L"Буфер повтора"},
-{L"Record", L"Запись"},
-{L"Off", L"Выкл"},
-{L"Recording", L"Запись"},
 {L"Clips", L"Клипы"},
+{L"Under a minute of space left", L"Места меньше чем на минуту"},
+{L"Over 99 h of space left", L"Места больше чем на 99 ч"},
+{L"{0} min of space left", L"Места на {0} мин"},
+{L"{0} h {1} min of space left", L"Места на {0} ч {1} мин"},
+{L"Checking the space left", L"Проверка свободного места"},
+{L"Record", L"Запись"},
+{L"Now", L"Сейчас"},
+{L"{0} s ago", L"{0} с назад"},
+{L"Instant Replay is off, so recording starts now", L"Мгновенный повтор выключен, запись начнётся сейчас"},
+{L"Nothing held yet, so recording starts now", L"В буфере пока пусто, запись начнётся сейчас"},
+{L"Starts {0} s back", L"Начнётся на {0} с раньше"},
+{L"Click to start", L"Щёлкните, чтобы начать"},
+{L"Recording didn't stop", L"Запись не остановилась"},
+{L"Recording didn't start", L"Запись не началась"},
+{L"The engine didn't answer.", L"Движок не ответил."},
 {L"Not responding", L"Не отвечает"},
-{L"Saving…", L"Сохранение…"},
+{L"Off", L"Выкл"},
 {L"{0} displays", L"Дисплеев: {0}"},
 {L"Your display", L"Дисплей"},
+// The stutter warning (FrameNotice): "Last 2 min: the game sent 47 of 60 fps; Ombra dropped none".
+{L"Last {0} min", L"Последние {0} мин"},
+{L"Last {0} s", L"Последние {0} с"},
+{L"{0}: Ombra dropped {1}% of frames, so clips may stutter", L"{0}: Ombra пропустила {1}% кадров, клипы могут дёргаться"},
+{L"{0}: the {1} sent {2} of {3} fps{4}", L"{0}: {1} выдаёт {2} из {3} кадр/с{4}"},
+{L"game", L"игра"},
+{L"; Ombra dropped none", L"; Ombra ничего не пропустила"},
 {L"Waiting for the window", L"Ожидание окна"},
 {L"Waiting for a game", L"Ожидание игры"},
 {L"None", L"Нет"},
 {L"{0} (cross-GPU)", L"{0} (через другой GPU)"},
 {L"Buffer: {0}%  •  RAM: {1} MB  •  Encoder: {2}", L"Буфер: {0}%  •  ОЗУ: {1} МБ  •  Кодировщик: {2}"},
 {L"Last {0} s ready", L"Готовы последние {0} с"},
-// Split around the key caps: the Russian line leads with them.
-{L"Press {0} to save the last {1} seconds", L"{0} — сохранить последние {1} с"},
-{L"to save your replay", L"— сохранить повтор"},
+
+// Record tile and app recording pills (ui/containers.cpp), the stop question (overlay_window.cpp)
+{L"Click to stop", L"Остановить"},
+{L"Start from", L"Начало"},
+{L"Show {0} in Explorer", L"Показать {0} в проводнике"},
+{L"Stop {0}'s recording", L"Остановить запись {0}"},
+{L"Stop {0}'s recording?", L"Остановить запись {0}?"},
+{L"{0} started it and is told you stopped it.", L"Запись начало приложение {0}, ему сообщат об остановке."},
+{L"Stop", L"Остановить"},
+{L"Keep recording", L"Продолжить запись"},
 
 // Lengths (tray.cpp, save_toast.h, setup)
 {L"{0} s", L"{0} с"},
 {L"{0} min", L"{0} мин"},
 {L"{0} min {1} s", L"{0} мин {1} с"},
+{L"{0} h", L"{0} ч"},
+{L"{0} h {1} min", L"{0} ч {1} мин"},
 
 // Tray (tray.cpp)
 {L"Logs saved", L"Логи сохранены"},
 {L"Attach the selected .zip to your report.", L"Приложите выделенный .zip к сообщению об ошибке."},
 {L"Couldn't save logs", L"Не удалось сохранить логи"},
-{L"Recording {0}", L"Запись {0}"},
 {L"Instant Replay off", L"Мгновенный повтор выключен"},
+{L"Recording", L"Запись"},
 {L"{0} · last {1}", L"{0} · последние {1}"},
 {L"Save clip", L"Сохранить клип"},
-{L"Start recording", L"Начать запись"},
-{L"Stop recording", L"Остановить запись"},
 {L"Open clips folder", L"Открыть папку клипов"},
 {L"Settings", L"Настройки"},
 {L"Install update {0}", L"Установить обновление {0}"},
 {L"Open Settings", L"Открыть настройки"},
 {L"Get logs", L"Собрать логи"},
 {L"Exit", L"Выход"},
+// The tray icon's tooltip (engine_pipe.cpp TrayTooltip).
+{L"Ombra — Instant Replay on", L"Ombra — мгновенный повтор включён"},
+{L"Ombra — Instant Replay off", L"Ombra — мгновенный повтор выключен"},
 
-// Save toast titles (save_toast.h)
-{L"Saved {0} clips", L"Сохранено клипов: {0}"},
-{L"Clip saved", L"Клип сохранён"},
-{L"Saved {0} clips, last {1}", L"Сохранено клипов: {0}, последние {1}"},
-{L"Saved last {0}", L"Сохранено: последние {0}"},
-
-// Toasts (toast_window.cpp, LookupToastInfo)
+// Toast text built from the save (save_toast.h): "Clip saved", "Last 30 s · VALORANT"
 {L"Saving clip…", L"Сохранение клипа…"},
-{L"Clip not saved — see log", L"Клип не сохранён — см. лог"},
-{L"Nothing new to save", L"Нового для сохранения нет"},
-{L"Output folder unavailable — clip saved to Videos\\Ombra", L"Папка недоступна — клип сохранён в Видео\\Ombra"},
-{L"Trim saved", L"Обрезка сохранена"},
-{L"Trim replaced original", L"Обрезка заменила оригинал"},
-{L"Trim saved, original kept", L"Обрезка сохранена, оригинал оставлен"},
-{L"Trim not saved — see log", L"Обрезка не сохранена — см. лог"},
-{L"Screenshot not saved — see log", L"Скриншот не сохранён — см. лог"},
-{L"Output folder unavailable — screenshot saved to Videos\\Ombra", L"Папка недоступна — скриншот сохранён в Видео\\Ombra"},
-{L"Buffer drive unavailable — recording to RAM", L"Диск буфера недоступен — запись в ОЗУ"},
-{L"Saving recording…", L"Сохранение записи…"},
+{L"Recording clip", L"Запись клипа"},
+{L"{0} left", L"Осталось {0}"},
 {L"Recording saved", L"Запись сохранена"},
-{L"Recording not saved — see log", L"Запись не сохранена — см. лог"},
-{L"Recording recovered after a crash", L"Запись восстановлена после сбоя"},
-{L"Bookmark added", L"Закладка добавлена"},
-{L"Bookmarks mark a recording: start one first", L"Закладки ставятся в записи: сначала начните её"},
-{L"Recording didn't start — see log", L"Запись не началась — см. лог"},
-{L"Buffer On", L"Буфер включён"},
-{L"Buffer Off", L"Буфер выключен"},
-{L"GPU encoder failed — recording on the CPU", L"Кодировщик GPU не запустился — запись на CPU"},
-{L"NVIDIA driver too old — recording on the CPU", L"Драйвер NVIDIA устарел — запись на CPU"},
+{L"{0} recordings recovered", L"Восстановлено записей: {0}"},
+{L"Recording recovered", L"Запись восстановлена"},
+{L"{0} clips saved", L"Сохранено клипов: {0}"},
+{L"Clip saved", L"Клип сохранён"},
+{L"Last {0}", L"Последние {0}"},
+{L" and {0} more", L" и ещё {0}"},
+
+// Toasts, headline and detail (toast_window.cpp ToastEntries)
+{L"Clip not saved", L"Клип не сохранён"},
+{L"See the log", L"Подробности в логе"},
+{L"Nothing new to save", L"Нового для сохранения нет"},
+{L"Already in the last clip", L"Всё уже в прошлом клипе"},
+{L"Clip saved to Videos\\Ombra", L"Клип сохранён в Видео\\Ombra"},
+{L"Output folder unavailable", L"Папка недоступна"},
+{L"Trim saved", L"Обрезка сохранена"},
+{L"Replaced the original", L"Оригинал заменён"},
+{L"Original kept", L"Оригинал оставлен"},
+{L"Trim not saved", L"Обрезка не сохранена"},
+{L"Screenshot saved", L"Скриншот сохранён"},
+{L"Screenshot not saved", L"Скриншот не сохранён"},
+{L"Screenshot saved to Videos\\Ombra", L"Скриншот сохранён в Видео\\Ombra"},
+{L"Buffering to RAM", L"Буфер в ОЗУ"},
+{L"Buffer drive unavailable", L"Диск буфера недоступен"},
+{L"Buffer on", L"Буфер включён"},
+{L"Buffer off", L"Буфер выключен"},
+{L"Recording started", L"Запись началась"},
+{L"Nothing to record", L"Нечего записывать"},
+{L"Disk nearly full", L"Диск почти заполнен"},
+{L"Recording cut short", L"Запись прервана"},
+{L"Recording not saved", L"Запись не сохранена"},
+{L"Recording on the CPU", L"Запись на CPU"},
+{L"The GPU encoder failed", L"Кодировщик GPU не запустился"},
+{L"NVIDIA driver too old", L"Драйвер NVIDIA устарел"},
+{L"Buffer restarted", L"Буфер перезапущен"},
+{L"The GPU stopped responding", L"GPU перестал отвечать"},
 
 // Dialogs (ui/containers.cpp ModalDialog, overlay_window.cpp)
 {L"OK", L"ОК"},
@@ -95,11 +139,15 @@
 {L"Send", L"Отправить"},
 {L"Don't send", L"Не отправлять"},
 
+// The Save bar (ui/navigation.cpp); its title "Unsaved changes" is in i18n_ru_settings.inc
+{L"Discard", L"Отменить"},
+{L"Save", L"Сохранить"},
+
 // Engine connection message box (ombra-ui main.cpp)
 {L"Could not start or connect to the Ombra engine. See the log for details.", L"Не удалось запустить движок Ombra или подключиться к нему. Подробности в логе."},
 {L"The Ombra engine rejected the connection: {0}", L"Движок Ombra отклонил подключение: {0}"},
 
-// Memory card (ui/containers.cpp)
+// Memory card (ui/containers.cpp): a narrow card, short lines
 {L"Memory", L"Память"},
 {L"Video buffer is a file on disk", L"Видеобуфер — файл на диске"},
 {L"Replay buffer + engine", L"Буфер повтора + движок"},
@@ -118,13 +166,11 @@
 {L"GPU memory", L"Память GPU"},
 {L"Capture and encoder surfaces", L"Захват и кодировщик"},
 
-// Sizes and dates (ui/widget.cpp FormatMemory/FormatWhen, clips)
+// Sizes and dates (ui/widget.cpp FormatMemory/FormatWhen, clips): "25 ноя 14:30", the day first
 {L"{0} GB", L"{0} ГБ"},
 {L"{0} MB", L"{0} МБ"},
 {L"Today {0}", L"Сегодня {0}"},
 {L"Yesterday {0}", L"Вчера {0}"},
-// Month, day, then the time or the year: the day goes first in Russian.
-{L"{0} {1} {2}", L"{1} {0} {2}"},
 {L"Jan", L"янв"},
 {L"Feb", L"фев"},
 {L"Mar", L"мар"},
@@ -154,6 +200,7 @@
 {L"Reset", L"Сбросить"},
 {L"Browse", L"Обзор"},
 {L"Ombra can't bind that key. Use a letter, digit, F-key or navigation key.", L"Ombra не может назначить эту клавишу. Подойдёт буква, цифра, F-клавиша или клавиша навигации."},
+// ombra/hotkey_spec.cpp HotkeyProblemText
 {L"Ombra can't bind that key.", L"Ombra не может назначить эту клавишу."},
 {L"Add Ctrl, Alt or Win, or it fires while you type.", L"Добавьте Ctrl, Alt или Win, иначе она сработает при наборе текста."},
 {L"Alt+F4 closes windows.", L"Alt+F4 закрывает окна."},
@@ -173,7 +220,7 @@
 {L"Used as picked.", L"Как выбран."},
 
 // Clips (clips_screen.cpp)
-{L"Desktop (audio track)", L"Звук системы"},
+// Audio track names Ombra writes ("Desktop" is in i18n_ru_settings.inc); an app's track keeps its name.
 {L"Mic", L"Микрофон"},
 {L"Game", L"Игра"},
 {L"Audio", L"Звук"},
@@ -189,13 +236,14 @@
 {L"Show in folder", L"Показать в папке"},
 {L"Delete clip", L"Удалить клип"},
 {L"Get the AV1 Video Extension", L"Установить AV1 Video Extension"},
-{L"Get the HEVC Video Extension", L"Установить HEVC Video Extension"},
+{L"Get the HEVC Video Extensions", L"Установить HEVC Video Extensions"},
 {L"Shortcuts", L"Горячие клавиши"},
 {L"Click or press", L"Щёлкните или нажмите"},
 {L"Playback", L"Воспроизведение"},
 {L"Play / pause", L"Пуск / пауза"},
 {L"Skip 5 s", L"Перемотка 5 с"},
 {L"Step a frame", L"На кадр"},
+{L"Jump to a marker", L"К метке"},
 {L"Trim", L"Обрезка"},
 {L"Start here", L"Начало здесь"},
 {L"End here", L"Конец здесь"},
@@ -225,13 +273,17 @@
 {L"Delete", L"Удалить"},
 {L"All", L"Все"},
 {L"Looking for clips…", L"Поиск клипов…"},
+// One clip, or any other count: "Клипов: N" reads right for every N.
 {L"{0} clip · {1}", L"{0} клип · {1}"},
 {L"{0} clips · {1}", L"Клипов: {0} · {1}"},
 {L"No clips yet", L"Клипов пока нет"},
 {L"Saved replays show up here.", L"Здесь появятся сохранённые повторы."},
-{L"This clip is HEVC. Windows plays it with Microsoft's HEVC Video Extension.", L"Это клип HEVC. Windows воспроизводит его через HEVC Video Extension от Microsoft."},
+{L"This clip is HEVC. Windows plays it with Microsoft's HEVC Video Extensions.", L"Это клип HEVC. Windows воспроизводит его через HEVC Video Extensions от Microsoft."},
 {L"This clip is AV1. Windows plays it with Microsoft's free AV1 Video Extension.", L"Это клип AV1. Windows воспроизводит его через бесплатное AV1 Video Extension от Microsoft."},
 {L"Preview isn't available on this graphics device.", L"Предпросмотр недоступен на этом графическом устройстве."},
+// clip_player.cpp's errors, shown on the video box
+{L"Playback stopped with an error", L"Воспроизведение прервалось с ошибкой"},
+{L"This clip can't be played", L"Этот клип не воспроизводится"},
 {L"Loading…", L"Загрузка…"},
 {L"Finishing…", L"Завершение…"},
 {L"Replacing {0}%", L"Замена {0}%"},
@@ -240,6 +292,20 @@
 {L"Drag the ends of the timeline to trim", L"Перетащите края шкалы, чтобы обрезать"},
 {L"{0}  ·  starts between keyframes: saving re-encodes", L"{0}  ·  начало между ключевыми кадрами: сохранение перекодирует"},
 {L"Saves and copies leave out: {0}", L"В сохранение и копию не войдут: {0}"},
+{L"+{0} more", L"Ещё {0}"},
+// Marker type titles on the timeline (ombra/marker.cpp); an app's own label stays as written
+{L"Marker", L"Метка"},
+{L"Kill", L"Убийство"},
+{L"Death", L"Смерть"},
+{L"Assist", L"Помощь"},
+{L"Win", L"Победа"},
+{L"Loss", L"Поражение"},
+{L"Objective", L"Цель"},
+{L"Highlight", L"Яркий момент"},
+{L"Round start", L"Начало раунда"},
+{L"Round end", L"Конец раунда"},
+{L"Game start", L"Начало игры"},
+{L"Game end", L"Конец игры"},
 
 // First-run setup (setup_screen.cpp)
 {L"A hard drive, with the most room.", L"Жёсткий диск с наибольшим запасом места."},
@@ -250,7 +316,6 @@
 {L"already used by the other shortcut.", L"уже занято другой горячей клавишей."},
 {L"{0} is already a shortcut in Settings.", L"{0} уже назначено в настройках."},
 {L"Couldn't apply the setup", L"Не удалось применить настройку"},
-{L"The engine didn't answer.", L"Движок не ответил."},
 {L"Appearance", L"Оформление"},
 {L"Reports", L"Отчёты"},
 {L"Automatic", L"Автоматически"},
@@ -277,6 +342,7 @@
 {L"Quality stays fixed, so a busy scene can shorten the replay", L"Качество фиксировано, поэтому динамичная сцена может укоротить повтор"},
 {L"Your bitrate: it won't follow size or frame rate", L"Свой битрейт: не меняется вслед за размером и частотой кадров"},
 {L"Sharper clips at the same size", L"Чётче при том же размере"},
+{L"Smaller clips; Windows needs the HEVC Video Extensions", L"Клипы меньше, но Windows нужны HEVC Video Extensions"},
 {L"Plays on anything", L"Воспроизводится везде"},
 {L"Last {0} seconds", L"Последние {0} с"},
 {L"Last 1 minute", L"Последняя минута"},
@@ -326,6 +392,3 @@
 {L"What's in your files", L"Содержимое файлов"},
 {L"Logs and resource tracking are always kept on this PC, so you can send them with a bug report yourself.", L"Логи и данные о ресурсах всегда хранятся на этом ПК, их можно приложить к отчёту об ошибке самостоятельно."},
 {L"Start Instant Replay", L"Запустить мгновенный повтор"},
-// The tray icon's tooltip (engine_pipe.cpp TrayTooltip).
-{L"Ombra — Instant Replay on", L"Ombra — мгновенный повтор включён"},
-{L"Ombra — Instant Replay off", L"Ombra — мгновенный повтор выключен"},

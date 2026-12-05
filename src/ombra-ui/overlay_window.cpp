@@ -10,6 +10,7 @@
 #include "ombra/brand.h"
 #include "ombra/brand_mark.h"
 #include "ombra/crash.h"
+#include "ombra/i18n.h"
 #include "ombra/log.h"
 #include "ombra/paths.h"
 #include "ombra/protocol.h"
@@ -772,7 +773,7 @@ void OverlayHost::RefreshPillTimes() {
 
 void OverlayHost::ConfirmStopAppRecording(const RecordingPillsControl::Entry& e) {
     const uint64_t id = e.id;
-    ShowModal(L"Stop " + e.name + L"'s recording?", e.name + L" started it and is told you stopped it.", true,
+    ShowModal(ombra::TrF(L"Stop {0}'s recording?", {e.name}), ombra::TrF(L"{0} started it and is told you stopped it.", {e.name}), true,
               [this, id] {
                   ombra::JsonValue req = ombra::JsonValue::MakeObject();
                   req.Set("type", ombra::JsonValue::MakeStr("stop_app_recording"));
@@ -1867,14 +1868,14 @@ std::optional<OverlayHost::PendingModal> OverlayHost::BuildAutotuneModal(const s
 
     PendingModal modal;
     if (state == "failed" || !result) {
-        modal.title = L"Auto-Tune Failed";
+        modal.title = ombra::Tr(L"Auto-Tune Failed");
         std::string reason = "capturebench did not produce a result";
         if (result) {
             if (const auto* r = result->Find("reason"); r && r->type == ombra::JsonValue::Type::String) {
                 reason = r->str;
             }
         }
-        modal.message = L"The benchmark didn't complete: " + Utf8ToWideLocal(reason);
+        modal.message = ombra::TrF(L"The benchmark didn't complete: {0}", {Utf8ToWideLocal(reason)});
         // Info-only acknowledgment: one button. ack() is the only thing that resets
         // AutotuneContext::state back to Idle engine-side (main.cpp); a dismissal that skipped it
         // would latch this stale result forever -- every future run's compare_exchange_strong(Idle,
@@ -1894,27 +1895,26 @@ std::optional<OverlayHost::PendingModal> OverlayHost::BuildAutotuneModal(const s
     const double lat_p99 = (lat_p99_v && lat_p99_v->type == ombra::JsonValue::Type::Number) ? lat_p99_v->num : 0.0;
 
     if (aborted) {
-        modal.title = L"Auto-Tune Aborted";
-        modal.message = L"The benchmark was interrupted: " + Utf8ToWideLocal(reason);
+        modal.title = ombra::Tr(L"Auto-Tune Aborted");
+        modal.message = ombra::TrF(L"The benchmark was interrupted: {0}", {Utf8ToWideLocal(reason)});
         modal.buttons = {L"OK", L""};  // info-only, see the failed-result branch above
         modal.on_confirm = ack;
         return modal;
     }
 
-    wchar_t buf[320];
+    wchar_t lat[32];
+    swprintf_s(lat, L"%.1f", lat_p99);
     if (recommended.empty()) {
-        modal.title = L"Auto-Tune Complete";
-        swprintf_s(buf, L"Measured end-to-end latency p99 %.1f ms.\n\n%s", lat_p99, Utf8ToWideLocal(reason).c_str());
-        modal.message = buf;
+        modal.title = ombra::Tr(L"Auto-Tune Complete");
+        modal.message = ombra::TrF(L"Measured end-to-end latency p99 {0} ms.\n\n{1}", {lat, Utf8ToWideLocal(reason)});
         modal.buttons = {L"OK", L""};  // info-only, see the failed-result branch above
         modal.on_confirm = ack;
         return modal;
     }
 
-    modal.title = L"Auto-Tune Complete";
-    swprintf_s(buf, L"Measured end-to-end latency p99 %.1f ms.\n\n%s\n\nApply encoder preset %s?",
-               lat_p99, Utf8ToWideLocal(reason).c_str(), Utf8ToWideLocal(recommended).c_str());
-    modal.message = buf;
+    modal.title = ombra::Tr(L"Auto-Tune Complete");
+    modal.message = ombra::TrF(L"Measured end-to-end latency p99 {0} ms.\n\n{1}\n\nApply encoder preset {2}?",
+                               {lat, Utf8ToWideLocal(reason), Utf8ToWideLocal(recommended)});
     modal.on_confirm = [this, ack, recommended]() {
         ombra::JsonValue req = ombra::JsonValue::MakeObject();
         req.Set("type", ombra::JsonValue::MakeStr("set_config"));
@@ -1971,9 +1971,9 @@ void OverlayHost::ShowCrashAsk() {
     const std::wstring base = ombra::crash::UnansweredCrash();
     if (base.empty()) return;
     crash_ask_shown_ = true;
-    ShowModal(L"" OMBRA_PRODUCT_NAME " crashed",
-              L"It crashed before setup was finished. Send the crash report to the developer? It has the error, your Windows version and GPUs, "
-              L"and a memory snapshot that may hold personal details.",
+    ShowModal(ombra::Tr(L"" OMBRA_PRODUCT_NAME " crashed"),
+              ombra::Tr(L"It crashed before setup was finished. Send the crash report to the developer? It has the error, your Windows version and GPUs, "
+                        L"and a memory snapshot that may hold personal details."),
               false,
               [this, base] {
                   ombra::crash::AnswerCrash(base, true);

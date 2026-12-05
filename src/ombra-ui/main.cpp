@@ -1174,12 +1174,10 @@ int RunUi() {
     PipeClient  client;
     std::string fatal_reason;
     if (!EnsureEngineRunningAndConnect(client, &fatal_reason)) {
-        std::wstring msg = L"Could not start or connect to the " OMBRA_PRODUCT_NAME " engine.";
-        if (!fatal_reason.empty()) {
-            msg = L"The " OMBRA_PRODUCT_NAME " engine rejected the connection: " + WideFromUtf8(fatal_reason);
-        } else {
-            msg += L" See the log for details.";
-        }
+        const std::wstring msg =
+            fatal_reason.empty()
+                ? std::wstring(ombra::Tr(L"Could not start or connect to the " OMBRA_PRODUCT_NAME " engine. See the log for details."))
+                : ombra::TrF(L"The " OMBRA_PRODUCT_NAME " engine rejected the connection: {0}", {WideFromUtf8(fatal_reason)});
         MessageBoxW(nullptr, msg.c_str(), L"" OMBRA_PRODUCT_NAME, MB_OK | MB_ICONERROR);
         return 1;
     }
