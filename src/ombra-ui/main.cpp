@@ -19,6 +19,7 @@
 
 #include "ombra-ui/setup_screen.h"
 #include "ombra/config.h"
+#include "ombra/i18n.h"
 #include "ombra/json.h"
 #include "ombra/crash.h"
 #include "ombra/log.h"
@@ -1084,6 +1085,9 @@ int RunUi() {
         // --drive keeps the meters still (its `fixture meters` sets them), so snapshots repeat.
         ombra_ui::SetLevelReaderFactory(ombra_ui::MakeWasapiLevelReader);
     }
+    // Before any screen or toast exists: their strings are taken in the language at construction.
+    // After OMBRA_HOME: LoadConfig resolves the instance (paths.cpp caches it), so --drive stays isolated.
+    ombra::SetUiLanguage(ombra::LoadConfig().config.ui_language);
 
     // Before the first line: toasts are their own processes (T), the rest is the overlay (U).
     const bool toast = argv && argc > 1 && std::wstring(argv[1]) == L"--toast";
@@ -1170,12 +1174,10 @@ int RunUi() {
     PipeClient  client;
     std::string fatal_reason;
     if (!EnsureEngineRunningAndConnect(client, &fatal_reason)) {
-        std::wstring msg = L"Could not start or connect to the " OMBRA_PRODUCT_NAME " engine.";
-        if (!fatal_reason.empty()) {
-            msg = L"The " OMBRA_PRODUCT_NAME " engine rejected the connection: " + WideFromUtf8(fatal_reason);
-        } else {
-            msg += L" See the log for details.";
-        }
+        const std::wstring msg =
+            fatal_reason.empty()
+                ? std::wstring(ombra::Tr(L"Could not start or connect to the " OMBRA_PRODUCT_NAME " engine. See the log for details."))
+                : ombra::TrF(L"The " OMBRA_PRODUCT_NAME " engine rejected the connection: {0}", {WideFromUtf8(fatal_reason)});
         MessageBoxW(nullptr, msg.c_str(), L"" OMBRA_PRODUCT_NAME, MB_OK | MB_ICONERROR);
         return 1;
     }

@@ -14,6 +14,7 @@
 #include "ombra-ui/ui/theme.h"
 
 #include "ombra/config.h"
+#include "ombra/i18n.h"
 #include "ombra/log.h"
 #include "ombra/resource.h"
 #include "ombra/save_toast.h"
@@ -177,7 +178,7 @@ bool LookupToastInfo(const std::wstring& event, ToastInfo* out) {
     for (size_t i = 0; i < n; ++i) {
         const ToastEntry& e = entries[i];
         if (event != e.event) continue;
-        *out = {e.icon, {e.title, e.detail, {}}, e.tone, e.brand};
+        *out = {e.icon, {ombra::Tr(e.title), ombra::Tr(e.detail), {}}, e.tone, e.brand};
         return true;
     }
     return false;

@@ -1,6 +1,7 @@
 // HandlePipeRequest: every request type the engine answers over \\.\pipe\OmbraEngine.
 
 #include "ombra/engine_pipe.h"
+#include "ombra/i18n.h"
 #include "ombra/brand.h"
 
 #include "ombra/audio.h"
@@ -311,7 +312,7 @@ void WaitForAutotuneCompletion(AutotuneContext* ctx) {
 // The tray tooltip says whether the Instant Replay switch is on, not whether a frame is being
 // recorded this second: with Only in games or One window the buffer waits, switched on.
 std::wstring TrayTooltip(bool enabled) {
-    return enabled ? L"" OMBRA_PRODUCT_NAME " — Instant Replay on" : L"" OMBRA_PRODUCT_NAME " — Instant Replay off";
+    return Tr(enabled ? L"" OMBRA_PRODUCT_NAME " — Instant Replay on" : L"" OMBRA_PRODUCT_NAME " — Instant Replay off");
 }
 
 ScreenshotPaths ScreenshotPathsFor(const std::wstring& root, const std::wstring& fallback_root,

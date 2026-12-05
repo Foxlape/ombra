@@ -3,6 +3,7 @@
 #include "ombra-ui/ui/paint.h"
 #include "ombra/brand.h"
 #include "ombra/hotkey_spec.h"
+#include "ombra/i18n.h"
 #include "ombra/log.h"
 #include "ombra/paths.h"
 
@@ -15,6 +16,9 @@
 #include <fstream>
 
 namespace ombra_ui {
+
+using ombra::Tr;
+using ombra::TrF;
 
 using ombra::JsonValue;
 
@@ -110,7 +114,7 @@ std::wstring FreeOn(const std::wstring& path) {
         probe = up == std::wstring::npos ? L"" : probe.substr(0, up);
     }
     if (probe.empty()) return L"";
-    return FormatMemory(static_cast<double>(avail.QuadPart)) + L" free on " + path.substr(0, 2);
+    return TrF(L"{0} free on {1}", {FormatMemory(static_cast<double>(avail.QuadPart)), path.substr(0, 2)});
 }
 
 // True for a spinning disk. Needs no admin rights: a zero-access handle may ask this.
@@ -153,10 +157,10 @@ std::wstring SuggestRingFile(int64_t needed, std::wstring* why) {
     }
     const wchar_t pick = best_hdd ? best_hdd : best;
     if (!pick) return L"";
-    if (why) *why = best_hdd ? L"A hard drive, with the most room."
-                  : hdds == 0 && drives > 1 ? L"Most free space. All your drives are SSDs."
-                  : hdds == 0 ? L"Your only drive, an SSD."
-                  : L"Most free space.";
+    if (why) *why = best_hdd ? Tr(L"A hard drive, with the most room.")
+                  : hdds == 0 && drives > 1 ? Tr(L"Most free space. All your drives are SSDs.")
+                  : hdds == 0 ? Tr(L"Your only drive, an SSD.")
+                  : Tr(L"Most free space.");
     return std::wstring(1, pick) + L":\\" OMBRA_PRODUCT_NAME L"\\ring.dat";
 }
 
@@ -237,11 +241,11 @@ KeyCaptureControl& SetupScreen::KeyField(const std::string& name, std::string* s
     c.width_dip = c.Recording() ? 88.0f : measure.Keys(paint::SplitKeys(c.spec), 0, 0, theme_->size.control_xs() * s_, false) / s_ + 8;
     c.validate = [this, other](const std::wstring& candidate) -> std::wstring {
         ombra::HotkeyCombo want, theirs;
-        if (!ombra::ParseHotkeySpec(Narrow(candidate), want)) return L"" OMBRA_PRODUCT_NAME " can't bind that.";
-        if (ombra::ParseHotkeySpec(*other, theirs) && theirs == want) return L"already used by the other shortcut.";
+        if (!ombra::ParseHotkeySpec(Narrow(candidate), want)) return Tr(L"" OMBRA_PRODUCT_NAME " can't bind that.");
+        if (ombra::ParseHotkeySpec(*other, theirs) && theirs == want) return Tr(L"already used by the other shortcut.");
         for (const char* key : {"hotkeys.toggle_buffer", "hotkeys.toggle_record", "hotkeys.bookmark", "hotkeys.screenshot"}) {
             const std::string taken = StrOf(&ui_config_, key, "");
-            if (ombra::ParseHotkeySpec(taken, theirs) && theirs == want) return Wide(taken) + L" is already a shortcut in Settings.";
+            if (ombra::ParseHotkeySpec(taken, theirs) && theirs == want) return TrF(L"{0} is already a shortcut in Settings.", {Wide(taken)});
         }
         return L"";
     };
@@ -381,7 +385,7 @@ void SetupScreen::Finish() {
         }
         const std::string err = resp ? StrOf(&*resp, "error", "") : "The engine didn't answer.";
         ombra::Log::Warn("setup: set_config failed: %s", err.c_str());
-        host_->ShowModal(L"Couldn't apply the setup", Wide(err), false, nullptr);
+        host_->ShowModal(Tr(L"Couldn't apply the setup"), Tr(Wide(err)), false, nullptr);  // the engine's own errors stay English
     });
 }
 
@@ -452,7 +456,7 @@ bool SetupScreen::OnMouseUp(D2D1_POINT_2F pt) {
 
 void SetupScreen::DrawHeader() {
     const paint::Paint p{dc_, *theme_, s_};
-    const wchar_t* names[] = {L"Recording", L"Clips", L"Appearance", L"Reports"};
+    const wchar_t* names[] = {Tr(L"Recording"), Tr(L"Clips"), Tr(L"Appearance"), Tr(L"Reports")};
     const IconType icons[] = {IconType::Record, IconType::Film, IconType::Palette, IconType::Bug};
     constexpr int n = 4;
     const float width = (bounds_.right - bounds_.left) / s_ - 48;
@@ -551,7 +555,7 @@ void SetupScreen::DrawOpenRow(float x, float y, float w, int index) {
             names.push_back(ShortGpuName(gpus_[i].name));
             if (pick && gpus_[i].vendor == pick->vendor) selected = static_cast<int>(i);
         }
-        if (names.empty()) names.push_back(L"Automatic");
+        if (names.empty()) names.push_back(Tr(L"Automatic"));
         PutMid(Select("gpu", names, selected, 220, [this](int i) {
             if (i < 0 || i >= static_cast<int>(gpus_.size())) return;
             plan_.adapter = gpus_[i].vendor;
@@ -567,10 +571,10 @@ void SetupScreen::DrawOpenRow(float x, float y, float w, int index) {
             const int shortside = key == std::string("1440p") ? 1440 : key == std::string("1080p") ? 1080 : key == std::string("720p") ? 720 : 0;
             if (shortside && shortside >= (std::min)(facts_.width, facts_.height)) continue;  // never scales up
             if (plan_.resolution == key) selected = static_cast<int>(names.size());
-            names.push_back(shortside ? std::wstring(label) : std::wstring(L"Native (") + std::to_wstring(facts_.height) + L"p)");
+            names.push_back(shortside ? std::wstring(label) : TrF(L"Native ({0}p)", {std::to_wstring(facts_.height)}));
             keys.push_back(key);
         }
-        ox += PutMid(Select("size", names, selected, 130, [this, keys](int i) {
+        ox += PutMid(Select("size", names, selected, 170, [this, keys](int i) {
             if (i >= 0 && i < static_cast<int>(keys.size())) plan_.resolution = keys[i];
         }), ox, y, h) + 8;
         std::vector<int> rates = {30, 60};
@@ -618,7 +622,7 @@ void SetupScreen::DrawOpenRow(float x, float y, float w, int index) {
         if (plan_.preset == "custom") {
             auto& reset = Get<IconButtonControl>("mbps_reset");
             reset.glyph = IconButtonControl::Glyph::Reset;
-            reset.tooltip = L"Back to the recommended bitrate";
+            reset.tooltip = Tr(L"Back to the recommended bitrate");
             reset.on_click = [this] {
                 plan_.preset = ombra::RecommendSetup(facts_).preset;
                 plan_.custom_kbps = 0;
@@ -629,9 +633,9 @@ void SetupScreen::DrawOpenRow(float x, float y, float w, int index) {
         static const double kLengths[] = {30, 60, 120, 300};
         int sel = 1;
         for (int i = 0; i < 4; ++i) if (plan_.seconds == kLengths[i]) sel = i;
-        PutMid(Seg("length", {L"30 s", L"1 min", L"2 min", L"5 min"}, sel, [this](int i) { plan_.seconds = kLengths[i]; }), ox, y, h);
+        PutMid(Seg("length", {TrF(L"{0} s", {L"30"}), TrF(L"{0} min", {L"1"}), TrF(L"{0} min", {L"2"}), TrF(L"{0} min", {L"5"})}, sel, [this](int i) { plan_.seconds = kLengths[i]; }), ox, y, h);
     } else if (index == 4) {
-        PutMid(Seg("when", {L"Always", L"Only in games"}, plan_.mode == "game" ? 1 : 0, [this](int i) { plan_.mode = i == 1 ? "game" : "desktop"; }), ox, y, h);
+        PutMid(Seg("when", {Tr(L"Always"), Tr(L"Only in games")}, plan_.mode == "game" ? 1 : 0, [this](int i) { plan_.mode = i == 1 ? "game" : "desktop"; }), ox, y, h);
     }
 }
 
@@ -673,16 +677,16 @@ void SetupScreen::DrawTrackTile(float x, float y, float w, float h, const std::w
     p.Stroke(box, r, selected ? c.accent_line : c.line, selected ? 1.5f : 1.0f);
     p.Text(title, TypeRole::Label, R(x + 12, y + 10, w - 24, 18), c.text);
     if (recommended) {
-        const std::wstring tag = L"Recommended";
+        const std::wstring tag = Tr(L"Recommended");
         const float tw = p.TextW(tag, TypeRole::Caption) / s_ + 1;
         p.Text(tag, TypeRole::Caption, R(x + w - 12 - tw, y + 10, tw, 18), c.success);
     }
     if (merged) {
-        DrawLane(x + 12, y + 34, w - 24, h - 44, {IconType::Volume, IconType::Mic}, L"Desktop + Mic", 0.4f, selected);
+        DrawLane(x + 12, y + 34, w - 24, h - 44, {IconType::Volume, IconType::Mic}, Tr(L"Desktop + Mic"), 0.4f, selected);
     } else {
         const float lane = (h - 44 - 4) * 0.5f;
-        DrawLane(x + 12, y + 34, w - 24, lane, {IconType::Volume}, L"Desktop", 1.3f, selected);
-        DrawLane(x + 12, y + 34 + lane + 4, w - 24, lane, {IconType::Mic}, L"Mic", 2.9f, selected);
+        DrawLane(x + 12, y + 34, w - 24, lane, {IconType::Volume}, Tr(L"Desktop"), 1.3f, selected);
+        DrawLane(x + 12, y + 34 + lane + 4, w - 24, lane, {IconType::Mic}, Tr(L"Mic"), 2.9f, selected);
     }
     zones_.push_back({box, std::move(fn)});
 }
@@ -699,7 +703,7 @@ void SetupScreen::DrawStoreTile(float x, float y, float w, float h, IconType ico
     const float ty = y + h * 0.5f - 28;  // name and two lines of fact, centred on the disc
     p.Text(name, TypeRole::Label, R(x + 58, ty, w - 66, 18), c.text);
     if (recommended) {
-        const std::wstring tag = L"Recommended";
+        const std::wstring tag = Tr(L"Recommended");
         const float tw = p.TextW(tag, TypeRole::Caption) / s_ + 1;
         p.Text(tag, TypeRole::Caption, R(x + w - 10 - tw, ty, tw, 18), c.success);
     }
@@ -724,8 +728,8 @@ void SetupScreen::DrawKeysFoot() {
         auto& field = KeyField(name, spec, other);
         kx += PutMid(field, kx, by, ch) + 16;
     };
-    piece(IconType::Save, L"Save a clip", "key_save", &plan_.hotkey_save, &plan_.hotkey_overlay);
-    piece(IconType::Sliders, L"Open this panel", "key_overlay", &plan_.hotkey_overlay, &plan_.hotkey_save);
+    piece(IconType::Save, Tr(L"Save a clip"), "key_save", &plan_.hotkey_save, &plan_.hotkey_overlay);
+    piece(IconType::Sliders, Tr(L"Open this panel"), "key_overlay", &plan_.hotkey_overlay, &plan_.hotkey_save);
 }
 
 void SetupScreen::DrawFootButtons(const std::wstring& primary, std::function<void()> on_primary, bool back) {
@@ -736,7 +740,7 @@ void SetupScreen::DrawFootButtons(const std::wstring& primary, std::function<voi
     float right = W - 24 - go.Measure(LayoutConstraints{}, ctx).width / s_;
     Put(go, right, by);
     if (back) {
-        auto& b = Button("back", L"Back", ButtonControl::Kind::Secondary, [this] { --step_; open_row_ = -1; });
+        auto& b = Button("back", Tr(L"Back"), ButtonControl::Kind::Secondary, [this] { --step_; open_row_ = -1; });
         right -= 8 + b.Measure(LayoutConstraints{}, ctx).width / s_;
         Put(b, right, by);
     }
@@ -750,35 +754,41 @@ void SetupScreen::DrawRecording() {
     const float W = (bounds_.right - bounds_.left) / s_, cw = W - 48, gap = 12, lw = cw * 0.55f, rw = cw - lw - gap;
 
     const ombra::RecordingGpuCaps* pick = ombra::PickRecordingGpu(facts_.gpus, plan_.adapter);
-    std::wstring gpu_name = L"Automatic", gpu_full;
+    std::wstring gpu_name = Tr(L"Automatic"), gpu_full;
     for (const GpuInfo& g : gpus_)
         if (pick && g.vendor == pick->vendor) { gpu_full = g.name; gpu_name = ShortGpuName(g.name); }
-    wchar_t ram[32];
-    swprintf_s(ram, L"%.1f GB", ram_gb_);
+    wchar_t ram_n[32];
+    swprintf_s(ram_n, L"%.1f", ram_gb_);
+    std::wstring ram = ram_n;
+    if (ombra::UiRussian()) std::replace(ram.begin(), ram.end(), L'.', L',');
+    ram = TrF(L"{0} GB", {ram});
     // No GPU named when the engine's status didn't arrive in time (Open(nullptr, ...)): the row says
     // "Automatic", the sentence just leaves the GPU out rather than read "your Automatic".
-    const std::wstring gpu_clause = gpu_full.empty() ? L"" : pick->vendor == "cpu" ? L"CPU, " : gpu_name + L", ";
-    DrawTitle(L"Recommended for this PC",
-              L"Picked for your " + gpu_clause + std::to_wstring(facts_.display_hz) + L" Hz monitor and " + ram + L" of memory.", 54);
+    const std::wstring hz = std::to_wstring(facts_.display_hz);
+    DrawTitle(Tr(L"Recommended for this PC"),
+              gpu_full.empty() ? TrF(L"Picked for your {0} Hz monitor and {1} of memory.", {hz, ram})
+                               : TrF(L"Picked for your {0}, {1} Hz monitor and {2} of memory.",
+                                     {pick->vendor == "cpu" ? std::wstring(L"CPU") : gpu_name, hz, ram}),
+              54);
 
     const float top = 102, open_h = open_row_ >= 0 ? kOpenH : 0.0f, h = 6 * kRowH + open_h;
     DrawCard(24, top, lw, h);
 
-    const std::wstring gpu_desc = pick && pick->vendor == "cpu" ? L"No video encoder on a GPU, so the CPU records"
-                                : !display_owner_.empty() && display_owner_ != gpu_full ? L"Your monitor is on another GPU, so frames cross over"
-                                : L"Records on the GPU your monitor is connected to";
+    const std::wstring gpu_desc = pick && pick->vendor == "cpu" ? Tr(L"No video encoder on a GPU, so the CPU records")
+                                : !display_owner_.empty() && display_owner_ != gpu_full ? Tr(L"Your monitor is on another GPU, so frames cross over")
+                                : Tr(L"Records on the GPU your monitor is connected to");
     const ombra::VideoSize out = ombra::ResolveOutputSize(static_cast<uint32_t>(facts_.width), static_cast<uint32_t>(facts_.height), plan_.resolution);
-    const std::wstring picture = std::to_wstring((std::min)(out.width, out.height)) + L"p, " + std::to_wstring(plan_.framerate) + L" fps";
-    const std::wstring mbps = std::to_wstring(static_cast<int>(std::round(ombra::SetupBitrateKbps(plan_, facts_) / 1000.0))) + L" Mbps";
+    const std::wstring picture = TrF(L"{0}p, {1} fps", {std::to_wstring((std::min)(out.width, out.height)), std::to_wstring(plan_.framerate)});
+    const std::wstring mbps = TrF(L"{0} Mbps", {std::to_wstring(static_cast<int>(std::round(ombra::SetupBitrateKbps(plan_, facts_) / 1000.0)))});
     const std::wstring codec = plan_.codec == "av1" ? L"AV1" : plan_.codec == "hevc" ? L"HEVC" : L"H.264";
-    const std::wstring quality_desc = plan_.rate_control == "cqp" ? L"Quality stays fixed, so a busy scene can shorten the replay"
-                                    : plan_.preset == "custom" ? L"Your bitrate: it won't follow size or frame rate"
-                                    : plan_.codec == "av1"  ? L"Sharper clips at the same size"
-                                    : plan_.codec == "hevc" ? L"Smaller clips; Windows needs the HEVC Video Extensions"
-                                                            : L"Plays on anything";
+    const std::wstring quality_desc = plan_.rate_control == "cqp" ? Tr(L"Quality stays fixed, so a busy scene can shorten the replay")
+                                    : plan_.preset == "custom" ? Tr(L"Your bitrate: it won't follow size or frame rate")
+                                    : plan_.codec == "av1"  ? Tr(L"Sharper clips at the same size")
+                                    : plan_.codec == "hevc" ? Tr(L"Smaller clips; Windows needs the HEVC Video Extensions")
+                                                            : Tr(L"Plays on anything");
     const int secs = static_cast<int>(plan_.seconds);
-    const std::wstring length = secs < 60 ? L"Last " + std::to_wstring(secs) + L" seconds"
-                              : secs == 60 ? L"Last 1 minute" : L"Last " + std::to_wstring(secs / 60) + L" minutes";
+    const std::wstring length = secs < 60 ? TrF(L"Last {0} seconds", {std::to_wstring(secs)})
+                              : secs == 60 ? std::wstring(Tr(L"Last 1 minute")) : TrF(L"Last {0} minutes", {std::to_wstring(secs / 60)});
     const std::wstring memory = FormatMemory(static_cast<double>(ombra::SetupMemoryBytes(plan_, facts_)));
 
     float y = top;
@@ -795,30 +805,30 @@ void SetupScreen::DrawRecording() {
         }
     };
     row(0, IconType::Zap, gpu_name, gpu_desc);
-    row(1, IconType::Monitor, picture, L"Your full screen, smooth enough for clips");
+    row(1, IconType::Monitor, picture, Tr(L"Your full screen, smooth enough for clips"));
     row(2, IconType::Gauge, codec + L", " + mbps, quality_desc);
-    row(3, IconType::Replay, length, L"Uses up to " + memory + L" of your memory");
-    row(4, IconType::Gamepad2, plan_.mode == "game" ? L"Only in games" : L"Always ready",
-        plan_.mode == "game" ? L"Nothing records until a game is running" : L"Or only while a game is running");
+    row(3, IconType::Replay, length, TrF(L"Uses up to {0} of your memory", {memory}));
+    row(4, IconType::Gamepad2, plan_.mode == "game" ? Tr(L"Only in games") : Tr(L"Always ready"),
+        plan_.mode == "game" ? Tr(L"Nothing records until a game is running") : Tr(L"Or only while a game is running"));
     {
         const auto a = R(24 + 16, y, lw - 32, 0);
         p.Line(a.left, a.top, a.right, a.top, c.line, 1.0f);
-        DrawRow(24, y, lw, -1, IconType::Power, L"Start with Windows", L"Ready when a game starts");
+        DrawRow(24, y, lw, -1, IconType::Power, Tr(L"Start with Windows"), Tr(L"Ready when a game starts"));
         PutMid(Switch("autostart", plan_.autostart, [this](bool on) { plan_.autostart = on; }), 24 + lw - 16 - 36, y, kRowH);
     }
 
     const float rx = 24 + lw + gap;
     DrawCard(rx, top, rw, h);
-    p.Text(L"Audio in your clips", TypeRole::Label, R(rx + 16, top + 14, rw - 32, 18), c.text);
+    p.Text(Tr(L"Audio in your clips"), TypeRole::Label, R(rx + 16, top + 14, rw - 32, 18), c.text);
     float ax = rx + 16;
     auto& desktop = Get<ToggleChipControl>("desktop");
-    desktop.label = L"Desktop";
+    desktop.label = Tr(L"Desktop");
     desktop.icon = IconType::Volume;
     desktop.on = plan_.desktop_audio;
     desktop.on_change = [this](bool on) { plan_.desktop_audio = on; };
     ax += PutMid(desktop, ax, top + 40, 32) + 8;
     auto& mic = Get<ToggleChipControl>("mic");
-    mic.label = L"Microphone";
+    mic.label = Tr(L"Microphone");
     mic.icon = IconType::Mic;
     mic.on = plan_.mic;
     mic.on_change = [this](bool on) { plan_.mic = on; };
@@ -826,18 +836,18 @@ void SetupScreen::DrawRecording() {
     const float tiles = top + 80;
     if (plan_.desktop_audio && plan_.mic) {
         const float tile_h = (top + h - 16 - tiles - 8) * 0.5f;
-        DrawTrackTile(rx + 16, tiles, rw - 32, tile_h, L"Together in one track", true, plan_.one_track, true, [this] { plan_.one_track = true; });
-        DrawTrackTile(rx + 16, tiles + tile_h + 8, rw - 32, tile_h, L"Separate tracks", false, !plan_.one_track, false, [this] { plan_.one_track = false; });
+        DrawTrackTile(rx + 16, tiles, rw - 32, tile_h, Tr(L"Together in one track"), true, plan_.one_track, true, [this] { plan_.one_track = true; });
+        DrawTrackTile(rx + 16, tiles + tile_h + 8, rw - 32, tile_h, Tr(L"Separate tracks"), false, !plan_.one_track, false, [this] { plan_.one_track = false; });
     } else if (plan_.desktop_audio || plan_.mic) {
-        DrawLane(rx + 16, tiles, rw - 32, kLanesH, {plan_.mic ? IconType::Mic : IconType::Volume}, plan_.mic ? L"Mic" : L"Desktop", 1.3f, true);
+        DrawLane(rx + 16, tiles, rw - 32, kLanesH, {plan_.mic ? IconType::Mic : IconType::Volume}, plan_.mic ? Tr(L"Mic") : Tr(L"Desktop"), 1.3f, true);
     } else {
-        p.Text(L"Clips will have no sound.", TypeRole::Body, R(rx + 16, tiles, rw - 32, 24), c.text2);
+        p.Text(Tr(L"Clips will have no sound."), TypeRole::Body, R(rx + 16, tiles, rw - 32, 24), c.text2);
     }
 
     DrawKeysFoot();
-    DrawFootButtons(L"Next", [this] { step_ = 1; open_row_ = -1; }, false);
+    DrawFootButtons(Tr(L"Next"), [this] { step_ = 1; open_row_ = -1; }, false);
     const LayoutContext ctx{s_, theme_};
-    auto& rec = Button("recommended", L"Use recommended", ButtonControl::Kind::Secondary, [this] { Recommend(true); step_ = 3; open_row_ = -1; });
+    auto& rec = Button("recommended", Tr(L"Use recommended"), ButtonControl::Kind::Secondary, [this] { Recommend(true); step_ = 3; open_row_ = -1; });
     const float ch = theme_->size.control(), by = (bounds_.bottom - bounds_.top) / s_ - 24 - ch;
     const float next_w = Get<ButtonControl>("primary").Measure(LayoutConstraints{}, ctx).width / s_;
     Put(rec, W - 24 - next_w - 8 - rec.Measure(LayoutConstraints{}, ctx).width / s_, by);
@@ -875,7 +885,7 @@ void SetupScreen::DrawNotifyPicture(float x, float y, float w, float h) {
         const auto mid = R(bx + 18, by + th * 0.5f, 0, 0);
         p.Circle(mid.left, mid.top, 10 * s_, paint::Faded(c.accent_soft, a));
         p.Check(mid.left, mid.top, paint::Faded(c.accent_text, a));
-        p.Text(L"Clip saved", TypeRole::Caption, R(bx + 34, by, tw - 38, th), paint::Faded(c.text, a));
+        p.Text(Tr(L"Clip saved"), TypeRole::Caption, R(bx + 34, by, tw - 38, th), paint::Faded(c.text, a));
     }
 }
 
@@ -883,13 +893,13 @@ void SetupScreen::DrawClips() {
     const paint::Paint p{dc_, *theme_, s_};
     const auto& c = theme_->color;
     const float W = (bounds_.right - bounds_.left) / s_, cw = W - 48, gap = 12, lw = cw * 0.62f, rw = cw - lw - gap;
-    DrawTitle(L"Your clips", L"Where they go, and where the replay waits until you save.", 54);
+    DrawTitle(Tr(L"Your clips"), Tr(L"Where they go, and where the replay waits until you save."), 54);
     const float top = 108;
     const bool disk = plan_.storage == "file";
     const float folder_h = 64, game_h = 52, h1 = folder_h + game_h;
     DrawCard(24, top, lw, h1);
     DrawDisc(24 + 30, top + folder_h * 0.5f, 16, IconType::Folder);
-    p.Text(L"Clip folder", TypeRole::Label, R(24 + 56, top + 14, 150, 18), c.text);
+    p.Text(Tr(L"Clip folder"), TypeRole::Label, R(24 + 56, top + 14, 150, 18), c.text);
     p.Text(output_free_, TypeRole::Caption, R(24 + 56, top + 33, 150, 16), c.text2);
     auto& folder = Get<PathControl>("folder");
     folder.path = output_root_shown_;
@@ -907,22 +917,22 @@ void SetupScreen::DrawClips() {
         p.Line(a.left, a.top, a.right, a.top, c.line, 1.0f);
     }
     DrawDisc(24 + 30, top + folder_h + game_h * 0.5f, 14, IconType::Gamepad2);
-    p.Text(L"A folder per game", TypeRole::Label, R(24 + 56, top + folder_h, 300, game_h), c.text);
+    p.Text(Tr(L"A folder per game"), TypeRole::Label, R(24 + 56, top + folder_h, 300, game_h), c.text);
     PutMid(Switch("per_game", plan_.per_game_folders, [this](bool on) { plan_.per_game_folders = on; }), 24 + lw - 16 - 36, top + folder_h, game_h);
 
     const float sy = top + h1 + gap, sh = 212.0f, th = disk ? 116.0f : 156.0f, ty = sy + 40;
     DrawCard(24, sy, lw, sh);
-    p.Text(L"Keep the replay in", TypeRole::Label, R(24 + 16, sy + 14, lw - 32, 18), c.text);
+    p.Text(Tr(L"Keep the replay in"), TypeRole::Label, R(24 + 16, sy + 14, lw - 32, 18), c.text);
     const float tw = (lw - 32 - 8) * 0.5f;
     ombra::SetupPlan in_memory = plan_;
     in_memory.storage = "ram";
-    DrawStoreTile(24 + 16, ty, tw, th, IconType::Zap, L"Memory",
-                  L"Up to " + FormatMemory(static_cast<double>(ombra::SetupMemoryBytes(in_memory, facts_))) + L". Nothing is written until you save.",
+    DrawStoreTile(24 + 16, ty, tw, th, IconType::Zap, Tr(L"Memory"),
+                  TrF(L"Up to {0}. Nothing is written until you save.", {FormatMemory(static_cast<double>(ombra::SetupMemoryBytes(in_memory, facts_)))}),
                   !disk, true, [this] { SetStorage("ram"); });
-    wchar_t fact[96];
-    swprintf_s(fact, L"For very long replays. Writes about %.0f GB an hour, all the time.",
-               ombra::SetupBitrateKbps(plan_, facts_) * 1000.0 / 8.0 * 3600.0 / 1e9);
-    DrawStoreTile(24 + 16 + tw + 8, ty, tw, th, IconType::Save, L"Disk", fact, disk, false, [this] { SetStorage("file"); });
+    wchar_t gb_hour[32];
+    swprintf_s(gb_hour, L"%.0f", ombra::SetupBitrateKbps(plan_, facts_) * 1000.0 / 8.0 * 3600.0 / 1e9);
+    const std::wstring fact = TrF(L"For very long replays. Writes about {0} GB an hour, all the time.", {gb_hour});
+    DrawStoreTile(24 + 16 + tw + 8, ty, tw, th, IconType::Save, Tr(L"Disk"), fact, disk, false, [this] { SetStorage("file"); });
     if (disk) {
         const float py = ty + th + 4, pw = (std::min)(270.0f, lw - 32 - 200);
         auto& ring = Get<PathControl>("ring");
@@ -941,13 +951,13 @@ void SetupScreen::DrawClips() {
     const float rx = 24 + lw + gap, rh = h1 + gap + sh;
     DrawCard(rx, top, rw, rh);
     DrawDisc(rx + 30, top + 30, 14, IconType::Bell);
-    p.Text(L"Notifications", TypeRole::Label, R(rx + 52, top + 12, rw - 110, 18), c.text);
-    p.Text(L"When a clip saves", TypeRole::Caption, R(rx + 52, top + 31, rw - 110, 16), c.text2);
+    p.Text(Tr(L"Notifications"), TypeRole::Label, R(rx + 52, top + 12, rw - 110, 18), c.text);
+    p.Text(Tr(L"When a clip saves"), TypeRole::Caption, R(rx + 52, top + 31, rw - 110, 16), c.text2);
     PutMid(Switch("toasts", plan_.toasts, [this](bool on) { plan_.toasts = on; }), rx + rw - 16 - 36, top + 8, 44);
     DrawNotifyPicture(rx + 16, top + 60, rw - 32, rh - 60 - 38);
-    p.Text(L"Click a corner to move it.", TypeRole::Caption, R(rx + 16, top + rh - 34, rw - 32, 26), c.text2, TextOpts{TextAlign::Center});
+    p.Text(Tr(L"Click a corner to move it."), TypeRole::Caption, R(rx + 16, top + rh - 34, rw - 32, 26), c.text2, TextOpts{TextAlign::Center});
 
-    DrawFootButtons(L"Next", [this] { step_ = 2; open_row_ = -1; }, true);
+    DrawFootButtons(Tr(L"Next"), [this] { step_ = 2; open_row_ = -1; }, true);
 }
 
 // -- Step 3 ---------------------------------------------------------------------------------------
@@ -1011,29 +1021,29 @@ void SetupScreen::DrawAppearance() {
     const paint::Paint p{dc_, *theme_, s_};
     const auto& c = theme_->color;
     const float W = (bounds_.right - bounds_.left) / s_, cw = W - 48, gap = 12, lw = cw * 0.58f, rw = cw - lw - gap;
-    DrawTitle(L"Make it yours", L"Changes show right away. There's more in Settings > Appearance.", 54);
+    DrawTitle(Tr(L"Make it yours"), Tr(L"Changes show right away. There's more in Settings > Appearance."), 54);
     const float top = 112, h = 360;
     DrawCard(24, top, lw, h);
-    p.Text(L"Theme", TypeRole::Label, R(24 + 16, top + 14, lw - 32, 18), c.text);
+    p.Text(Tr(L"Theme"), TypeRole::Label, R(24 + 16, top + 14, lw - 32, 18), c.text);
     const float tw = (lw - 32 - 24) / 3, th = 140;
-    DrawThemeTile(24 + 16, top + 40, tw, th, ThemeMode::Dark, L"Dark", "dark");
-    DrawThemeTile(24 + 16 + tw + 12, top + 40, tw, th, ThemeMode::Light, L"Light", "light");
-    DrawThemeTile(24 + 16 + 2 * (tw + 12), top + 40, tw, th, ThemeMode::Dark, L"System", "system", true);
+    DrawThemeTile(24 + 16, top + 40, tw, th, ThemeMode::Dark, Tr(L"Dark"), "dark");
+    DrawThemeTile(24 + 16 + tw + 12, top + 40, tw, th, ThemeMode::Light, Tr(L"Light"), "light");
+    DrawThemeTile(24 + 16 + 2 * (tw + 12), top + 40, tw, th, ThemeMode::Dark, Tr(L"System"), "system", true);
     const float cy = top + 40 + th + 16;
-    p.Text(L"Corners", TypeRole::Label, R(24 + 16, cy, lw - 32, 18), c.text);
+    p.Text(Tr(L"Corners"), TypeRole::Label, R(24 + 16, cy, lw - 32, 18), c.text);
     const float ctw = (lw - 32 - 16) / 3, cth = 58;
-    DrawCornerTile(24 + 16, cy + 26, ctw, cth, 0, L"Sharp", "sharp");
-    DrawCornerTile(24 + 16 + ctw + 8, cy + 26, ctw, cth, 7, L"Default", "default");
-    DrawCornerTile(24 + 16 + 2 * (ctw + 8), cy + 26, ctw, cth, 999, L"Round", "round");
+    DrawCornerTile(24 + 16, cy + 26, ctw, cth, 0, Tr(L"Sharp"), "sharp");
+    DrawCornerTile(24 + 16 + ctw + 8, cy + 26, ctw, cth, 7, Tr(L"Default"), "default");
+    DrawCornerTile(24 + 16 + 2 * (ctw + 8), cy + 26, ctw, cth, 999, Tr(L"Round"), "round");
     const float fy = cy + 26 + cth + 14;
-    p.Text(L"Screen frame", TypeRole::Label, R(24 + 16, fy, lw - 100, 18), c.text);
-    p.Text(L"Rounds the screen's corners while the overlay is open.", TypeRole::Caption, R(24 + 16, fy + 19, lw - 100, 16), c.text2);
+    p.Text(Tr(L"Screen frame"), TypeRole::Label, R(24 + 16, fy, lw - 100, 18), c.text);
+    p.Text(Tr(L"Rounds the screen's corners while the overlay is open."), TypeRole::Caption, R(24 + 16, fy + 19, lw - 100, 16), c.text2);
     PutMid(Switch("screen_frame", plan_.screen_frame, [this](bool on) { plan_.screen_frame = on; ApplyThemePreview(); }),
            24 + lw - 16 - 36, fy, 36);
 
     const float rx = 24 + lw + gap;
     DrawCard(rx, top, rw, h);
-    p.Text(L"Accent colour", TypeRole::Label, R(rx + 16, top + 14, rw - 32, 18), c.text);
+    p.Text(Tr(L"Accent colour"), TypeRole::Label, R(rx + 16, top + 14, rw - 32, 18), c.text);
     auto& accent = Get<ColorPickerControl>("accent");
     SetAccentSwatches(accent, *theme_);
     accent.selected = AccentSwatchIndex(AccentIdFromKey(plan_.accent));
@@ -1061,7 +1071,7 @@ void SetupScreen::DrawAppearance() {
         host_->ShowPopup(std::move(editor), swatch);
     };
     Put(accent, rx + 16, top + 40);
-    p.Text(L"Where the panel sits", TypeRole::Label, R(rx + 16, top + 96, rw - 32, 18), c.text);
+    p.Text(Tr(L"Where the panel sits"), TypeRole::Label, R(rx + 16, top + 96, rw - 32, 18), c.text);
     auto& panel = Get<PanelPositionControl>("panel");
     panel.options = {L"center", L"top", L"bottom", L"left", L"right"};
     static const char* kPositions[] = {"center", "top", "bottom", "left", "right"};
@@ -1073,7 +1083,7 @@ void SetupScreen::DrawAppearance() {
     };
     Put(panel, rx + 16 + (rw - 32 - panel.max_width_dip) * 0.5f, top + 122);
 
-    DrawFootButtons(L"Next", [this] { step_ = 3; open_row_ = -1; }, true);
+    DrawFootButtons(Tr(L"Next"), [this] { step_ = 3; open_row_ = -1; }, true);
 }
 
 // -- Step 4 ---------------------------------------------------------------------------------------
@@ -1084,8 +1094,8 @@ void SetupScreen::DrawSharing() {
     const paint::Paint p{dc_, *theme_, s_};
     const auto& c = theme_->color;
     const float W = (bounds_.right - bounds_.left) / s_, cw = W - 48, gap = 12, lw = cw * 0.62f, rw = cw - lw - gap;
-    DrawTitle(L"When something goes wrong",
-              L"What " OMBRA_PRODUCT_NAME L" may send so it can be fixed. You can change this in Settings > Advanced.", 54);
+    DrawTitle(Tr(L"When something goes wrong"),
+              Tr(L"What " OMBRA_PRODUCT_NAME L" may send so it can be fixed. You can change this in Settings > Advanced."), 54);
     const float top = 112, pad = 16;
     auto& detail = Get<LevelDetail>("sharing");
     if (detail.stops.empty()) {
@@ -1099,14 +1109,14 @@ void SetupScreen::DrawSharing() {
     const float dh = detail.Measure(LayoutConstraints{}, LayoutContext{s_, theme_}).height / s_;
     const float h = (std::max)(208.0f, 48 + dh + pad);
     DrawCard(24, top, lw, h);
-    p.Text(L"Share with the developer", TypeRole::Label, R(24 + pad, top + 14, lw - 2 * pad, 18), c.text);
+    p.Text(Tr(L"Share with the developer"), TypeRole::Label, R(24 + pad, top + 14, lw - 2 * pad, 18), c.text);
     Put(detail, 24 + pad, top + 48);
 
     const float rx = 24 + lw + gap;
     DrawCard(rx, top, rw, h);
-    p.Text(L"Never sent", TypeRole::Label, R(rx + pad, top + 14, rw - 2 * pad, 18), c.text);
-    const wchar_t* never[] = {L"Your clips, screenshots and sound", L"What's on your screen or what you type",
-                              L"What's in your files"};
+    p.Text(Tr(L"Never sent"), TypeRole::Label, R(rx + pad, top + 14, rw - 2 * pad, 18), c.text);
+    const wchar_t* never[] = {Tr(L"Your clips, screenshots and sound"), Tr(L"What's on your screen or what you type"),
+                              Tr(L"What's in your files")};
     float y = top + 44;
     for (const wchar_t* line : never) {
         const auto mid = R(rx + pad + 9, y + 10, 0, 0);
@@ -1116,10 +1126,10 @@ void SetupScreen::DrawSharing() {
         p.Text(line, TypeRole::Body, R(rx + pad + 28, y, rw - 2 * pad - 28, 20), c.text, TextOpts{TextAlign::Leading, false, true});
         y += 32;
     }
-    p.Text(L"Logs and resource tracking are always kept on this PC, so you can send them with a bug report yourself.",
+    p.Text(Tr(L"Logs and resource tracking are always kept on this PC, so you can send them with a bug report yourself."),
            TypeRole::Caption, R(rx + pad, y + 8, rw - 2 * pad, 48), c.text2, TextOpts{TextAlign::Leading, true});
 
-    DrawFootButtons(L"Start Instant Replay", [this] { Finish(); }, true);
+    DrawFootButtons(Tr(L"Start Instant Replay"), [this] { Finish(); }, true);
 }
 
 }  // namespace ombra_ui

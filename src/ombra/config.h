@@ -364,6 +364,9 @@ struct SettingMeta {
     X(diagnostics_sharing, "diagnostics.sharing", "errors", "off|errors|usage", Tier::Advanced, "System", \
       "off|errors|usage", "", ApplyTier::Free, true, \
       "Share with the developer", "Crash and error reports, and optionally performance, settings and the games you play.", "") \
+    X(ui_language, "ui.language", "auto", "auto|en|ru", Tier::Common, "System", \
+      "auto|en|ru", "", ApplyTier::Free, true, \
+      "Language", "The overlay, notifications and tray menu. Auto follows Windows' display language.", "") \
     X(ui_font, "ui.font", "inter", "inter|system|geist", Tier::Common, "Appearance", \
       "inter|system|geist", "", ApplyTier::Free, true, \
       "Font", "The typeface of every label. Inter and Geist ship with Ombra; System is Windows' own.", "") \

@@ -1,6 +1,7 @@
 #include "ombra-ui/ui/navigation.h"
 
 #include "ombra-ui/ui/paint.h"
+#include "ombra/i18n.h"
 
 #include <algorithm>
 #include <cmath>
@@ -182,8 +183,9 @@ bool TabBar::OnKeyDown(UINT vk) {
 // --- SaveBar ------------------------------------------------------------------------------------
 
 SaveBar::SaveBar() {
-    discard.label = L"Discard";
-    save.label = L"Save";
+    discard.label = ombra::Tr(L"Discard");
+    save.label = ombra::Tr(L"Save");
+    title = ombra::Tr(title);  // the header's "Unsaved changes"
     save.kind = ButtonControl::Kind::Primary;
 }
 
