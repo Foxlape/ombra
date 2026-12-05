@@ -355,6 +355,8 @@
 {L"Saves the current frame as a PNG", L"Сохраняет текущий кадр в PNG"},
 {L"Pauses or resumes the replay buffer", L"Приостанавливает и возобновляет буфер повтора"},
 {L"Starts or stops your own recording", L"Начинает и останавливает запись"},
+{L"Bookmark", L"Закладка"},
+{L"Marks this moment in your clips and recording", L"Отмечает этот момент в клипах и записи"},
 {L"Open overlay", L"Открыть оверлей"},
 {L"Opens and closes this overlay", L"Открывает и закрывает этот оверлей"},
 {L"another shortcut", L"другая горячая клавиша"},
