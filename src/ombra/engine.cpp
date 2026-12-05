@@ -3,6 +3,7 @@
 #include "ombra/engine.h"
 #include "ombra/brand.h"
 #include "ombra/engine_pipe.h"
+#include "ombra/i18n.h"
 
 #include "ombra/audio.h"
 #include "ombra/capture.h"
@@ -1595,6 +1596,7 @@ int RunEngine(int argc, wchar_t** argv) {
     // has no window to host Shell_NotifyIconW on). Built after the controller so the
     // startup tooltip can report the real initial armed state rather than a guess.
     std::unique_ptr<Tray> tray;
+    SetUiLanguage(cfg.ui_language);  // the tooltip below; the menu sets it again on every open
     if (resident) {
         tray = std::make_unique<Tray>(hwnd, kTrayCallbackMessage, [] { PostQuitMessage(0); },
                                       cfg.ui_accent, cfg.ui_theme);
@@ -1686,6 +1688,7 @@ int RunEngine(int argc, wchar_t** argv) {
                 if (us.state == "ready") s.update_ready = WideFromUtf8(us.latest);
             }
             ReadLiveConfig(cfg, [&](const Config& c) {
+                SetUiLanguage(c.ui_language);  // the menu is built right after, in this language
                 s.buffer_seconds = c.buffer_seconds;
                 s.theme          = c.ui_theme;
                 s.save_hotkey    = WideFromUtf8(c.hotkeys_save_replay);

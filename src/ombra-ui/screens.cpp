@@ -148,6 +148,9 @@ const OptionLabel kOptionLabels[] = {
     { "ui.corners",         "sharp",    L"Sharp" },
     { "ui.corners",         "default",  L"Default" },
     { "ui.corners",         "round",    L"Round" },
+    { "ui.language",        "auto",     L"Auto" },
+    { "ui.language",        "en",       L"English" },
+    { "ui.language",        "ru",       L"Русский" },  // its own name, never translated
     { "ui.font",            "inter",    L"Inter" },
     { "ui.font",            "system",   L"System" },
     { "ui.font",            "geist",    L"Geist" },
@@ -258,6 +261,7 @@ const FieldFormEntry kFieldForms[] = {
     { "ui.themes",                 FieldForm::Custom },
     { "ui.corners",                FieldForm::Custom },
     { "ui.font",                   FieldForm::Custom },
+    { "ui.language",               FieldForm::Custom },
     { "ui.density",                FieldForm::Custom },
     { "ui.card_borders",           FieldForm::Custom },
     { "ui.panel_position",         FieldForm::Custom },     // PanelPositionControl (Appearance > Layout)
@@ -3680,6 +3684,18 @@ void SettingsScreen::BuildAdvancedSystemPage() {
         controls_by_key_[spec.key] = sw;
         return sw;
     };
+
+    // Language: with the other set-once choices. Not on Appearance, whose tabs have no row to spare
+    // (ui_tests' "every Appearance tab fits without scrolling").
+    if (const FieldSpec* spec = FindSpecIn(specs_, "ui.language")) {
+        auto card = std::make_shared<CardContainer>();
+        card->title = L"Language";
+        card->rows.push_back(row_of(L"Overlay and notifications", L"Applies the next time the overlay opens.",
+                                    {MakeSegmented(*spec, ChoiceLabel([key = spec->key](const std::string& v) {
+                                         return OptionLabelFor(key, v);
+                                     }))}));
+        sec.AddRow(card);
+    }
 
     // Set once, usually by the first-run setup.
     if (const FieldSpec* spec = FindSpecIn(specs_, "engine.autostart"); spec && spec->implemented) {

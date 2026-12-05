@@ -19,6 +19,7 @@
 
 #include "ombra-ui/setup_screen.h"
 #include "ombra/config.h"
+#include "ombra/i18n.h"
 #include "ombra/json.h"
 #include "ombra/crash.h"
 #include "ombra/log.h"
@@ -1084,6 +1085,9 @@ int RunUi() {
         // --drive keeps the meters still (its `fixture meters` sets them), so snapshots repeat.
         ombra_ui::SetLevelReaderFactory(ombra_ui::MakeWasapiLevelReader);
     }
+    // Before any screen or toast exists: their strings are taken in the language at construction.
+    // After OMBRA_HOME: LoadConfig resolves the instance (paths.cpp caches it), so --drive stays isolated.
+    ombra::SetUiLanguage(ombra::LoadConfig().config.ui_language);
 
     // Before the first line: toasts are their own processes (T), the rest is the overlay (U).
     const bool toast = argv && argc > 1 && std::wstring(argv[1]) == L"--toast";

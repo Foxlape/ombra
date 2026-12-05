@@ -154,6 +154,7 @@ add_library(ombra_core STATIC
     src/ombra/save.cpp
     src/ombra/clip.cpp
     src/ombra/recording.cpp
+    src/ombra/i18n.cpp
     src/ombra/open_recording.cpp
     src/ombra/update.cpp
     src/ombra/cli.cpp
@@ -280,6 +281,7 @@ add_executable(ombra-tests
     tests/memory_soak_gpu_tests.cpp
     tests/clip_player_tests.cpp
     tests/save_tests.cpp
+    tests/i18n_tests.cpp
     tests/clip_tests.cpp
     tests/recording_tests.cpp
     tests/mux_tests.cpp
@@ -369,6 +371,7 @@ add_executable(ombra-ui WIN32
     src/ombra/clip_file.cpp
     src/ombra/marker.cpp
     src/ombra/mux.cpp
+    src/ombra/i18n.cpp
     src/ombra/av1.cpp
     src/ombra/hevc.cpp
     src/ombra-ui/ombra-ui.rc
