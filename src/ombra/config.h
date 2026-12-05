@@ -256,6 +256,10 @@ struct SettingMeta {
     X(hotkeys_toggle_record, "hotkeys.toggle_record", "Alt+F9", Tier::Common, "Hotkeys", \
       "", "", ApplyTier::Free, true, \
       "Record hotkey", "Starts or stops your own recording. Empty: no shortcut.", "") \
+    X(hotkeys_bookmark, "hotkeys.bookmark", "", Tier::Common, "Hotkeys", \
+      "", "", ApplyTier::Free, true, \
+      "Bookmark hotkey", "Marks this moment: a chapter in every clip and recording that covers it. " \
+      "Empty: no shortcut.", "") \
     X(hotkeys_screenshot, "hotkeys.screenshot", "Alt+F1", Tier::Common, "Hotkeys", \
       "", "", ApplyTier::Free, true, \
       "Screenshot hotkey", "Saves a single frame from the newest buffered access unit.", "") \

@@ -28,7 +28,7 @@ std::optional<MarkerType> ParseMarkerType(std::string_view name);
 inline bool IsOmbraMarkerType(MarkerType type) { return type > kLastAppType; }
 inline constexpr const char* kOmbraMarkerOwner = "Ombra";
 // The timeline keys (MarkerTimeline::Add) whose markers every file gets: Ombra's own, and the user's
-// (the bookmark hotkey, not built). Any other key is an app's, kept to its own files and the user's.
+// (hotkeys.bookmark, PlaceBookmark in save.h). Any other key is an app's, kept to its own files and the user's.
 // Both start with ':', which no app's key does (the engine names those, never from what an app
 // calls itself), so no app passes as either.
 inline constexpr const char* kOmbraMarkerKey = ":ombra";

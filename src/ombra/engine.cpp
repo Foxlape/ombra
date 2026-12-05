@@ -1795,6 +1795,15 @@ int RunEngine(int argc, wchar_t** argv) {
         StartHeldRecording(recordings, controller, all_save_ctxs, kUserRecordingApp, std::move(request),
                            pipe_api.user_record_feedback());
     }});
+    // A bookmark: a chapter at this moment in whatever file covers it (save.h PlaceBookmark).
+    hotkey_actions.push_back({6, "hotkeys.bookmark", "", [&] {
+        const BookmarkResult r = PlaceBookmark(all_save_ctxs, QpcNow());
+        const wchar_t* event = r == BookmarkResult::kAdded     ? L"bookmark_added"
+                               : r == BookmarkResult::kNoFootage ? L"bookmark_nothing"
+                                                                 : L"bookmark_full";
+        const ToastShow show = ReadLiveConfig(cfg, [event](const Config& c) { return ToastShowFor(c, event); });
+        if (show != ToastShow::kNothing) SpawnToast(event, show);
+    }});
     // Opens ombra-ui's overlay (spawning ombra-ui.exe if it isn't running) or closes it.
     hotkey_actions.push_back({4, "hotkeys.overlay", "Alt+Z", [&] {
         if (tray) tray->ToggleOverlay();

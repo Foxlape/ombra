@@ -248,6 +248,7 @@ std::map<std::string, std::string> HotkeySpecsFromConfig(const Config& cfg) {
             {"hotkeys.screenshot", cfg.hotkeys_screenshot},
             {"hotkeys.toggle_buffer", cfg.hotkeys_toggle_buffer},
             {"hotkeys.toggle_record", cfg.hotkeys_toggle_record},
+            {"hotkeys.bookmark", cfg.hotkeys_bookmark},
             {"hotkeys.overlay", cfg.hotkeys_overlay}};
 }
 

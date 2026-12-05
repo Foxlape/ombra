@@ -851,6 +851,24 @@ TEST_CASE("save: an earlier clip's save is a chapter in a later file covering it
     CHECK(tag.find(R"("kind":"clip_saved","label":"Tool","app":"Ombra")") != std::string::npos);
 }
 
+TEST_CASE("save: a bookmark is a chapter in the clip that covers it, and needs footage to land") {
+    MarkerTimeline timeline;
+    SaveRig rig(L"bookmark");
+    rig.ctx.markers = &timeline;
+    CHECK(PlaceBookmark({&rig.ctx}, rig.timeline.At(1.0)) == BookmarkResult::kNoFootage);  // nothing held yet
+    rig.FeedVideo(0, 240);  // 0..4 s; the 3 s window starts on the keyframe at 1 s
+    CHECK(PlaceBookmark({&rig.ctx}, rig.timeline.At(2.5)) == BookmarkResult::kAdded);
+    CHECK(PlaceBookmark({&rig.ctx}, rig.timeline.At(9.0)) == BookmarkResult::kNoFootage);  // past the footage
+
+    REQUIRE(rig.Save(4.0));
+    const ProbeInfo info = Probe(rig.SavedPath());
+    REQUIRE_MESSAGE(info.ok, info.error);
+    REQUIRE(info.chapters.size() == 2);
+    CHECK(info.chapters[1].title == kBookmarkLabel);  // the user's own: no app after it
+    CHECK(info.chapters[1].start_s == doctest::Approx(1.5).epsilon(0.002));
+    CHECK(info.format_tags.at("markers").find(R"("label":"Bookmark")") != std::string::npos);
+}
+
 TEST_CASE("save: frames the pacer dropped keep their time, so video stays as long as its audio") {
     SaveRig rig(L"dropped-ticks");
     const size_t game = rig.AddSource("Game", "game");
