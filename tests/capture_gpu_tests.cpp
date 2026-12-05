@@ -36,6 +36,36 @@ void CheckPngSize(const std::wstring& path, uint32_t width, uint32_t height) {
 
 }  // namespace
 
+// Pure lookup, no display needed (not in the gpu suite). capture.monitors' default is "primary",
+// which is no MonitorInfo::device: matching it by name once sized the startup preset bitrate for
+// 1080p on any primary monitor.
+TEST_CASE("capture: FindMonitor resolves \"primary\" to the primary monitor, not by name") {
+    std::vector<MonitorInfo> monitors(2);
+    monitors[0].device = "\\\\.\\DISPLAY2";
+    monitors[0].width  = 2560;
+    monitors[0].height = 1440;
+    monitors[0].primary = true;
+    monitors[1].device = "\\\\.\\DISPLAY1";
+    monitors[1].width  = 1920;
+    monitors[1].height = 1080;
+
+    for (const char* primary : {"primary", ""}) {
+        const MonitorInfo* m = FindMonitor(monitors, primary);
+        REQUIRE(m != nullptr);
+        CHECK(m->width == 2560);
+    }
+    REQUIRE(FindMonitor(monitors, "\\\\.\\DISPLAY1") != nullptr);
+    CHECK(FindMonitor(monitors, "\\\\.\\DISPLAY1")->width == 1920);
+    // A device that's gone is the primary, as capture records it.
+    REQUIRE(FindMonitor(monitors, "\\\\.\\DISPLAY9") != nullptr);
+    CHECK(FindMonitor(monitors, "\\\\.\\DISPLAY9")->width == 2560);
+    // No display active yet: nothing is primary, so nothing is guessed.
+    monitors[0].primary = false;
+    CHECK(FindMonitor(monitors, "primary") == nullptr);
+    CHECK(FindMonitor(monitors, "\\\\.\\DISPLAY9") == nullptr);
+    CHECK(FindMonitor({}, "primary") == nullptr);
+}
+
 // Capture::Open tells "no display shows this monitor yet" (a wait) from a real failure by DXGI's
 // outputs. The lit primary must count as shown, or the engine would wait forever; a monitor handle
 // no output shows must not, and WGC must refuse it the way it did at sign-in (E_INVALIDARG).

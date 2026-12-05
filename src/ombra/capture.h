@@ -49,6 +49,10 @@ struct MonitorInfo {
     bool        primary = false;
 };
 std::vector<MonitorInfo> EnumerateAllMonitors();
+// The entry of `monitors` that capture records for a capture.monitors device: the one whose
+// MonitorInfo::device it names, else (also for "primary" or empty) the primary, as capture falls
+// back. Null when no monitor is primary (none is active yet, as at sign-in).
+const MonitorInfo* FindMonitor(const std::vector<MonitorInfo>& monitors, const std::string& device);
 
 // One capturable top-level window, for the Settings window-target picker (list_windows pipe
 // query). Built from SnapshotTargetWindows (window_target.h), the same list Capture::Open() picks

@@ -748,22 +748,30 @@ int RunEngine(int argc, wchar_t** argv) {
     // sized below. Only for a monitor target: with "The game" or a window the source is that
     // window's size, which Settings and a Save derive from (PreviewConfig gets the pipeline's
     // source size) and which the monitor's mode can put in another kQualityRows row; re-deriving
-    // here would undo every Save at the next start.
+    // here would undo every Save at the next start. Nor while no display is active (sign-in): a
+    // guessed size would be saved over the value the last run derived, and that run's monitor is
+    // most likely this one.
+    const std::vector<MonitorInfo> monitors = EnumerateAllMonitors();
+    const MonitorInfo* capture_mon =
+        FindMonitor(monitors, ResolveCaptureMonitors(cfg_result.raw.at("capture.monitors")).front().device);
+    const bool capture_mon_sized = capture_mon && capture_mon->width > 0 && capture_mon->height > 0;
     if (cfg.encode_quality_preset != "custom" && cfg.capture_target == "monitor") {
-        const std::string device = ResolveCaptureMonitors(cfg_result.raw.at("capture.monitors")).front().device;
-        int src_w = 1920, src_h = 1080;
-        for (const MonitorInfo& m : EnumerateAllMonitors())
-            if (m.device == device && m.width > 0 && m.height > 0) {
-                src_w = static_cast<int>(m.width);
-                src_h = static_cast<int>(m.height);
+        if (!capture_mon_sized) {
+            Log::Warn("quality preset %s: no active display to size it for -- keeping bitrate %lld kbps",
+                      cfg.encode_quality_preset.c_str(), static_cast<long long>(cfg.encode_bitrate_kbps));
+        } else {
+            const int src_w   = static_cast<int>(capture_mon->width);
+            const int src_h   = static_cast<int>(capture_mon->height);
+            const int derived = PresetBitrateFor(cfg, src_w, src_h, DisplayRefreshHz(capture_mon->device),
+                                                 RecordingGpuCapsOf(gpu_summary));
+            if (derived > 0 && derived != cfg.encode_bitrate_kbps) {
+                Log::Info("quality preset %s: bitrate %lld -> %d kbps for %dx%d on this GPU",
+                          cfg.encode_quality_preset.c_str(), static_cast<long long>(cfg.encode_bitrate_kbps), derived,
+                          src_w, src_h);
+                cfg.encode_bitrate_kbps = derived;
+                bitrate_kbps            = static_cast<uint32_t>(derived);
+                if (resident) SaveConfig(cfg);
             }
-        const int derived = PresetBitrateFor(cfg, src_w, src_h, DisplayRefreshHz(device), RecordingGpuCapsOf(gpu_summary));
-        if (derived > 0 && derived != cfg.encode_bitrate_kbps) {
-            Log::Info("quality preset %s: bitrate %lld -> %d kbps for %dx%d on this GPU", cfg.encode_quality_preset.c_str(),
-                      static_cast<long long>(cfg.encode_bitrate_kbps), derived, src_w, src_h);
-            cfg.encode_bitrate_kbps = derived;
-            bitrate_kbps            = static_cast<uint32_t>(derived);
-            if (resident) SaveConfig(cfg);
         }
     }
 
@@ -1093,13 +1101,9 @@ int RunEngine(int argc, wchar_t** argv) {
     // main.cpp used to.
     EncoderOptions enc_opts = EncoderOptionsFor(cfg);
     {
-        const std::string device = ResolveCaptureMonitors(cfg_result.raw.at("capture.monitors")).front().device;
-        int src_w = 1920, src_h = 1080;
-        for (const MonitorInfo& m : EnumerateAllMonitors())
-            if (m.device == device && m.width > 0 && m.height > 0) {
-                src_w = static_cast<int>(m.width);
-                src_h = static_cast<int>(m.height);
-            }
+        // 1080p when the monitor isn't found (no display active yet): this is only kept in memory.
+        const int src_w = capture_mon_sized ? static_cast<int>(capture_mon->width) : 1920;
+        const int src_h = capture_mon_sized ? static_cast<int>(capture_mon->height) : 1080;
         enc_opts.preset_bitrate_codec = PresetBitrateCodec(cfg, src_w, src_h, RecordingGpuCapsOf(gpu_summary));
     }
     // The Games list: launcher scans + games.list, shared by the controller (Game mode) and every
