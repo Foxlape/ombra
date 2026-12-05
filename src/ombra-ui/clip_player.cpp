@@ -343,6 +343,20 @@ void ClipPlayer::LogPacing() {
     p = Pacing{};
 }
 
+namespace {
+bool HasDecoderFor(const GUID& subtype) {
+    MFT_REGISTER_TYPE_INFO in{MFMediaType_Video, subtype};
+    IMFActivate** acts = nullptr;
+    UINT32 count = 0;
+    if (FAILED(MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL, &in, nullptr, &acts, &count))) return false;
+    for (UINT32 i = 0; i < count; ++i) acts[i]->Release();
+    CoTaskMemFree(acts);
+    return count > 0;
+}
+}  // namespace
+
+bool ClipPlayer::HasHevcDecoder() { return HasDecoderFor(MFVideoFormat_HEVC); }
+
 bool ClipPlayer::HasAv1Decoder() {
     MFT_REGISTER_TYPE_INFO in{MFMediaType_Video, MFVideoFormat_AV1};
     IMFActivate** acts = nullptr;

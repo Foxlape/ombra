@@ -163,8 +163,12 @@ SaveOutcome DoSaveImpl(SaveContext* ctx, int64_t t_end, const std::wstring* grou
             root_dir += L"\\" + game_name;
         }
 
+        if (!group_folder_name || group_folder_name->empty()) {
+            const SYSTEMTIME pressed = LocalTimeAtQpc(t_end);
+            return FreeClipPath(root_dir, output_filename, game_name, ctx->monitor_suffix, pressed, L"", ext);
+        }
         std::wstring fn;
-        if (group_folder_name && !group_folder_name->empty()) {
+        {
             // N>1 monitors: one subfolder per save event (named like a normal single-monitor
             // save filename would be, minus the extension), each monitor's file inside named by
             // its label ("DISPLAY1.mp4", "Primary.mp4", ...) instead of a flat filename with
@@ -172,11 +176,6 @@ SaveOutcome DoSaveImpl(SaveContext* ctx, int64_t t_end, const std::wstring* grou
             // look-alike filenames sharing one folder.
             root_dir += L"\\" + *group_folder_name;
             fn = (ctx->monitor_label.empty() ? L"capture" : ctx->monitor_label) + L".mp4";
-        } else {
-            const SYSTEMTIME pressed = LocalTimeAtQpc(t_end);
-            fn = SanitizeFileName(FormatFilename(
-                output_filename.empty() ? "{game} {date} {time}{monitor_suffix}" : output_filename,
-                game_name, ctx->monitor_suffix, &pressed));
         }
         std::wstring full = WithContainerExtension(root_dir + L"\\" + fn, ext);
         if (GetFileAttributesW(full.c_str()) != INVALID_FILE_ATTRIBUTES) {
@@ -316,6 +315,27 @@ SaveOutcome DoSaveImpl(SaveContext* ctx, int64_t t_end, const std::wstring* grou
 
 
 }  // namespace
+
+SYSTEMTIME LocalTimeAtQpcForName(int64_t qpc) { return LocalTimeAtQpc(qpc); }
+
+std::wstring FreeClipPath(const std::wstring& root_dir, const std::string& filename_template,
+                          const std::wstring& game_name, const std::wstring& monitor_suffix,
+                          const SYSTEMTIME& when, const std::wstring& name_suffix, const std::wstring& ext) {
+    std::wstring name = FormatFilename(
+        filename_template.empty() ? "{game} {date} {time}{monitor_suffix}" : filename_template,
+        game_name, monitor_suffix, &when);
+    if (!name_suffix.empty()) name = WithContainerExtension(name, L"") + name_suffix;  // before any .mp4
+    const std::wstring fn = SanitizeFileName(name);
+    std::wstring full = WithContainerExtension(root_dir + L"\\" + fn, ext);
+    if (GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES) return full;
+    const std::wstring base = full.substr(0, full.size() - ext.size());
+    for (int i = 1;; ++i) {
+        wchar_t suffix[16];
+        swprintf_s(suffix, L"_%03d", i);
+        const std::wstring candidate = base + suffix + ext;
+        if (GetFileAttributesW(candidate.c_str()) == INVALID_FILE_ATTRIBUTES) return candidate;
+    }
+}
 
 std::wstring WithContainerExtension(const std::wstring& path, const std::wstring& ext) {
     const size_t name_start = path.find_last_of(L"\\/") == std::wstring::npos ? 0 : path.find_last_of(L"\\/") + 1;

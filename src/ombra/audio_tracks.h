@@ -134,6 +134,27 @@ public:
     // encoding up to t_end first. Each track's skip_samples trims its first frame to floor_qpc.
     std::vector<MuxAudioTrack> Collect(int64_t floor_qpc, int64_t t_end_qpc);
 
+    // Recording (recording.h) reads the tracks a stretch at a time, by grid slot: slot k is AAC
+    // frame k, timeline frames [k*1024, (k+1)*1024). SlotAt: the slot `qpc` lies in, and how many of
+    // its samples come before `qpc` (a recording's first frame is trimmed by that, as Collect does).
+    int64_t SlotAt(int64_t qpc, uint32_t* samples_before = nullptr) const;
+    struct SlotTrack {
+        std::string                       key;   // identity across SetSources ("g:<group>", "full")
+        std::string                       name;
+        std::vector<std::vector<uint8_t>> frames;  // slots [first_slot, end_slot), silence in holes
+    };
+    struct SlotBatch {
+        int64_t                end_slot = 0;
+        std::vector<uint8_t>   asc;           // shared by every track; changes with the AAC profile
+        uint32_t               bitrate_bps = 0;
+        std::vector<uint8_t>   silent_frame;  // empty: no AAC encoder, so no audio at all
+        std::vector<SlotTrack> tracks;        // every track now, in track order
+    };
+    // Frames for slots [first_slot, end): `end` is the slot `end_qpc` falls in, or the one after it
+    // with `through_end` (a recording's last batch, which must cover its end). Encodes up to
+    // `end_qpc` first, as Collect does. A slot the ring no longer holds (read too late) is silence.
+    SlotBatch CollectSlots(int64_t first_slot, int64_t end_qpc, bool through_end);
+
     // Live buffer.seconds change: every track's ring is re-created (encoded audio is dropped, the
     // same as the video ring).
     void Resize(Sizing sizing);

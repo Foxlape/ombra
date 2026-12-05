@@ -42,7 +42,9 @@ struct TrayMenuState {
     std::wstring game;                // the game being recorded, empty when none
     double       buffer_seconds = 0;
     std::string  theme = "dark";      // ui.theme (ombra/ui_palette.h)
-    std::wstring save_hotkey, toggle_hotkey, overlay_hotkey;
+    std::wstring save_hotkey, toggle_hotkey, overlay_hotkey, record_hotkey;
+    bool         session_recording = false;  // a recording runs (recording.h)
+    double       recording_seconds = 0;
     std::wstring update_ready;        // a downloaded, verified update's version, empty when none
 };
 
@@ -51,6 +53,7 @@ struct TrayMenuActions {
     std::function<TrayMenuState()> state;
     std::function<void()>          save_clip;
     std::function<void()>          toggle_replay;
+    std::function<void()>          toggle_record;  // starts or stops a recording
     std::function<std::wstring()>  clips_folder;  // resolved output root
     std::function<void()>          install_update;
 };

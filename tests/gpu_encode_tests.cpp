@@ -20,6 +20,7 @@
 #include "ombra/x264_encoder.h"
 
 #include <optional>
+#include "ombra/mux.h"
 #include "ombra/util.h"
 
 #include <d3d11_4.h>
@@ -158,6 +159,7 @@ void RoundTripColours(const EncodeAdapter& adapter, const std::wstring& out_name
     };
 
     std::vector<uint8_t> stream;
+    std::vector<MuxAu>   aus;   // the same AUs, for an MP4 of HEVC (hvcC from the encoder's own VPS/SPS/PPS)
     std::vector<size_t>  keys;  // indices the encoder flagged is_keyframe
     uint64_t             timestamp = 0;
     for (const Colour& c : colours) {
@@ -171,10 +173,24 @@ void RoundTripColours(const EncodeAdapter& adapter, const std::wstring& out_name
             if (first) CHECK_MESSAGE(au.is_keyframe, "the first AU must be an IDR");
             if (au.is_keyframe) keys.push_back(static_cast<size_t>(timestamp - 1));
             stream.insert(stream.end(), au.data, au.data + au.size);
+            if (codec == VideoCodec::HEVC) aus.push_back({{au.data, au.data + au.size}, au.is_keyframe, timestamp - 1});
             encoder.UnlockLast();
         }
     }
+    const std::vector<uint8_t> params = encoder.SequenceParams();
     encoder.Close();
+
+    if (codec == VideoCodec::HEVC) {
+        const std::wstring mp4 = TestOutputPath(L"gpu\\" + out_name + L".mp4");
+        REQUIRE(EnsureParentDir(mp4));
+        REQUIRE(MuxWriteMp4(mp4, params, kWidth, kHeight, kFps, aus, {}, VideoCodec::HEVC));
+        const ProbeInfo mp4_probe = Probe(mp4);
+        REQUIRE_MESSAGE(mp4_probe.ok, mp4_probe.error);
+        CHECK(mp4_probe.Of("video").at(0).codec_name == "hevc");
+        CHECK(mp4_probe.Of("video").at(0).color_primaries == "bt709");
+        CHECK(ProbeVideoFrames(mp4).count == aus.size());
+        CHECK(DecodeErrors(mp4).empty());
+    }
 
     const std::wstring file = TestOutputPath(L"gpu\\" + out_name);
     REQUIRE(WriteFileBytes(file, stream));
@@ -183,7 +199,7 @@ void RoundTripColours(const EncodeAdapter& adapter, const std::wstring& out_name
     REQUIRE_MESSAGE(probe.ok, probe.error);
     const auto video = probe.Of("video");
     REQUIRE(video.size() == 1);
-    CHECK(video[0].codec_name == (codec == VideoCodec::AV1 ? "av1" : "h264"));
+    CHECK(video[0].codec_name == VideoCodecName(codec));
     CHECK(video[0].width == coded.width);
     CHECK(video[0].height == coded.height);
     CHECK(video[0].color_range == "tv");
@@ -237,6 +253,11 @@ TEST_CASE("gpu: AMF round-trips solid colours and tags the stream BT.709 limited
         return;
     }
     RoundTripColours(*amd, L"colours-amf.h264");
+}
+
+TEST_CASE("gpu: NVENC HEVC round-trips solid colours, tags BT.709 limited, flags key frames, muxes" *
+          doctest::test_suite("gpu")) {
+    RoundTripColours(NvidiaAdapter(), L"colours.hevc", VideoCodec::HEVC);
 }
 
 TEST_CASE("gpu: NVENC AV1 round-trips solid colours, tags BT.709 limited, flags key frames" *

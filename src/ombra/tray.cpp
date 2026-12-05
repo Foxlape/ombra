@@ -4,6 +4,7 @@
 #include "ombra/brand_mark.h"
 #include "ombra/config.h"
 #include "ombra/diagnostics.h"
+#include "ombra/i18n.h"
 #include "ombra/log.h"
 #include "ombra/paths.h"
 #include "ombra/protocol.h"
@@ -31,6 +32,7 @@ constexpr UINT kMenuIdToggleReplay = 5;
 constexpr UINT kMenuIdClipsFolder  = 6;
 constexpr UINT kMenuIdHeader       = 7;
 constexpr UINT kMenuIdInstallUpdate = 8;
+constexpr UINT kMenuIdToggleRecord  = 9;
 // Posted only by StartBundleExport's worker, lParam a BundleDone it allocated. A private WM_APP id,
 // not a registered message: those can arrive by broadcast, and this handler frees lParam.
 // engine.cpp uses WM_APP + 1 (tray callback), hotkeys.h WM_APP + 20.
@@ -198,10 +200,10 @@ HBITMAP RenderDotBitmap(int size, int d, COLORREF rgb) {
 
 std::wstring FormatBufferLength(double seconds) {
     const int s = static_cast<int>(seconds + 0.5);
+    if (s < 60)      return TrF(L"{0} s", {std::to_wstring(s)});
+    if (s % 60 == 0) return TrF(L"{0} min", {std::to_wstring(s / 60)});
     wchar_t buf[32];
-    if (s < 60)            swprintf_s(buf, L"%d s", s);
-    else if (s % 60 == 0)  swprintf_s(buf, L"%d min", s / 60);
-    else                   swprintf_s(buf, L"%d:%02d", s / 60, s % 60);
+    swprintf_s(buf, L"%d:%02d", s / 60, s % 60);
     return buf;
 }
 
@@ -340,6 +342,10 @@ bool Tray::HandleWindowMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
             if (menu_actions_.toggle_replay) menu_actions_.toggle_replay();
             return true;
         }
+        if (id == kMenuIdToggleRecord) {
+            if (menu_actions_.toggle_record) menu_actions_.toggle_record();
+            return true;
+        }
         if (id == kMenuIdClipsFolder) {
             if (!menu_actions_.clips_folder) return true;
             std::wstring folder = menu_actions_.clips_folder();
@@ -360,10 +366,10 @@ bool Tray::HandleWindowMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
         if (done->result.ok) {
             Log::Info("diagnostics bundle  %zu files, %.1f MB written", done->result.files,
                       done->result.bytes / (1024.0 * 1024.0));
-            ShowBalloon(L"Logs saved", L"Attach the selected .zip to your report.");
+            ShowBalloon(Tr(L"Logs saved"), Tr(L"Attach the selected .zip to your report."));
         } else {
             Log::Error("diagnostics bundle  not written: %s", done->result.error.c_str());
-            ShowBalloon(L"Couldn't save logs", WideFromUtf8(done->result.error));
+            ShowBalloon(Tr(L"Couldn't save logs"), WideFromUtf8(done->result.error));
         }
         return true;
     }
@@ -465,33 +471,43 @@ void Tray::ShowContextMenu(HWND hwnd) {
         // back into the unthemed classic one, and a disabled item's icon is drawn grey.
         std::wstring status;
         COLORREF dot;
-        if (!s.replay_on) {
-            status = L"Instant Replay off";
+        if (s.session_recording) {
+            const long long t = static_cast<long long>(s.recording_seconds);
+            wchar_t clock[32];
+            if (t >= 3600) swprintf_s(clock, L"%lld:%02lld:%02lld", t / 3600, t / 60 % 60, t % 60);
+            else swprintf_s(clock, L"%lld:%02lld", t / 60, t % 60);
+            status = TrF(L"Recording {0}", {clock});
+            dot    = dark ? RGB(239, 68, 68) : RGB(217, 45, 45);
+        } else if (!s.replay_on) {
+            status = Tr(L"Instant Replay off");
             dot    = dark ? RGB(110, 110, 110) : RGB(150, 150, 150);
         } else if (!s.recording) {
-            status = L"Waiting for a game";
+            status = Tr(L"Waiting for a game");
             dot    = dark ? RGB(245, 158, 11) : RGB(185, 110, 0);
         } else {
-            status = (s.game.empty() ? std::wstring(L"Recording") : s.game) + L" \u00b7 last " +
-                     FormatBufferLength(s.buffer_seconds);
+            status = TrF(L"{0} \u00b7 last {1}", {s.game.empty() ? std::wstring(Tr(L"Recording")) : s.game,
+                                                     FormatBufferLength(s.buffer_seconds)});
             dot    = dark ? RGB(239, 68, 68) : RGB(217, 45, 45);
         }
         add(kMenuIdHeader, status, RenderDotBitmap(icon_px, MulDiv(10, dpi, 96), dot), MFS_DEFAULT);
         separator();
-        add(kMenuIdSaveClip, with_key(L"Save clip", s.save_hotkey), glyph(0xE74E));
-        add(kMenuIdToggleReplay, with_key(L"Instant Replay", s.toggle_hotkey), nullptr,
+        add(kMenuIdSaveClip, with_key(Tr(L"Save clip"), s.save_hotkey), glyph(0xE74E));
+        if (menu_actions_.toggle_record)
+            add(kMenuIdToggleRecord, with_key(Tr(s.session_recording ? L"Stop recording" : L"Start recording"), s.record_hotkey),
+                glyph(s.session_recording ? 0xE71A : 0xE7C8));
+        add(kMenuIdToggleReplay, with_key(Tr(L"Instant Replay"), s.toggle_hotkey), nullptr,
             s.replay_on ? MFS_CHECKED : 0);
-        add(kMenuIdClipsFolder, L"Open clips folder", glyph(0xE838));
+        add(kMenuIdClipsFolder, Tr(L"Open clips folder"), glyph(0xE838));
         separator();
-        add(kMenuIdOpenSettings, with_key(L"Settings", s.overlay_hotkey), glyph(0xE713));
+        add(kMenuIdOpenSettings, with_key(Tr(L"Settings"), s.overlay_hotkey), glyph(0xE713));
         if (!s.update_ready.empty() && menu_actions_.install_update)
-            add(kMenuIdInstallUpdate, L"Install update " + s.update_ready, glyph(0xE896));
+            add(kMenuIdInstallUpdate, TrF(L"Install update {0}", {s.update_ready}), glyph(0xE896));
     } else {
-        add(kMenuIdOpenSettings, L"Open Settings", glyph(0xE713));
+        add(kMenuIdOpenSettings, Tr(L"Open Settings"), glyph(0xE713));
     }
-    add(kMenuIdGetLogs, L"Get logs", glyph(0xE9D9), bundle_busy_ ? MFS_DISABLED : 0);
+    add(kMenuIdGetLogs, Tr(L"Get logs"), glyph(0xE9D9), bundle_busy_ ? MFS_DISABLED : 0);
     separator();
-    add(kMenuIdExit, L"Exit", glyph(0xE7E8));
+    add(kMenuIdExit, Tr(L"Exit"), glyph(0xE7E8));
     // Checks and icons share one column, as in Explorer's menus.
     MENUINFO mi{};
     mi.cbSize  = sizeof(mi);

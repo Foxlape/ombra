@@ -26,7 +26,12 @@ struct ClipInfo {
     // Foundation ignores edit lists, so a decoded frame's presentation time is its sample time plus
     // this.
     double              video_offset_s = 0.0;
+    // Chapters (moov/udta/chpl): a recording's bookmarks, in the clip's time, in order.
+    std::vector<MuxChapter> chapters;
 };
+
+// The chapters inside [start_s, end_s), moved to start at 0 there: a trim's.
+std::vector<MuxChapter> ChaptersWithin(const std::vector<MuxChapter>& chapters, double start_s, double end_s);
 
 // Parses the moov box only (a few small reads). False with `error` set for anything this reader
 // doesn't handle.

@@ -323,7 +323,8 @@ bool AmfEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fps
     res = context_->InitDX11(device);
     if (res != AMF_OK) return OpenFailed("AMFContext::InitDX11", res);
 
-    codec_ = options.codec;
+    codec_ = CodecFor(options.codec);
+    if (codec_ != options.codec) Log::Info("amf               HEVC isn't wired to AMF in this build, encoding H.264");
     if (codec_ == VideoCodec::AV1) {
         res = Av1UnsupportedForTest() ? AMF_NOT_SUPPORTED
                                       : runtime_->factory->CreateComponent(context_, AMFVideoEncoder_AV1, &encoder_);

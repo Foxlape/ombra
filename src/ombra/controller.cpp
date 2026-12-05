@@ -178,7 +178,9 @@ GameArmDecision DecideGameArm(GameVerdict verdict, double confidence) {
 }
 
 bool WantArmed(const ArmInputs& in) {
-    if (!in.user_enabled || in.display_off) return false;
+    if (in.display_off) return false;
+    if (in.recording) return !in.window_target || in.target_present;
+    if (!in.user_enabled) return false;
     if (in.window_target) return in.target_present;
     return !in.only_in_games || in.target_present;
 }
@@ -193,7 +195,7 @@ bool StepArm(ArmState& state, const ArmInputs& in, int64_t now_ms, int64_t settl
         state.leaving = false;
         return true;
     }
-    if (!in.user_enabled) {
+    if (!in.user_enabled && !in.recording) {
         state.armed   = false;
         state.leaving = false;
         return false;
@@ -293,7 +295,23 @@ void BufferController::SetUserEnabled(bool enabled) {
         std::lock_guard<std::mutex> lock(settings_mutex_);
         always = !NeedsWindowPoll(settings_.mode, settings_.target) && !display_off_.load(std::memory_order_acquire);
     }
-    if (!enabled || always) ApplyArmed(enabled);
+    // A running recording keeps the pipelines armed through the switch going off (SetRecording).
+    if (!enabled ? !Recording() : always) ApplyArmed(enabled);
+    Wake(nullptr);
+}
+
+void BufferController::SetRecording(bool recording) {
+    if (recording_.exchange(recording, std::memory_order_acq_rel) == recording) return;
+    Log::Info("buffer controller  recording %s", recording ? "started: holding the pipelines armed" : "ended");
+    // Like the switch: arm now when the answer needs no look at the screen.
+    bool always = false;
+    {
+        std::lock_guard<std::mutex> lock(settings_mutex_);
+        always = settings_.target != "window" && !display_off_.load(std::memory_order_acquire);
+    }
+    if (recording && always) ApplyArmed(true);
+    // Ending one with the switch off disarms at once, as switching off would.
+    if (!recording && !UserEnabled()) ApplyArmed(false);
     Wake(nullptr);
 }
 
@@ -411,6 +429,7 @@ bool BufferController::ScoreForeground(HWND hwnd, bool rescore) {
 void BufferController::Evaluate(const Settings& s) {
     ArmInputs in;
     in.user_enabled  = UserEnabled();
+    in.recording     = Recording();
     in.only_in_games = s.mode == "game";
     in.window_target = s.target == "window";
     in.display_off   = display_off_.load(std::memory_order_acquire);

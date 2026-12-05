@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,12 @@ using MuxReadSample = std::function<bool(size_t i, std::vector<uint8_t>& annexb)
 // 0 means the coded size: no clap.
 struct MuxPicture {
     uint32_t width = 0, height = 0;
+};
+
+// A chapter: where it starts in the file's time, and its name (UTF-8). Bookmarks become these.
+struct MuxChapter {
+    double      seconds = 0;
+    std::string title;
 };
 
 // One AAC access unit ready for muxing: a raw (non-ADTS) raw_data_block, as AacEncoder emits it
@@ -85,11 +92,14 @@ struct MuxAudioTrack {
 //
 // `last_sample_ticks`: the final sample has no next one to measure against. A trim passes how long
 // it really held, or the clip ends early when a skipped tick follows the cut.
+//
+// `chapters` (a trimmed recording's bookmarks, in its own time): written as moov/udta/chpl.
 bool MuxWriteMp4(const std::wstring& path, const std::vector<uint8_t>& codec_header,
                   uint32_t width, uint32_t height, uint32_t fps,
                   const std::vector<MuxVideoSample>& samples, const MuxReadSample& read,
                   const std::vector<MuxAudioTrack>& audio_tracks, VideoCodec codec,
-                  uint32_t last_sample_ticks = 1, MuxPicture picture = {});
+                  uint32_t last_sample_ticks = 1, MuxPicture picture = {},
+                  const std::vector<MuxChapter>* chapters = nullptr);
 
 // The same over AUs already in memory (tests).
 bool MuxWriteMp4(const std::wstring& path, const std::vector<uint8_t>& codec_header,
@@ -97,9 +107,76 @@ bool MuxWriteMp4(const std::wstring& path, const std::vector<uint8_t>& codec_hea
                   const std::vector<MuxAudioTrack>& audio_tracks = {},
                   VideoCodec codec = VideoCodec::H264, MuxPicture picture = {});
 
+// A recording's MP4, written while it records (recording.h). Samples arrive a batch at a time and
+// every run of one track's samples becomes a chunk in the mdat, so the file comes out interleaved
+// and nothing is held in memory but the sample tables (about 4 bytes a sample: 1 MB an hour at
+// 60 fps). Same boxes as MuxWriteMp4 otherwise. The moov goes at the end, in Finish: until then
+// no player opens the file, and a crash leaves an mdat without one.
+class Mp4StreamWriter {
+public:
+    struct AudioTrackSpec {
+        std::string          name = "Audio";
+        std::string          language = "und";
+        uint32_t             sample_rate = 48000;
+        uint32_t             bitrate_bps = 0;
+        std::vector<uint8_t> asc;
+        uint32_t             skip_samples = 0;  // MuxAudioTrack::skip_samples
+    };
+
+    Mp4StreamWriter();
+    // Not finished: the file is deleted.
+    ~Mp4StreamWriter();
+    Mp4StreamWriter(const Mp4StreamWriter&) = delete;
+    Mp4StreamWriter& operator=(const Mp4StreamWriter&) = delete;
+
+    // Creates `path` and writes ftyp and the mdat header. False: the file can't be made or the
+    // codec header doesn't parse. `journal_path`, when given, gets what the moov needs as the file
+    // is written (mux.cpp describes it), so a recording cut off by a crash can be finished with
+    // Recover; Finish deletes it.
+    bool Open(const std::wstring& path, const std::vector<uint8_t>& codec_header, uint32_t width,
+              uint32_t height, uint32_t fps, VideoCodec codec, MuxPicture picture,
+              const std::vector<AudioTrackSpec>& audio_tracks, const std::wstring& journal_path = L"");
+    // One access unit, Annex-B as the ring holds it. Samples before the first keyframe are skipped.
+    // `tick_index` orders and times them as in MuxVideoSample; a non-increasing one counts one tick.
+    bool WriteVideo(const std::vector<uint8_t>& au, bool is_keyframe, uint64_t tick_index);
+    // One AAC frame of audio track `track` (Open's order).
+    bool WriteAudio(size_t track, const std::vector<uint8_t>& frame);
+    // A chapter at `seconds` into the file (a bookmark); written into the moov at Finish.
+    void AddMarker(double seconds, const std::string& title);
+    // Hands what's buffered to the disk; false once any write failed.
+    bool Flush();
+    // Writes the moov. False: nothing was playable or a write failed; the file stays if it holds
+    // footage (it can't be played without a moov, but a repair tool can rebuild one).
+    bool Finish();
+
+    uint64_t Bytes() const;
+    double   VideoSeconds() const;
+    size_t   VideoSamples() const;
+
+    // Leaves the file and journal as a crash would (tests).
+    void AbandonForTest();
+
+    // Finishes the file a journal describes, as far as its samples reached the disk: cuts it after
+    // the last whole one and writes the mdat size and the moov. False with `error` when the journal
+    // is unreadable, the file is gone, or no video got written; the caller decides what to keep.
+    struct RecoveredStream {
+        std::wstring path;
+        double       seconds = 0;
+        uint64_t     samples = 0;
+    };
+    static bool Recover(const std::wstring& journal_path, RecoveredStream* out, std::string* error);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 // ISO/IEC 14496-15 AVCDecoderConfigurationRecord built from Encoder::SequenceParams()'s Annex-B
 // SPS/PPS. Exported for mux_tests.cpp, which checks it against a real x264 fixture.
 std::vector<uint8_t> BuildAvcC(const std::vector<uint8_t>& sps_pps_annexb);
+// ISO/IEC 14496-15 HEVCDecoderConfigurationRecord from an Annex-B VPS+SPS+PPS (an HEVC encoder's
+// SequenceParams()). Empty when one of them is missing or the SPS doesn't parse.
+std::vector<uint8_t> BuildHvcC(const std::vector<uint8_t>& vps_sps_pps_annexb);
 
 // Converts one AU's Annex-B NALs to length-prefixed form, dropping in-band SPS/PPS (avcC already
 // carries them).

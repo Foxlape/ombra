@@ -4,6 +4,8 @@
 
 #include "ombra/reconfig.h"
 
+#include <windows.h>
+
 #include <cstdint>
 #include <functional>
 #include <future>
@@ -34,6 +36,15 @@ std::wstring WithContainerExtension(const std::wstring& path, const std::wstring
 // One file-name component with every character Windows rejects (<>:"/\|?* and controls) replaced
 // by '_'. output.filename is user-typed and {game} comes from a process name.
 std::wstring SanitizeFileName(std::wstring name);
+
+// A clip file in `root_dir` named by `filename_template` (output.filename) for `when`, with
+// `name_suffix` added to the name and `ext` (".mp4") after it. Never an existing file: the first free
+// "_001" suffix instead. A recording names its parts with this too (recording.h).
+std::wstring FreeClipPath(const std::wstring& root_dir, const std::string& filename_template,
+                          const std::wstring& game_name, const std::wstring& monitor_suffix,
+                          const SYSTEMTIME& when, const std::wstring& name_suffix, const std::wstring& ext);
+// Local wall-clock time of `qpc` (a hotkey press within the last ten minutes; else now).
+SYSTEMTIME LocalTimeAtQpcForName(int64_t qpc);
 
 // `group_folder_name`, when non-null, names the subfolder a multi-monitor SaveReplay action
 // writes each monitor's file into. Clears ctx->save_in_flight on every

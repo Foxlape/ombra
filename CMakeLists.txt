@@ -149,6 +149,8 @@ add_library(ombra_core STATIC
     src/ombra/aac_encoder.cpp
     src/ombra/reconfig.cpp
     src/ombra/save.cpp
+    src/ombra/recording.cpp
+    src/ombra/i18n.cpp
     src/ombra/update.cpp
     src/ombra/engine_pipe.cpp)
 target_include_directories(ombra_core PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -237,6 +239,7 @@ add_executable(ombra-tests
     tests/support/amf_caps.cpp
     tests/support/av1_fixture.cpp
     tests/support/h264_fixture.cpp
+    tests/support/hevc_fixture.cpp
     tests/support/audio_analysis.cpp
     tests/support/media_probe.cpp
     tests/support/synthetic_capture.cpp
@@ -249,10 +252,12 @@ add_executable(ombra-tests
     tests/gpu_encode_tests.cpp
     tests/pipeline_gpu_tests.cpp
     tests/av1_mux_tests.cpp
+    tests/hevc_mux_tests.cpp
     tests/frame_scaler_tests.cpp
     tests/memory_soak_gpu_tests.cpp
     tests/clip_player_tests.cpp
     tests/save_tests.cpp
+    tests/recording_tests.cpp
     tests/mux_tests.cpp
     tests/clip_file_tests.cpp
     tests/json_tests.cpp
@@ -280,6 +285,7 @@ add_executable(ombra-tests
     tests/color_tests.cpp
     tests/controls_tests.cpp
     tests/motion_tests.cpp
+    tests/i18n_tests.cpp
     src/ombra-ui/fonts.rc)  # the UI tests render with the embedded fonts, as ombra-ui does
 # The UI fonts (third_party/fonts): rc.exe finds RCDATA files on the include path, so the repo root
 # goes on fonts.rc's, and the .ttf files are its dependencies.
@@ -338,6 +344,7 @@ add_executable(ombra-ui WIN32
     src/ombra/clip_file.cpp
     src/ombra/mux.cpp
     src/ombra/av1.cpp
+    src/ombra/i18n.cpp
     src/ombra-ui/ombra-ui.rc
     src/ombra-ui/fonts.rc)
 target_link_libraries(ombra-ui PRIVATE ombra_ui_core dwmapi)

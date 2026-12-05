@@ -1,5 +1,6 @@
 #include "ombra-ui/ui/controls.h"
 #include "ombra/brand.h"
+#include "ombra/i18n.h"
 
 #include "ombra-ui/ui/color.h"
 #include "ombra-ui/ui/draw_probe.h"
@@ -961,7 +962,7 @@ std::wstring StepperControl::Format(double v) const {
     if (!min_label.empty() && v <= min) return min_label;
     wchar_t num[32];
     std::swprintf(num, 32, step < 1 ? L"%.1f" : L"%.0f", v);
-    return unit.empty() ? std::wstring(num) : std::wstring(num) + L" " + unit;
+    return unit.empty() ? std::wstring(num) : std::wstring(num) + L" " + ombra::Tr(unit);
 }
 
 int LevelMeter::LitBlocks() const {
@@ -1269,7 +1270,7 @@ void TemplateFieldControl::Draw(ID2D1DeviceContext* dc, const Theme& t, float s)
     float ix = r.left;
     for (size_t i = 0; i < n_insert; ++i) {
         const bool reset = i == tokens.size();
-        const std::wstring label = reset ? L"Reset" : L"+ " + tokens[i].label;
+        const std::wstring label = reset ? std::wstring(ombra::Tr(L"Reset")) : L"+ " + ombra::Tr(tokens[i].label);
         const float w = p.TextW(label, TypeRole::Caption) + 2 * chip_px;
         if (reset) ix = r.right - w;
         const auto box = D2D1::RectF(ix, iy, ix + w, iy + ih);
@@ -1397,7 +1398,7 @@ void PathControl::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
     const D2D1_RECT_F r = RowBox(bounds, bounds.left, bounds.right - bounds.left, h);
     p.Fill(r, rad, c.raised);
     p.Stroke(r, rad, c.line_strong);
-    const std::wstring browse = L"Browse";
+    const std::wstring browse = ombra::Tr(L"Browse");
     const float bw = p.TextW(browse, TypeRole::Label) + 2 * px;
     const float inset = z.space_xxs() * s;
     const auto b = D2D1::RectF(r.right - bw - inset, r.top + inset, r.right - inset, r.bottom - inset);
@@ -1491,12 +1492,12 @@ void KeyCaptureControl::OnCaptureKey(UINT vk, bool down) {
     }
     const ombra::HotkeyCombo combo{held_mods_, vk};
     if (ombra::HotkeyKeyName(vk).empty()) {
-        error_ = L"" OMBRA_PRODUCT_NAME " can't bind that key. Use a letter, digit, F-key or navigation key.";
+        error_ = ombra::Tr(L"" OMBRA_PRODUCT_NAME " can't bind that key. Use a letter, digit, F-key or navigation key.");
         return;
     }
     const std::wstring candidate = Widen(ombra::FormatHotkeySpec(combo));
     if (const ombra::HotkeyProblem p = ombra::ValidateHotkeyCombo(combo); p != ombra::HotkeyProblem::None) {
-        error_ = candidate + L": " + Widen(ombra::HotkeyProblemText(p));
+        error_ = candidate + L": " + ombra::Tr(Widen(ombra::HotkeyProblemText(p)));
         return;
     }
     if (validate) {
@@ -1568,7 +1569,7 @@ void KeyCaptureControl::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
     for (const auto& k : caps) draw_cap(k, cap_w(k), false);
     if (recording_) draw_cap(L"\x2026", h, true);
     else if (caps.empty())
-        p.Text(L"Not set", TypeRole::Body, D2D1::RectF(r.left, r.top, r.right - px, r.bottom), c.text3, {TextAlign::Trailing});
+        p.Text(ombra::Tr(L"Not set"), TypeRole::Body, D2D1::RectF(r.left, r.top, r.right - px, r.bottom), c.text3, {TextAlign::Trailing});
     if (focus_visible) p.Focus(r, rad);
 }
 
@@ -1659,7 +1660,7 @@ void ColorPickerControl::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
     p.Text(hexs, TypeRole::Mono, D2D1::RectF(x, cy - d / 2, bounds.right, cy + d / 2),
            selected == static_cast<int>(presets.size()) ? c.text : c.text3);
     if (ShowsNote(t))
-        p.Note(L"Close to the red " OMBRA_PRODUCT_NAME " uses for errors", bounds.left, cy + d / 2 + pad + z.space_xxs() * s, c.warning);
+        p.Note(ombra::Tr(L"Close to the red " OMBRA_PRODUCT_NAME " uses for errors"), bounds.left, cy + d / 2 + pad + z.space_xxs() * s, c.warning);
     if (focus_visible) p.Focus(D2D1::RectF(bounds.left, cy - d / 2 - pad, x - gap, cy + d / 2 + pad), d);
 }
 
@@ -1876,7 +1877,7 @@ void ThemePickerControl::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
         const float lx = r.left + pad + d + z.space_sm() * s;
         const std::wstring hex = HexText(rgb);
         const float hw = p.TextW(hex, TypeRole::Mono) + 1;
-        p.Text(FieldName(i), TypeRole::Body, D2D1::RectF(lx, r.top, r.right - pad - hw - z.space_sm() * s, r.bottom), c.text,
+        p.Text(ombra::Tr(FieldName(i)), TypeRole::Body, D2D1::RectF(lx, r.top, r.right - pad - hw - z.space_sm() * s, r.bottom), c.text,
                {TextAlign::Leading, false, true});
         p.Text(hex, TypeRole::Mono, D2D1::RectF(r.right - pad - hw, r.top, r.right - pad, r.bottom), c.text2);
     }
@@ -2003,7 +2004,7 @@ void ColorEditorPopup::Place(const D2D1_RECT_F& anchor, const D2D1_RECT_F& view,
     hex_.on_commit = [this](const std::wstring& txt) {
         uint32_t v = 0;
         if (!ParseHex(txt, &v)) {
-            hex_.error_text = L"Six hex digits, like #3d7eff";
+            hex_.error_text = ombra::Tr(L"Six hex digits, like #3d7eff");
             return;
         }
         Commit();
@@ -2095,7 +2096,7 @@ void ColorEditorPopup::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
     const wchar_t* why = a.fill_moved ? (light ? L"Darker, so filled controls stand out." : L"Lighter, so filled controls stand out.")
                        : a.text_moved ? (light ? L"Darker as text, so it stays readable." : L"Lighter as text, so it stays readable.")
                                       : L"Used as picked.";
-    p.Text(why, TypeRole::Caption, D2D1::RectF(foot_.left, foot_.top + line + z.space_xxs() * s, foot_.right, foot_.bottom),
+    p.Text(ombra::Tr(why), TypeRole::Caption, D2D1::RectF(foot_.left, foot_.top + line + z.space_xxs() * s, foot_.right, foot_.bottom),
            c.text3, {TextAlign::Leading, false, true});
     EndSurface(dc);
 }

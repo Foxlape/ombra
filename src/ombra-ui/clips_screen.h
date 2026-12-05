@@ -52,6 +52,7 @@ struct ClipEntry {
     bool         info_loaded = false;
     double       duration_s = 0.0;
     std::vector<double> keyframes_s;
+    std::vector<double> bookmarks_s;  // a recording's chapters (ClipInfo::chapters)
     std::vector<uint8_t> thumb_bgra;  // decoded off the UI thread; becomes `thumb` in Draw
     UINT         thumb_w = 0, thumb_h = 0;
     ComPtr<ID2D1Bitmap1> thumb;
@@ -189,7 +190,8 @@ private:
     int          selected_ = -1;       // index into clips_, -1 = grid
     std::unique_ptr<ClipPlayer> player_;
     bool         player_failed_init_ = false;
-    bool         needs_av1_extension_ = false;
+    bool         needs_av1_extension_ = false;  // the open clip's codec (AV1 or HEVC) has no decoder
+    bool         needs_hevc_ = false;           // ...and that codec is HEVC
     double       trim_in_ = 0.0, trim_out_ = 0.0;
     double       fps_ = 0.0;           // the open clip's, 0 unknown
     int64_t      step_frame_ = -1;     // the frame the last step went to, -1 after any other seek or play

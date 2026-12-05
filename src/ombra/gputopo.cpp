@@ -326,7 +326,7 @@ Topology ClassifyTopology(bool encoder_present, bool display_on_encoder, bool ga
 std::vector<RecordingGpuCaps> RecordingGpuCapsOf(const StartupGpuSummary& summary) {
     std::vector<RecordingGpuCaps> caps;
     for (const auto& g : summary.recording_gpus)
-        caps.push_back({g.vendor, g.av1, g.av1_align_w, g.av1_align_h, g.drives_display, !g.driver_too_old});
+        caps.push_back({g.vendor, g.av1, g.av1_align_w, g.av1_align_h, g.drives_display, !g.driver_too_old, g.hevc});
     return caps;
 }
 
@@ -572,7 +572,8 @@ StartupGpuSummary LogGpuTopologyStartup(const std::string& encode_preference,
     for (const auto& caps : amf_probe.adapters) {
         if (!caps.h264) continue;
         const AdapterFacts* amd = FindByLuid(adapters, caps.luid);
-        if (amd) summary.recording_gpus.push_back({"amd", "AMF", amd->description, caps.hevc, caps.av1,
+        // HEVC: NVENC only in this build (the AMF encoder opens H.264 for it), so not offered here.
+        if (amd) summary.recording_gpus.push_back({"amd", "AMF", amd->description, false, caps.av1,
                                                    caps.av1_align_w, caps.av1_align_h, amd->owns_target_monitor});
     }
     // The CPU encoder records on any machine; always offered, always last.

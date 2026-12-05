@@ -20,10 +20,12 @@
 #include "ombra/av1.h"
 #include "ombra/die.h"
 #include "ombra/log.h"
+#include "ombra/util.h"
 
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -208,6 +210,125 @@ std::vector<uint8_t> BuildAvcC(const std::vector<uint8_t>& sps_pps_annexb) {
     return out;
 }
 
+namespace {
+
+// HEVC NAL unit types (ITU-T H.265 Table 7-1) the muxer handles specially.
+constexpr uint8_t kHevcVps = 32, kHevcSps = 33, kHevcPps = 34, kHevcAud = 35;
+uint8_t HevcNalType(const uint8_t* data, const NalSpan& n) { return (data[n.offset] >> 1) & 0x3F; }
+
+// MSB-first reader over an RBSP (emulation prevention bytes already removed), with Exp-Golomb.
+class BitReader {
+public:
+    BitReader(const std::vector<uint8_t>& d, size_t bit) : d_(d), bit_(bit) {}
+    bool     Ok() const { return bit_ <= d_.size() * 8; }
+    uint32_t Bits(int n) {
+        uint32_t v = 0;
+        for (int i = 0; i < n; ++i, ++bit_)
+            v = (v << 1) | (bit_ < d_.size() * 8 ? (d_[bit_ / 8] >> (7 - bit_ % 8)) & 1u : 0u);
+        return v;
+    }
+    void     Skip(size_t n) { bit_ += n; }
+    uint32_t Ue() {
+        int zeros = 0;
+        while (Ok() && Bits(1) == 0 && zeros < 32) ++zeros;
+        return zeros ? ((1u << zeros) - 1 + Bits(zeros)) : 0;
+    }
+
+private:
+    const std::vector<uint8_t>& d_;
+    size_t                      bit_;
+};
+
+// The NAL's payload with its 2-byte header and every emulation prevention byte (00 00 03) removed.
+std::vector<uint8_t> HevcRbsp(const uint8_t* nal, size_t len) {
+    std::vector<uint8_t> out;
+    out.reserve(len);
+    int zeros = 0;
+    for (size_t i = 2; i < len; ++i) {
+        if (zeros >= 2 && nal[i] == 3) { zeros = 0; continue; }
+        zeros = nal[i] == 0 ? zeros + 1 : 0;
+        out.push_back(nal[i]);
+    }
+    return out;
+}
+
+}  // namespace
+
+// ISO/IEC 14496-15 §8.3.3.1 HEVCDecoderConfigurationRecord from NVENC's Annex-B VPS+SPS+PPS: the
+// profile, tier and level copied from the SPS's profile_tier_level, chroma format and bit depths
+// parsed after it, one array each of VPS, SPS and PPS, 4-byte NAL lengths.
+std::vector<uint8_t> BuildHvcC(const std::vector<uint8_t>& vps_sps_pps_annexb) {
+    const auto nals = SplitAnnexB(vps_sps_pps_annexb.data(), vps_sps_pps_annexb.size());
+    const uint8_t* data = vps_sps_pps_annexb.data();
+    const NalSpan* sets[3] = {nullptr, nullptr, nullptr};  // VPS, SPS, PPS
+    for (const auto& n : nals) {
+        if (n.length < 2) continue;
+        const uint8_t t = HevcNalType(data, n);
+        if (t >= kHevcVps && t <= kHevcPps && !sets[t - kHevcVps]) sets[t - kHevcVps] = &n;
+    }
+    if (!sets[0] || !sets[1] || !sets[2]) {
+        Log::Error("mux: HEVC codec header did not contain a VPS, an SPS and a PPS");
+        return {};
+    }
+    const std::vector<uint8_t> sps = HevcRbsp(data + sets[1]->offset, sets[1]->length);
+    if (sps.size() < 13) {
+        Log::Error("mux: HEVC SPS is too short to contain a profile/tier/level");
+        return {};
+    }
+    const uint32_t max_sub_layers_minus1 = (sps[0] >> 1) & 7;
+    const bool     temporal_id_nested    = sps[0] & 1;
+
+    // Past the general profile_tier_level (12 bytes after the first): sub-layers, then the fields
+    // hvcC repeats.
+    BitReader br(sps, 13 * 8);
+    std::vector<bool> profile_present(max_sub_layers_minus1), level_present(max_sub_layers_minus1);
+    for (uint32_t i = 0; i < max_sub_layers_minus1; ++i) {
+        profile_present[i] = br.Bits(1);
+        level_present[i]   = br.Bits(1);
+    }
+    if (max_sub_layers_minus1 > 0) br.Skip(2 * (8 - max_sub_layers_minus1));
+    for (uint32_t i = 0; i < max_sub_layers_minus1; ++i) {
+        if (profile_present[i]) br.Skip(88);
+        if (level_present[i]) br.Skip(8);
+    }
+    br.Ue();  // sps_seq_parameter_set_id
+    const uint32_t chroma_format_idc = br.Ue();
+    if (chroma_format_idc == 3) br.Skip(1);  // separate_colour_plane_flag
+    br.Ue();                                  // pic_width_in_luma_samples
+    br.Ue();                                  // pic_height_in_luma_samples
+    if (br.Bits(1)) { br.Ue(); br.Ue(); br.Ue(); br.Ue(); }  // conformance window
+    const uint32_t bit_depth_luma   = br.Ue();
+    const uint32_t bit_depth_chroma = br.Ue();
+    if (!br.Ok() || chroma_format_idc > 3 || bit_depth_luma > 7 || bit_depth_chroma > 7) {
+        Log::Error("mux: HEVC SPS did not parse");
+        return {};
+    }
+
+    std::vector<uint8_t> out;
+    out.push_back(1);                                    // configurationVersion
+    out.insert(out.end(), sps.begin() + 1, sps.begin() + 13);  // profile/tier/level, as the SPS has them
+    out.push_back(0xF0);                                 // reserved(4), min_spatial_segmentation_idc = 0
+    out.push_back(0x00);
+    out.push_back(0xFC);                                 // reserved(6), parallelismType = 0 (unknown)
+    out.push_back(uint8_t(0xFC | chroma_format_idc));
+    out.push_back(uint8_t(0xF8 | bit_depth_luma));
+    out.push_back(uint8_t(0xF8 | bit_depth_chroma));
+    out.push_back(0);                                    // avgFrameRate = 0 (unspecified)
+    out.push_back(0);
+    // constantFrameRate(2) = 0, numTemporalLayers(3), temporalIdNested(1), lengthSizeMinusOne(2) = 3
+    out.push_back(uint8_t((((max_sub_layers_minus1 + 1) & 7) << 3) | (temporal_id_nested ? 4 : 0) | 3));
+    out.push_back(3);                                    // numOfArrays
+    for (const NalSpan* n : sets) {
+        out.push_back(uint8_t(0x80 | HevcNalType(data, *n)));  // array_completeness = 1
+        out.push_back(0);
+        out.push_back(1);                                // numNalus
+        out.push_back(uint8_t(n->length >> 8));
+        out.push_back(uint8_t(n->length));
+        out.insert(out.end(), data + n->offset, data + n->offset + n->length);
+    }
+    return out;
+}
+
 // Converts one AU's Annex-B NALs into length-prefixed form for the mdat, at mux time
 // (ring.h's contract stays a raw-Annex-B byte store). Drops SPS/PPS NALs:
 // NVENC's repeatSPSPPS=1 puts them in-band on every IDR (encoder.h), but avcC above already
@@ -239,6 +360,10 @@ struct TrackTiming {
     std::vector<DeltaRun> deltas;         // run-length compressed, per 8.6.1.2
     uint64_t               mdat_data_offset = 0;  // absolute file offset of first sample byte
     uint64_t               total_sample_bytes = 0;
+    // Several chunks (Mp4StreamWriter): each one's file offset and sample count. Empty: one chunk
+    // at mdat_data_offset holding every sample, the clip mux's layout.
+    std::vector<uint64_t>  chunk_offsets;
+    std::vector<uint32_t>  chunk_samples;
 };
 
 // 12.1.3 Visual Sample Entry (shared header all codec-specific sample entries start with).
@@ -342,6 +467,18 @@ void WriteStss(ByteWriter& w, const TrackTiming& t) {
 void WriteStsc(ByteWriter& w, const TrackTiming& t) {
     const size_t start = w.Pos();
     WriteFullBox(w, 0, "stsc", 0, 0);
+    if (!t.chunk_offsets.empty()) {
+        // One entry per run of chunks with the same sample count (first_chunk is 1-indexed).
+        struct Run { uint32_t first_chunk, samples; };
+        std::vector<Run> runs;
+        for (size_t c = 0; c < t.chunk_samples.size(); ++c)
+            if (runs.empty() || runs.back().samples != t.chunk_samples[c])
+                runs.push_back({static_cast<uint32_t>(c + 1), t.chunk_samples[c]});
+        w.WB32(static_cast<uint32_t>(runs.size()));
+        for (const Run& r : runs) { w.WB32(r.first_chunk); w.WB32(r.samples); w.WB32(1); }
+        WriteBoxSize(w, start);
+        return;
+    }
     w.WB32(1);  // entry_count
     w.WB32(1);  // first_chunk
     w.WB32(static_cast<uint32_t>(t.sample_sizes.size()));  // samples_per_chunk
@@ -362,6 +499,17 @@ void WriteStsz(ByteWriter& w, const TrackTiming& t) {
 // 8.7.5 Chunk Offset Box; co64 once the chunk starts past 4 GB.
 void WriteStco(ByteWriter& w, const TrackTiming& t) {
     const size_t start = w.Pos();
+    if (!t.chunk_offsets.empty()) {
+        const bool wide = t.chunk_offsets.back() > UINT32_MAX;  // ascending: the last is the largest
+        WriteFullBox(w, 0, wide ? "co64" : "stco", 0, 0);
+        w.WB32(static_cast<uint32_t>(t.chunk_offsets.size()));
+        for (uint64_t off : t.chunk_offsets) {
+            if (wide) w.WB64(off);
+            else w.WB32(static_cast<uint32_t>(off));
+        }
+        WriteBoxSize(w, start);
+        return;
+    }
     const bool   wide  = t.mdat_data_offset > UINT32_MAX;
     WriteFullBox(w, 0, wide ? "co64" : "stco", 0, 0);
     w.WB32(1);  // entry_count — one chunk
@@ -677,7 +825,7 @@ void WriteFtyp(ByteWriter& w, VideoCodec codec) {
     w.WB32(512);               // minor_version
     w.WriteBytes("isom", 4);
     w.WriteBytes("iso2", 4);
-    w.WriteBytes(codec == VideoCodec::AV1 ? "av01" : "avc1", 4);
+    w.WriteBytes(codec == VideoCodec::AV1 ? "av01" : codec == VideoCodec::HEVC ? "hvc1" : "avc1", 4);
     w.WriteBytes("mp41", 4);
     WriteBoxSize(w, start);
 }
@@ -695,9 +843,29 @@ struct AudioMoovParams {
     uint32_t                    skip_samples = 0;     // MuxAudioTrack::skip_samples
 };
 
+// Nero's chapter list (moov/udta/chpl), the one VLC, mpv, MPC-HC and ffmpeg all read: start times in
+// 100 ns units, at most 255 chapters, titles up to 255 bytes of UTF-8.
+void WriteChapters(ByteWriter& w, const std::vector<MuxChapter>& chapters) {
+    const size_t udta = w.Pos();
+    WriteBox(w, 0, "udta");
+    const size_t chpl = w.Pos();
+    WriteFullBox(w, 0, "chpl", 1, 0);
+    w.WB32(0);  // reserved
+    const size_t count = (std::min)(chapters.size(), size_t{255});
+    w.W8(static_cast<uint8_t>(count));
+    for (size_t i = 0; i < count; ++i) {
+        w.WB64(static_cast<uint64_t>(std::llround((std::max)(0.0, chapters[i].seconds) * 1e7)));
+        const size_t len = (std::min)(chapters[i].title.size(), size_t{255});
+        w.W8(static_cast<uint8_t>(len));
+        w.WriteBytes(chapters[i].title.data(), len);
+    }
+    WriteBoxSize(w, chpl);
+    WriteBoxSize(w, udta);
+}
+
 void WriteMoov(ByteWriter& w, uint64_t creation_time, uint32_t width, uint32_t height,
                const VideoEntry& entry, const TrackTiming& video_t,
-               const std::vector<AudioMoovParams>& audio) {
+               const std::vector<AudioMoovParams>& audio, const std::vector<MuxChapter>* chapters = nullptr) {
     auto duration_ms = [](const TrackTiming& t) {
         return t.timescale ? (t.duration * 1000 / t.timescale) : 0;
     };
@@ -718,6 +886,7 @@ void WriteMoov(ByteWriter& w, uint64_t creation_time, uint32_t width, uint32_t h
                        *a.asc, a.bitrate_bps, *a.timing, movie_duration_ms, a.name, a.lang_packed,
                        a.skip_samples);
     }
+    if (chapters && !chapters->empty()) WriteChapters(w, *chapters);
     WriteBoxSize(w, start);
 }
 
@@ -727,15 +896,24 @@ void WriteMoov(ByteWriter& w, uint64_t creation_time, uint32_t width, uint32_t h
 class Mp4FileSink {
 public:
     explicit Mp4FileSink(const std::wstring& path) : path_(path) {
+        if (path.empty()) return;  // no file (Mp4StreamWriter::Recover's tables-only Impl)
         handle_ = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
         ok_ = handle_ != INVALID_HANDLE_VALUE;
         if (ok_) buf_.reserve(kBufferBytes);
     }
+    // An existing file, cut to `resume_at` bytes and appended to from there (a recovered recording).
+    Mp4FileSink(const std::wstring& path, uint64_t resume_at) : path_(path) {
+        handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+        ok_ = handle_ != INVALID_HANDLE_VALUE && SeekTo(resume_at) && SetEndOfFile(handle_);
+        flushed_ = resume_at;
+        if (ok_) buf_.reserve(kBufferBytes);
+    }
     ~Mp4FileSink() {
         const bool created = handle_ != INVALID_HANDLE_VALUE;
         if (created) CloseHandle(handle_);
-        if (created && !ok_) DeleteFileW(path_.c_str());  // no half-written clip left behind
+        if (created && !ok_ && !keep_) DeleteFileW(path_.c_str());  // no half-written clip left behind
     }
     Mp4FileSink(const Mp4FileSink&) = delete;
     Mp4FileSink& operator=(const Mp4FileSink&) = delete;
@@ -766,7 +944,15 @@ public:
     }
 
     // The file is deleted on destruction instead of kept.
-    void Discard() { ok_ = false; }
+    void Discard() { ok_ = false; keep_ = false; }
+    // A failed write keeps the file instead of deleting it (a recording's footage).
+    void KeepOnFailure() { keep_ = true; }
+    // Closes the file as it stands, as a crash would leave it (tests).
+    void Abandon() {
+        Flush();
+        if (handle_ != INVALID_HANDLE_VALUE) CloseHandle(handle_);
+        handle_ = INVALID_HANDLE_VALUE;
+    }
 
     bool Finish() {
         Flush();
@@ -803,9 +989,90 @@ private:
     std::wstring         path_;
     HANDLE               handle_ = INVALID_HANDLE_VALUE;
     bool                 ok_ = false;
+    bool                 keep_ = false;
     std::vector<uint8_t> buf_;
     uint64_t             flushed_ = 0;  // bytes already handed to WriteFile
 };
+
+// The video sample entry for `codec`; its config is empty when the codec header didn't parse.
+VideoEntry MakeVideoEntry(const std::vector<uint8_t>& codec_header, VideoCodec codec, uint32_t width,
+                          uint32_t height, MuxPicture picture) {
+    VideoEntry entry = codec == VideoCodec::AV1  ? VideoEntry{"av01", "av1C", BuildAv1C(codec_header.data(), codec_header.size())}
+                     : codec == VideoCodec::HEVC ? VideoEntry{"hvc1", "hvcC", BuildHvcC(codec_header)}
+                                                 : VideoEntry{"avc1", "avcC", BuildAvcC(codec_header)};
+    entry.picture.width = picture.width ? (std::min)(picture.width, width) : width;
+    entry.picture.height = picture.height ? (std::min)(picture.height, height) : height;
+    return entry;
+}
+
+// One video sample into the mdat. H.264 and HEVC: ConvertAnnexBSample's conversion (parameter sets
+// and HEVC's AUD dropped: the sample entry carries them), written straight to the sink with no
+// per-sample copy. AV1: the temporal unit minus the OBUs MP4 keeps out of samples, through
+// `scratch`. False: a malformed AV1 temporal unit.
+bool WriteVideoSampleTo(Mp4FileSink& sink, VideoCodec codec, const std::vector<uint8_t>& annexb,
+                        std::vector<uint8_t>& scratch, uint32_t& sample_size) {
+    sample_size = 0;
+    if (codec == VideoCodec::AV1) {
+        scratch.clear();
+        if (!FilterAv1Sample(annexb.data(), annexb.size(), scratch)) return false;
+        sink.Write(scratch);
+        sample_size = static_cast<uint32_t>(scratch.size());
+        return true;
+    }
+    const bool hevc = codec == VideoCodec::HEVC;
+    for (const auto& n : SplitAnnexB(annexb.data(), annexb.size())) {
+        if (n.length == 0) continue;
+        if (hevc) {
+            const uint8_t type = HevcNalType(annexb.data(), n);
+            if (type >= kHevcVps && type <= kHevcAud) continue;  // VPS / SPS / PPS / AUD
+        } else {
+            const uint8_t type = NalType(annexb.data(), n);
+            if (type == 7 || type == 8) continue;  // SPS / PPS: avcC carries them
+        }
+        const uint8_t len_be[4] = {uint8_t(n.length >> 24), uint8_t(n.length >> 16),
+                                   uint8_t(n.length >> 8), uint8_t(n.length)};
+        sink.Write(len_be, 4);
+        sink.Write(annexb.data() + n.offset, n.length);
+        sample_size += static_cast<uint32_t>(4 + n.length);
+    }
+    return true;
+}
+
+// The 8-byte free box, then the mdat header (size patched by PatchMdatSize). Returns free's offset.
+uint64_t WriteMdatHeader(Mp4FileSink& sink) {
+    const uint64_t free_start = sink.Pos();
+    ByteWriter hdr;
+    WriteBox(hdr, 8, "free");
+    WriteBox(hdr, 0, "mdat");
+    sink.Write(hdr.Data());
+    return free_start;
+}
+
+// Patches the mdat's size once its end is known: 32-bit when it fits, else free + mdat become one
+// 64-bit mdat header in the same 16 bytes (ffmpeg's trick).
+void PatchMdatSize(Mp4FileSink& sink, uint64_t free_start, uint64_t mdat_end) {
+    const uint64_t mdat_start = free_start + 8;
+    if (mdat_end - mdat_start <= UINT32_MAX) {
+        const uint32_t size = static_cast<uint32_t>(mdat_end - mdat_start);
+        const uint8_t  be[4] = {uint8_t(size >> 24), uint8_t(size >> 16), uint8_t(size >> 8), uint8_t(size)};
+        sink.Patch(mdat_start, be, 4);
+    } else {
+        ByteWriter wide;  // size = 1, then the 64-bit largesize, starting where free was
+        wide.WB32(1);
+        wide.WriteBytes("mdat", 4);
+        wide.WB64(mdat_end - free_start);
+        sink.Patch(free_start, wide.Data().data(), wide.Data().size());
+    }
+}
+
+// MP4 timestamps are seconds since 1904-01-01; 2082844800 is the offset to the Unix epoch.
+uint64_t Mp4Now() { return static_cast<uint64_t>(std::time(nullptr)) + 2082844800ULL; }
+
+// Appends one stts duration, run-length compressed.
+void AddDelta(TrackTiming& t, uint32_t delta) {
+    if (!t.deltas.empty() && t.deltas.back().delta == delta) t.deltas.back().count++;
+    else t.deltas.push_back({1, delta});
+}
 
 }  // namespace
 
@@ -813,17 +1080,13 @@ bool MuxWriteMp4(const std::wstring& path, const std::vector<uint8_t>& codec_hea
                   uint32_t width, uint32_t height, uint32_t fps,
                   const std::vector<MuxVideoSample>& aus, const MuxReadSample& read,
                   const std::vector<MuxAudioTrack>& audio_tracks, VideoCodec codec,
-                  uint32_t last_sample_ticks, MuxPicture picture) {
+                  uint32_t last_sample_ticks, MuxPicture picture, const std::vector<MuxChapter>* chapters) {
     if (aus.empty() || !aus.front().is_keyframe)
         die("mux: MuxWriteMp4 called with no AUs, or a range not starting on a keyframe");
 
-    const bool av1 = codec == VideoCodec::AV1;
-    VideoEntry entry = av1 ? VideoEntry{"av01", "av1C", BuildAv1C(codec_header.data(), codec_header.size())}
-                           : VideoEntry{"avc1", "avcC", BuildAvcC(codec_header)};
-    entry.picture.width = picture.width ? (std::min)(picture.width, width) : width;
-    entry.picture.height = picture.height ? (std::min)(picture.height, height) : height;
+    VideoEntry entry = MakeVideoEntry(codec_header, codec, width, height, picture);
     if (entry.config.empty()) {
-        Log::Error("mux: %s codec header did not parse (%zu bytes)", av1 ? "AV1" : "H.264", codec_header.size());
+        Log::Error("mux: %s codec header did not parse (%zu bytes)", VideoCodecName(codec), codec_header.size());
         return false;
     }
     // WriteDescLen's single-byte lengths: esds wraps the ASC in ~23 bytes of fixed descriptors.
@@ -845,14 +1108,7 @@ bool MuxWriteMp4(const std::wstring& path, const std::vector<uint8_t>& codec_hea
     // patched after), then every sample's data back to back in one chunk — video first, then audio
     // (if present). An 8-byte free box goes first (ffmpeg's trick): if the mdat passes 4 GB, the
     // free box and the 32-bit header become one 64-bit mdat header in the same 16 bytes.
-    const uint64_t free_start = sink.Pos();
-    const uint64_t mdat_start = free_start + 8;
-    {
-        ByteWriter hdr;
-        WriteBox(hdr, 8, "free");
-        WriteBox(hdr, 0, "mdat");
-        sink.Write(hdr.Data());
-    }
+    const uint64_t free_start = WriteMdatHeader(sink);
     const uint64_t mdat_data_start = sink.Pos();
 
     TrackTiming t;
@@ -861,8 +1117,6 @@ bool MuxWriteMp4(const std::wstring& path, const std::vector<uint8_t>& codec_hea
     t.sample_sizes.reserve(aus.size());
     t.sync_samples.reserve(aus.size() / 8 + 1);
 
-    // H.264: ConvertAnnexBSample's conversion, written straight to the sink with no per-sample copy.
-    // AV1: the temporal unit minus the OBUs MP4 keeps out of samples, through one reused buffer.
     std::vector<uint8_t> annexb, obus;
     for (size_t i = 0; i < aus.size(); ++i) {
         if (!read(i, annexb)) {
@@ -870,25 +1124,10 @@ bool MuxWriteMp4(const std::wstring& path, const std::vector<uint8_t>& codec_hea
             return false;
         }
         uint32_t sample_size = 0;
-        if (av1) {
-            obus.clear();
-            if (!FilterAv1Sample(annexb.data(), annexb.size(), obus)) {
-                Log::Error("mux: malformed AV1 OBU in sample %zu", i);
-                sink.Discard();
-                return false;
-            }
-            sink.Write(obus);
-            sample_size = static_cast<uint32_t>(obus.size());
-        } else {
-            for (const auto& n : SplitAnnexB(annexb.data(), annexb.size())) {
-                const uint8_t type = NalType(annexb.data(), n);
-                if (type == 7 || type == 8) continue;  // SPS / PPS: avcC carries them
-                const uint8_t len_be[4] = {uint8_t(n.length >> 24), uint8_t(n.length >> 16),
-                                           uint8_t(n.length >> 8), uint8_t(n.length)};
-                sink.Write(len_be, 4);
-                sink.Write(annexb.data() + n.offset, n.length);
-                sample_size += static_cast<uint32_t>(4 + n.length);
-            }
+        if (!WriteVideoSampleTo(sink, codec, annexb, obus, sample_size)) {
+            Log::Error("mux: malformed AV1 OBU in sample %zu", i);
+            sink.Discard();
+            return false;
         }
         t.sample_sizes.push_back(sample_size);
         if (aus[i].is_keyframe) t.sync_samples.push_back(static_cast<uint32_t>(i + 1));  // 1-indexed
@@ -941,21 +1180,8 @@ bool MuxWriteMp4(const std::wstring& path, const std::vector<uint8_t>& codec_hea
         audio_t.duration = static_cast<uint64_t>(track.frames.size()) * kSamplesPerAacFrame;
     }
 
-    const uint64_t mdat_end = sink.Pos();
-    if (mdat_end - mdat_start <= UINT32_MAX) {
-        const uint32_t size = static_cast<uint32_t>(mdat_end - mdat_start);
-        const uint8_t  be[4] = {uint8_t(size >> 24), uint8_t(size >> 16), uint8_t(size >> 8), uint8_t(size)};
-        sink.Patch(mdat_start, be, 4);
-    } else {
-        ByteWriter wide;  // size = 1, then the 64-bit largesize, starting where free was
-        wide.WB32(1);
-        wide.WriteBytes("mdat", 4);
-        wide.WB64(mdat_end - free_start);
-        sink.Patch(free_start, wide.Data().data(), wide.Data().size());
-    }
-
-    // MP4 timestamps are seconds since 1904-01-01; 2082844800 is the offset to the Unix epoch.
-    const uint64_t creation_time = static_cast<uint64_t>(std::time(nullptr)) + 2082844800ULL;
+    PatchMdatSize(sink, free_start, sink.Pos());
+    const uint64_t creation_time = Mp4Now();
 
     std::vector<AudioMoovParams> audio_moov_params(audio_tracks.size());
     for (size_t i = 0; i < audio_tracks.size(); ++i) {
@@ -971,9 +1197,485 @@ bool MuxWriteMp4(const std::wstring& path, const std::vector<uint8_t>& codec_hea
         p.skip_samples = track.skip_samples;
     }
     ByteWriter moov;
-    WriteMoov(moov, creation_time, width, height, entry, t, audio_moov_params);
+    WriteMoov(moov, creation_time, width, height, entry, t, audio_moov_params, chapters);
     sink.Write(moov.Data());
     return sink.Finish();
+}
+
+// --- Mp4StreamWriter ------------------------------------------------------------------------------
+//
+// The journal (Open's `journal_path`): what the moov will need, appended as the file is written, so
+// a recording cut off by a crash or power loss can still be finished (Recover). Little-endian:
+//   header   "OMBRJ001", the mp4 path (u32 wchar count + UTF-16), free_start u64, codec u8, width,
+//            height, fps, picture width, picture height (u32 each), codec header (u32 + bytes),
+//            audio track count u32, then per track: name, language (u32 + bytes each), sample rate,
+//            bitrate (u32), ASC (u32 + bytes), skip_samples u32
+//   records  'V' offset u64, size u32, keyframe u8, tick u64     one video sample
+//            'A' track u8, offset u64, size u32                  one AAC frame
+//            'M' seconds f64, title (u32 + bytes)                 a bookmark (a chapter)
+// The header is on disk before the first sample; records reach it at every Flush, after the samples
+// they describe, so the journal never names bytes the file doesn't have. A torn last record is
+// ignored.
+
+namespace {
+
+constexpr char kJournalMagic[8] = {'O', 'M', 'B', 'R', 'J', '0', '0', '1'};
+
+void JPut(std::vector<uint8_t>& j, const void* p, size_t n) {
+    j.insert(j.end(), static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + n);
+}
+template <class T> void JPutT(std::vector<uint8_t>& j, T v) { JPut(j, &v, sizeof(v)); }
+void JPutBlob(std::vector<uint8_t>& j, const void* p, size_t n) {
+    JPutT<uint32_t>(j, static_cast<uint32_t>(n));
+    JPut(j, p, n);
+}
+
+class JReader {
+public:
+    explicit JReader(const std::vector<uint8_t>& d) : d_(d) {}
+    bool   Ok() const { return ok_; }
+    size_t Left() const { return d_.size() - pos_; }
+    template <class T> T Get() {
+        T v{};
+        if (pos_ + sizeof(T) > d_.size()) { ok_ = false; return v; }
+        std::memcpy(&v, d_.data() + pos_, sizeof(T));
+        pos_ += sizeof(T);
+        return v;
+    }
+    std::vector<uint8_t> Blob() {
+        const uint32_t n = Get<uint32_t>();
+        if (!ok_ || pos_ + n > d_.size()) { ok_ = false; return {}; }
+        std::vector<uint8_t> out(d_.begin() + pos_, d_.begin() + pos_ + n);
+        pos_ += n;
+        return out;
+    }
+
+private:
+    const std::vector<uint8_t>& d_;
+    size_t                      pos_ = 0;
+    bool                        ok_ = true;
+};
+
+bool WriteAllTo(HANDLE h, const std::vector<uint8_t>& data) {
+    const uint8_t* p = data.data();
+    size_t n = data.size();
+    while (n > 0) {
+        DWORD wrote = 0;
+        if (!WriteFile(h, p, static_cast<DWORD>((std::min)(n, size_t{1} << 30)), &wrote, nullptr) || wrote == 0) return false;
+        p += wrote;
+        n -= wrote;
+    }
+    return true;
+}
+
+bool ReadWholeFile(const std::wstring& path, std::vector<uint8_t>& out) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    bool ok = GetFileSizeEx(h, &size) && size.QuadPart < (1ll << 31);
+    if (ok) {
+        out.resize(static_cast<size_t>(size.QuadPart));
+        DWORD got = 0;
+        ok = out.empty() || (ReadFile(h, out.data(), static_cast<DWORD>(out.size()), &got, nullptr) && got == out.size());
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+}  // namespace
+
+struct Mp4StreamWriter::Impl {
+    explicit Impl(const std::wstring& path) : sink(path) {}
+    Impl(const std::wstring& path, uint64_t resume_at) : sink(path, resume_at) {}
+    ~Impl() { CloseJournal(); }
+
+    Mp4FileSink                  sink;
+    VideoCodec                   codec = VideoCodec::H264;
+    VideoEntry                   entry;
+    uint32_t                     width = 0, height = 0;
+    uint64_t                     free_start = 0;
+    TrackTiming                  video;
+    bool                         have_video = false;
+    uint64_t                     last_tick = 0;
+    std::vector<AudioTrackSpec>  audio_specs;
+    std::vector<TrackTiming>     audio;
+    // The track the last sample went to (an audio index, kVideo, or kNone before the first): a
+    // sample for another track starts a new chunk.
+    static constexpr size_t      kNone  = static_cast<size_t>(-2);
+    static constexpr size_t      kVideo = static_cast<size_t>(-1);
+    size_t                       current = kNone;
+    std::vector<uint8_t>         scratch;
+    bool                         failed = false;
+    bool                         finished = false;
+
+    std::vector<MuxChapter>      chapters;  // AddMarker, in time order
+    std::wstring                 journal_path;
+    HANDLE                       journal = INVALID_HANDLE_VALUE;
+    std::vector<uint8_t>         journal_buf;  // records not yet written (Flush writes them)
+
+    void CloseJournal() {
+        if (journal != INVALID_HANDLE_VALUE) CloseHandle(journal);
+        journal = INVALID_HANDLE_VALUE;
+    }
+    void DeleteJournal() {
+        CloseJournal();
+        if (!journal_path.empty()) DeleteFileW(journal_path.c_str());
+    }
+
+    void StartChunkIfNeeded(size_t track, TrackTiming& t, uint64_t offset) {
+        if (current == track && !t.chunk_offsets.empty()) {
+            ++t.chunk_samples.back();
+            return;
+        }
+        current = track;
+        t.chunk_offsets.push_back(offset);
+        t.chunk_samples.push_back(1);
+    }
+
+    // The sample tables' side of a sample, shared by the live writer and Recover.
+    void AccountVideo(uint64_t offset, uint32_t size, bool is_keyframe, uint64_t tick_index) {
+        if (have_video) {
+            // The previous sample held until this one. Never 0: a non-increasing tick is one frame.
+            const uint64_t delta = tick_index > last_tick ? tick_index - last_tick : 1;
+            AddDelta(video, static_cast<uint32_t>((std::min)(delta, uint64_t{UINT32_MAX})));
+            video.duration += delta;
+        }
+        StartChunkIfNeeded(kVideo, video, offset);
+        video.sample_sizes.push_back(size);
+        video.total_sample_bytes += size;
+        if (is_keyframe) video.sync_samples.push_back(static_cast<uint32_t>(video.sample_sizes.size()));
+        have_video = true;
+        last_tick  = tick_index;
+    }
+    void AccountAudio(size_t track, uint64_t offset, uint32_t size) {
+        TrackTiming& t = audio[track];
+        StartChunkIfNeeded(track, t, offset);
+        t.sample_sizes.push_back(size);
+        t.total_sample_bytes += size;
+        constexpr uint32_t kSamplesPerAacFrame = 1024;  // AacEncoder::kSamplesPerFrame
+        AddDelta(t, kSamplesPerAacFrame);
+        t.duration += kSamplesPerAacFrame;
+    }
+
+    // mdat size and moov, appended at the sink's position.
+    bool WriteEnd() {
+        // The last sample has no next one to measure against: one tick.
+        AddDelta(video, 1);
+        video.duration += 1;
+        // Chunk offsets are absolute, so mdat_data_offset (the single-chunk field) isn't read.
+        PatchMdatSize(sink, free_start, sink.Pos());
+        std::vector<AudioMoovParams> params;
+        for (size_t i = 0; i < audio.size(); ++i) {
+            if (audio[i].sample_sizes.empty()) continue;  // stco/stsc need at least one chunk
+            const AudioTrackSpec& spec = audio_specs[i];
+            AudioMoovParams p;
+            p.sample_rate  = spec.sample_rate;
+            p.asc          = &spec.asc;
+            p.bitrate_bps  = spec.bitrate_bps;
+            p.timing       = &audio[i];
+            p.name         = spec.name;
+            p.lang_packed  = PackIso639Lang(spec.language);
+            p.skip_samples = spec.skip_samples;
+            params.push_back(std::move(p));
+        }
+        ByteWriter moov;
+        WriteMoov(moov, Mp4Now(), width, height, entry, video, params, &chapters);
+        sink.Write(moov.Data());
+        finished = true;
+        const bool ok = sink.Finish();
+        sink.Abandon();  // closed now: the Clips screen and players can open it while the writer lives
+        return ok;
+    }
+};
+
+Mp4StreamWriter::Mp4StreamWriter() = default;
+
+Mp4StreamWriter::~Mp4StreamWriter() {
+    if (impl_ && !impl_->finished) {
+        impl_->sink.Discard();  // never finished: delete, as a failed clip
+        impl_->DeleteJournal();
+    }
+}
+
+bool Mp4StreamWriter::Open(const std::wstring& path, const std::vector<uint8_t>& codec_header, uint32_t width,
+                           uint32_t height, uint32_t fps, VideoCodec codec, MuxPicture picture,
+                           const std::vector<AudioTrackSpec>& audio_tracks, const std::wstring& journal_path) {
+    impl_ = std::make_unique<Impl>(path);
+    Impl& m = *impl_;
+    m.codec  = codec;
+    m.entry  = MakeVideoEntry(codec_header, codec, width, height, picture);
+    m.width  = width;
+    m.height = height;
+    if (m.entry.config.empty()) {
+        Log::Error("recording: %s codec header did not parse (%zu bytes)", VideoCodecName(codec), codec_header.size());
+        m.failed = true;
+        return false;
+    }
+    for (const auto& track : audio_tracks) {
+        if (track.asc.size() > 100) {
+            Log::Error("recording: AudioSpecificConfig of %zu bytes doesn't fit esds' 1-byte lengths", track.asc.size());
+            m.failed = true;
+            return false;
+        }
+    }
+    m.video.timescale = fps;
+    m.audio_specs     = audio_tracks;
+    m.audio.resize(audio_tracks.size());
+    for (size_t i = 0; i < audio_tracks.size(); ++i) m.audio[i].timescale = audio_tracks[i].sample_rate;
+
+    ByteWriter ftyp;
+    WriteFtyp(ftyp, codec);
+    m.sink.Write(ftyp.Data());
+    m.free_start = WriteMdatHeader(m.sink);
+    m.video.mdat_data_offset = m.sink.Pos();
+    if (!m.sink.Finish()) {  // flushes: a folder that can't take the file says so now
+        m.failed = true;
+        return false;
+    }
+
+    if (!journal_path.empty()) {
+        std::vector<uint8_t> h;
+        JPut(h, kJournalMagic, sizeof(kJournalMagic));
+        JPutBlob(h, path.data(), path.size() * sizeof(wchar_t));
+        JPutT<uint64_t>(h, m.free_start);
+        JPutT<uint8_t>(h, static_cast<uint8_t>(codec));
+        for (uint32_t v : {width, height, fps, picture.width, picture.height}) JPutT<uint32_t>(h, v);
+        JPutBlob(h, codec_header.data(), codec_header.size());
+        JPutT<uint32_t>(h, static_cast<uint32_t>(audio_tracks.size()));
+        for (const auto& t : audio_tracks) {
+            JPutBlob(h, t.name.data(), t.name.size());
+            JPutBlob(h, t.language.data(), t.language.size());
+            JPutT<uint32_t>(h, t.sample_rate);
+            JPutT<uint32_t>(h, t.bitrate_bps);
+            JPutBlob(h, t.asc.data(), t.asc.size());
+            JPutT<uint32_t>(h, t.skip_samples);
+        }
+        EnsureParentDir(journal_path);
+        m.journal_path = journal_path;
+        m.journal = CreateFileW(journal_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+        // Recording goes on without one: only crash recovery is lost.
+        if (m.journal == INVALID_HANDLE_VALUE || !WriteAllTo(m.journal, h) || !FlushFileBuffers(m.journal)) {
+            Log::Warn("recording: couldn't write the journal \"%ls\" (err=%lu); a crash would lose this file",
+                      journal_path.c_str(), GetLastError());
+            m.DeleteJournal();
+            m.journal_path.clear();
+        }
+    }
+    return true;
+}
+
+bool Mp4StreamWriter::WriteVideo(const std::vector<uint8_t>& au, bool is_keyframe, uint64_t tick_index) {
+    if (!impl_ || impl_->failed || impl_->finished) return false;
+    Impl& m = *impl_;
+    if (!m.have_video && !is_keyframe) return true;  // a stream starts at a keyframe; skip to one
+    const uint64_t offset = m.sink.Pos();
+    uint32_t size = 0;
+    if (!WriteVideoSampleTo(m.sink, m.codec, au, m.scratch, size)) {
+        Log::Error("recording: malformed AV1 OBU in sample %zu", m.video.sample_sizes.size());
+        m.failed = true;
+        return false;
+    }
+    m.AccountVideo(offset, size, is_keyframe, tick_index);
+    if (m.journal != INVALID_HANDLE_VALUE) {
+        JPutT<uint8_t>(m.journal_buf, 'V');
+        JPutT<uint64_t>(m.journal_buf, offset);
+        JPutT<uint32_t>(m.journal_buf, size);
+        JPutT<uint8_t>(m.journal_buf, is_keyframe ? 1 : 0);
+        JPutT<uint64_t>(m.journal_buf, tick_index);
+    }
+    return true;
+}
+
+bool Mp4StreamWriter::WriteAudio(size_t track, const std::vector<uint8_t>& frame) {
+    if (!impl_ || impl_->failed || impl_->finished || track >= impl_->audio.size()) return false;
+    Impl& m = *impl_;
+    const uint64_t offset = m.sink.Pos();
+    m.sink.Write(frame);
+    m.AccountAudio(track, offset, static_cast<uint32_t>(frame.size()));
+    if (m.journal != INVALID_HANDLE_VALUE) {
+        JPutT<uint8_t>(m.journal_buf, 'A');
+        JPutT<uint8_t>(m.journal_buf, static_cast<uint8_t>(track));
+        JPutT<uint64_t>(m.journal_buf, offset);
+        JPutT<uint32_t>(m.journal_buf, static_cast<uint32_t>(frame.size()));
+    }
+    return true;
+}
+
+void Mp4StreamWriter::AddMarker(double seconds, const std::string& title) {
+    if (!impl_ || impl_->finished) return;
+    Impl& m = *impl_;
+    const auto at = std::upper_bound(m.chapters.begin(), m.chapters.end(), seconds,
+                                     [](double s, const MuxChapter& c) { return s < c.seconds; });
+    m.chapters.insert(at, MuxChapter{seconds, title});
+    if (m.journal != INVALID_HANDLE_VALUE) {
+        JPutT<uint8_t>(m.journal_buf, 'M');
+        JPutT<double>(m.journal_buf, seconds);
+        JPutBlob(m.journal_buf, title.data(), title.size());
+    }
+}
+
+bool Mp4StreamWriter::Flush() {
+    if (!impl_ || impl_->failed) return false;
+    Impl& m = *impl_;
+    if (!m.sink.Finish()) m.failed = true;
+    // After the samples: the journal never names bytes the file doesn't have yet.
+    if (!m.failed && m.journal != INVALID_HANDLE_VALUE && !m.journal_buf.empty()) {
+        if (!WriteAllTo(m.journal, m.journal_buf)) {
+            Log::Warn("recording: the journal stopped taking writes (err=%lu); a crash would lose this file",
+                      GetLastError());
+            m.DeleteJournal();
+            m.journal_path.clear();
+        }
+        m.journal_buf.clear();
+    }
+    return !m.failed;
+}
+
+uint64_t Mp4StreamWriter::Bytes() const { return impl_ ? impl_->sink.Pos() : 0; }
+
+double Mp4StreamWriter::VideoSeconds() const {
+    if (!impl_ || !impl_->have_video || !impl_->video.timescale) return 0;
+    // Until Finish, the newest sample's own tick isn't counted yet.
+    return static_cast<double>(impl_->video.duration + (impl_->finished ? 0 : 1)) / impl_->video.timescale;
+}
+
+size_t Mp4StreamWriter::VideoSamples() const { return impl_ ? impl_->video.sample_sizes.size() : 0; }
+
+bool Mp4StreamWriter::Finish() {
+    if (!impl_ || impl_->finished) return false;
+    Impl& m = *impl_;
+    if (m.failed || !m.have_video) {
+        // Nothing playable: no video, or a write failed (a full disk can't take the moov either).
+        // A failed write keeps what reached the disk, and its journal for a Recover later; an empty
+        // file goes.
+        if (!m.have_video) {
+            m.sink.Discard();
+            m.DeleteJournal();
+        } else {
+            m.sink.KeepOnFailure();
+            Flush();
+            m.CloseJournal();
+        }
+        m.finished = true;
+        return false;
+    }
+    m.sink.KeepOnFailure();  // a moov that fails to write still leaves the footage for Recover
+    const bool ok = m.WriteEnd();
+    if (ok) m.DeleteJournal();
+    else m.CloseJournal();  // kept: the next start tries again
+    return ok;
+}
+
+void Mp4StreamWriter::AbandonForTest() {
+    if (!impl_) return;
+    Flush();
+    impl_->sink.KeepOnFailure();
+    impl_->sink.Abandon();
+    impl_->CloseJournal();
+    impl_->finished = true;
+}
+
+bool Mp4StreamWriter::Recover(const std::wstring& journal_path, RecoveredStream* out, std::string* error) {
+    auto fail = [&](const std::string& why) {
+        if (error) *error = why;
+        return false;
+    };
+    std::vector<uint8_t> j;
+    if (!ReadWholeFile(journal_path, j)) return fail("can't read the journal");
+    JReader r(j);
+    char magic[8] = {};
+    for (char& c : magic) c = static_cast<char>(r.Get<uint8_t>());
+    if (!r.Ok() || std::memcmp(magic, kJournalMagic, sizeof(magic)) != 0) return fail("not a recording journal");
+    const std::vector<uint8_t> path_bytes = r.Blob();
+    std::wstring path(path_bytes.size() / sizeof(wchar_t), L'\0');
+    if (!path.empty()) std::memcpy(path.data(), path_bytes.data(), path.size() * sizeof(wchar_t));
+    const uint64_t free_start = r.Get<uint64_t>();
+    const auto     codec      = static_cast<VideoCodec>(r.Get<uint8_t>());
+    const uint32_t width = r.Get<uint32_t>(), height = r.Get<uint32_t>(), fps = r.Get<uint32_t>();
+    const uint32_t pic_w = r.Get<uint32_t>(), pic_h = r.Get<uint32_t>();
+    const std::vector<uint8_t> codec_header = r.Blob();
+    const uint32_t tracks = r.Get<uint32_t>();
+    std::vector<AudioTrackSpec> specs;
+    for (uint32_t i = 0; i < tracks && r.Ok() && i < 64; ++i) {
+        AudioTrackSpec s;
+        const auto name = r.Blob(), lang = r.Blob();
+        s.name.assign(name.begin(), name.end());
+        s.language.assign(lang.begin(), lang.end());
+        s.sample_rate  = r.Get<uint32_t>();
+        s.bitrate_bps  = r.Get<uint32_t>();
+        s.asc          = r.Blob();
+        s.skip_samples = r.Get<uint32_t>();
+        specs.push_back(std::move(s));
+    }
+    if (!r.Ok() || path.empty() || !fps || specs.size() != tracks) return fail("the journal's header is damaged");
+    if (out) out->path = path;
+
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) return fail("the recording's file is gone");
+    const uint64_t file_size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+
+    // Replay the records against the tables; stop at the first one the file doesn't hold.
+    Impl tables(L"");  // no sink yet: Mp4FileSink("") opens nothing
+    tables.codec = codec;
+    tables.audio_specs = specs;
+    tables.audio.resize(specs.size());
+    for (size_t i = 0; i < specs.size(); ++i) tables.audio[i].timescale = specs[i].sample_rate;
+    tables.video.timescale = fps;
+    uint64_t data_end = 0, samples = 0;
+    while (r.Left() > 0) {
+        const uint8_t kind = r.Get<uint8_t>();
+        if (kind == 'V') {
+            const uint64_t off = r.Get<uint64_t>();
+            const uint32_t size = r.Get<uint32_t>();
+            const bool     key = r.Get<uint8_t>() != 0;
+            const uint64_t tick = r.Get<uint64_t>();
+            if (!r.Ok() || off + size > file_size) break;
+            tables.AccountVideo(off, size, key, tick);
+            data_end = (std::max)(data_end, off + size);
+        } else if (kind == 'M') {
+            const double seconds = r.Get<double>();
+            const std::vector<uint8_t> title = r.Blob();
+            if (!r.Ok()) break;
+            tables.chapters.push_back({seconds, std::string(title.begin(), title.end())});
+            continue;  // not a sample
+        } else if (kind == 'A') {
+            const uint8_t  track = r.Get<uint8_t>();
+            const uint64_t off = r.Get<uint64_t>();
+            const uint32_t size = r.Get<uint32_t>();
+            if (!r.Ok() || off + size > file_size || track >= specs.size()) break;
+            tables.AccountAudio(track, off, size);
+            data_end = (std::max)(data_end, off + size);
+        } else {
+            break;
+        }
+        ++samples;
+    }
+    if (!tables.have_video) return fail("no video reached the disk");
+
+    // The file from its last whole sample on: truncated there, then the mdat size and the moov.
+    Impl m(path, data_end);
+    m.codec       = codec;
+    m.entry       = MakeVideoEntry(codec_header, codec, width, height, {pic_w, pic_h});
+    m.width       = width;
+    m.height      = height;
+    m.free_start  = free_start;
+    m.video       = std::move(tables.video);
+    m.have_video  = true;
+    m.audio_specs = std::move(specs);
+    m.audio       = std::move(tables.audio);
+    m.chapters    = std::move(tables.chapters);
+    std::stable_sort(m.chapters.begin(), m.chapters.end(),
+                     [](const MuxChapter& a, const MuxChapter& b) { return a.seconds < b.seconds; });
+    if (m.entry.config.empty()) return fail("the journal's codec header doesn't parse");
+    m.sink.KeepOnFailure();
+    if (!m.WriteEnd()) return fail("couldn't write the recovered file's index (disk full?)");
+    if (out) {
+        out->seconds = static_cast<double>(m.video.duration) / fps;
+        out->samples = samples;
+    }
+    return true;
 }
 
 bool MuxWriteMp4(const std::wstring& path, const std::vector<uint8_t>& codec_header,

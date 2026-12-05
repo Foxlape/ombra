@@ -372,7 +372,9 @@ TrimResult ReencodeClip(const std::wstring& src, const std::wstring& dst, double
     type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
     hr = reader->SetCurrentMediaType(kVideo, nullptr, type.get());
     if (FAILED(hr)) {
-        r.error = info.codec == VideoCodec::AV1 ? "no AV1 decoder (the AV1 Video Extension)" : Hr("SetCurrentMediaType(NV12)", hr);
+        r.error = info.codec == VideoCodec::AV1    ? "no AV1 decoder (the AV1 Video Extension)"
+                  : info.codec == VideoCodec::HEVC ? "no HEVC decoder (the HEVC Video Extension)"
+                                                   : Hr("SetCurrentMediaType(NV12)", hr);
         return r;
     }
     uint32_t frame_w = 0, frame_h = 0;
@@ -476,8 +478,9 @@ TrimResult ReencodeClip(const std::wstring& src, const std::wstring& dst, double
     if (encoder->Codec() == VideoCodec::AV1) Av1CodedSize(header.data(), header.size(), coded_w, coded_h);
     auto read = [&](size_t i, std::vector<uint8_t>& annexb) { return spill.Read(i, annexb); };
     const std::wstring part = dst + L".part";
+    const std::vector<MuxChapter> chapters = ChaptersWithin(info.chapters, r.start_s, r.end_s);
     if (!MuxWriteMp4(part, header, coded_w, coded_h, fps, samples, read, audio, encoder->Codec(), last_ticks,
-                     MuxPicture{out_w, out_h})) {
+                     MuxPicture{out_w, out_h}, &chapters)) {
         DeleteFileW(part.c_str());
         r.error = "writing the trimmed clip failed (see the log)";
         return r;

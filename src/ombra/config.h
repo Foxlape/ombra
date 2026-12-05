@@ -205,7 +205,14 @@ struct SettingMeta {
       "", "", ApplyTier::Free, true, \
       "Save replay hotkey", "Saves the last buffer.seconds of footage.", \
       "Alt+F10 is also ShadowPlay's default — sharing it is a known interaction, not a bug.") \
-    X(hotkeys_toggle_buffer, "hotkeys.toggle_buffer", "Alt+F9", Tier::Common, "Hotkeys", \
+    X(hotkeys_record, "hotkeys.record", "Alt+F9", Tier::Common, "Hotkeys", \
+      "", "", ApplyTier::Free, true, \
+      "Record hotkey", "Starts recording the whole session to a file; press again to stop.", \
+      "Alt+F9 is also ShadowPlay's record key.") \
+    X(hotkeys_bookmark, "hotkeys.bookmark", "Alt+F8", Tier::Common, "Hotkeys", \
+      "", "", ApplyTier::Free, true, \
+      "Bookmark hotkey", "Marks this moment of the recording: a chapter players and the Clips screen show.", "") \
+    X(hotkeys_toggle_buffer, "hotkeys.toggle_buffer", "Alt+Shift+F10", Tier::Common, "Hotkeys", \
       "", "", ApplyTier::Free, true, \
       "Toggle buffer hotkey", "Pauses or resumes buffering without exiting.", "") \
     X(hotkeys_screenshot, "hotkeys.screenshot", "Alt+F1", Tier::Common, "Hotkeys", \
@@ -245,9 +252,10 @@ struct SettingMeta {
       "The CPU encoder (x264) works on any PC but uses much more CPU, which can lower game FPS.") \
     /* Replaces encode.codec, which never did anything: the old default config wrote "h264" into\
        every file, so MigrateLegacyConfig drops it rather than let it pin users to H.264. */ \
-    X(encode_video_codec, "encode.video_codec", "av1", "av1|h264", Tier::Advanced, "Encoder", \
-      "av1|h264", "", ApplyTier::Rebuild, true, \
-      "Codec", "AV1 makes sharper clips at the same size; H.264 plays on anything.", \
+    X(encode_video_codec, "encode.video_codec", "av1", "av1|hevc|h264", Tier::Advanced, "Encoder", \
+      "av1|hevc|h264", "", ApplyTier::Rebuild, true, \
+      "Codec", "AV1 makes sharper clips at the same size; HEVC (H.265) nearly so, on NVIDIA GPUs " \
+      "from GTX 10 on; H.264 plays on anything.", \
       "GPUs without AV1 encoding (before RTX 40 / RX 7000) record H.264 instead.")     /* Radeon RX 7000 / 780M code AV1 only at multiples of 64x16 and pad anything else (1080 lines        come out as 1082). The user can pick; pad is the default. AV1 needs 24-45% fewer bits than H.264 on the 780M. PlanEncode applies it. */     X(encode_amf_av1_unaligned, "encode.amf_av1_unaligned", "pad", "h264|pad|scale", Tier::Advanced, "Encoder",       "h264|pad|scale", "", ApplyTier::Rebuild, true,       "AV1 at an unsupported size", "This GPU codes AV1 only at some sizes: record H.264, pad the "       "picture with a few lines, or scale it slightly smaller.", "") \
     X(encode_rate_control, "encode.rate_control", "vbr", "vbr|cbr|cqp", Tier::Advanced, "Encoder", \
       "vbr|cbr|cqp", "", ApplyTier::Rebuild, true, \
@@ -308,6 +316,9 @@ struct SettingMeta {
     X(diagnostics_sharing, "diagnostics.sharing", "errors", "off|errors|usage", Tier::Advanced, "System", \
       "off|errors|usage", "", ApplyTier::Free, true, \
       "Share with the developer", "Crash and error reports, and optionally performance, settings and the games you play.", "") \
+    X(ui_language, "ui.language", "auto", "auto|en|ru", Tier::Common, "System", \
+      "auto|en|ru", "", ApplyTier::Free, true, \
+      "Language", "The overlay, notifications and tray menu. Auto follows Windows' display language.", "") \
     X(ui_font, "ui.font", "inter", "inter|system|geist", Tier::Common, "Appearance", \
       "inter|system|geist", "", ApplyTier::Free, true, \
       "Font", "The typeface of every label. Inter and Geist ship with Ombra; System is Windows' own.", "") \
@@ -419,6 +430,9 @@ std::string BitrateToQualityPreset(int bitrate_kbps, int width, int height, int 
 // savings (BD-rate) were 22-30% on NVENC at 60 fps, 14-30% at 30, and 24-45% on the 780M's AMF.
 // Only 1080p was measured; AV1's lead usually grows with resolution, so 0.8 is conservative above.
 inline constexpr double kAv1BitrateFactor = 0.8;
+// HEVC's, unmeasured: between H.264 and AV1. NVENC's HEVC is commonly put at 20-30% fewer bits than
+// its H.264 for the same quality; 0.85 keeps it at or above H.264's quality while files shrink.
+inline constexpr double kHevcBitrateFactor = 0.85;
 
 // The size a pipeline encodes at for a capture.resolution value, given the captured size. The preset
 // names the short side and the long side follows the source's aspect: at 1080p, 3440x1440 ->
@@ -460,6 +474,7 @@ struct RecordingGpuCaps {
     uint32_t    av1_align_w = 1, av1_align_h = 1;
     bool        drives_display = false;  // owns the recorded monitor
     bool        usable = true;  // false: listed only to say why it can't record (a driver too old)
+    bool        hevc = false;   // records HEVC here (NVENC only in this build)
 };
 // The GPU encode.adapter resolves to among `gpus`, as PickEncodeAdapter orders it: the named
 // vendor if present, else the GPU that drives the display, else NVIDIA, AMD, the CPU. Null when
@@ -467,8 +482,8 @@ struct RecordingGpuCaps {
 // An unusable GPU is passed over (auto records on the next one); named, it gives the CPU, as the
 // supervisor's fallback does.
 const RecordingGpuCaps* PickRecordingGpu(const std::vector<RecordingGpuCaps>& gpus, const std::string& adapter);
-// The codec a pipeline records for these settings: H.264 on a GPU (or the CPU) without AV1, or
-// where PlanEncode falls back; else the requested one. An empty `gpus` (not probed: tests, an older
+// The codec a pipeline records for these settings: H.264 on a GPU (or the CPU) without AV1 or HEVC
+// (whichever was asked for), or where PlanEncode falls back; else the requested one. An empty `gpus` (not probed: tests, an older
 // engine) trusts the request.
 VideoCodec RecordedCodec(const std::vector<RecordingGpuCaps>& gpus, const std::string& adapter,
                          const std::string& video_codec, const std::string& amf_av1_unaligned, VideoSize out);

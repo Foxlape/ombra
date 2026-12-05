@@ -3,6 +3,8 @@
 // toast reads it once that event fires. Header-only: ombra_core and ombra_ui_core both use it.
 #pragma once
 
+#include "ombra/i18n.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -18,17 +20,19 @@ struct SaveToastInfo {
 // "30 s", "2 min", "1 min 30 s": rounded to the second.
 inline std::wstring FormatClipLength(double seconds) {
     const long long total = (std::max)(1LL, std::llround(seconds));
-    if (total < 60) return std::to_wstring(total) + L" s";
+    if (total < 60) return TrF(L"{0} s", {std::to_wstring(total)});
     const long long m = total / 60, s = total % 60;
-    return std::to_wstring(m) + L" min" + (s ? L" " + std::to_wstring(s) + L" s" : L"");
+    if (!s) return TrF(L"{0} min", {std::to_wstring(m)});
+    return TrF(L"{0} min {1} s", {std::to_wstring(m), std::to_wstring(s)});
 }
 
 // The toast's title for a saved action: "Saved last 30 s", "Saved 2 clips, last 30 s".
 inline std::wstring SavedToastTitle(const SaveToastInfo& info) {
-    if (info.seconds <= 0) return info.clips > 1 ? L"Saved " + std::to_wstring(info.clips) + L" clips" : L"Clip saved";
-    const std::wstring last = L"last " + FormatClipLength(info.seconds);
-    if (info.clips > 1) return L"Saved " + std::to_wstring(info.clips) + L" clips, " + last;
-    return L"Saved " + last;
+    if (info.seconds <= 0)
+        return info.clips > 1 ? TrF(L"Saved {0} clips", {std::to_wstring(info.clips)}) : std::wstring(Tr(L"Clip saved"));
+    const std::wstring length = FormatClipLength(info.seconds);
+    if (info.clips > 1) return TrF(L"Saved {0} clips, last {1}", {std::to_wstring(info.clips), length});
+    return TrF(L"Saved last {0}", {length});
 }
 
 }  // namespace ombra

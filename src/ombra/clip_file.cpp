@@ -142,10 +142,19 @@ MuxPicture PictureOf(const Track& t) {
 
 struct Movie {
     uint32_t           timescale = 1000;
+    std::vector<MuxChapter> chapters;  // udta/chpl
     std::vector<Track> tracks;
     const Track*       video = nullptr;
     uint64_t           file_size = 0;
 };
+
+// The video sample entries these clips use: H.264, HEVC (hvc1, or hev1 from another writer), AV1.
+bool IsVideoEntry(const std::string& entry) {
+    return entry == "avc1" || entry == "av01" || entry == "hvc1" || entry == "hev1";
+}
+VideoCodec CodecOf(const std::string& entry) {
+    return entry == "av01" ? VideoCodec::AV1 : (entry == "hvc1" || entry == "hev1") ? VideoCodec::HEVC : VideoCodec::H264;
+}
 
 bool ParseSampleEntry(Track& t, Bytes b) {
     std::optional<Bytes> entry;
@@ -155,14 +164,14 @@ bool ParseSampleEntry(Track& t, Bytes b) {
     });
     if (!ok || !entry) return false;
     Bytes e = *entry;
-    if (t.entry == "avc1" || t.entry == "av01") {
+    if (IsVideoEntry(t.entry)) {
         e.Skip(24);
         t.width = e.U16();
         t.height = e.U16();
         e.Skip(50);
         if (!e.Ok()) return false;
         return ForEachBox(e, [&](const std::string& type, Bytes payload) {
-            if (type == "avcC" || type == "av1C") t.config.assign(payload.Here(), payload.Here() + payload.Left());
+            if (type == "avcC" || type == "av1C" || type == "hvcC") t.config.assign(payload.Here(), payload.Here() + payload.Left());
             if (type == "clap") {
                 // Only the size: every writer of these clips puts the aperture at the top left.
                 const uint32_t wn = payload.U32(), wd = payload.U32(), hn = payload.U32(), hd = payload.U32();
@@ -378,6 +387,25 @@ bool ReadMovie(const File& f, Movie& m, std::string& error) {
             const uint32_t ts = b.U32();
             if (b.Ok() && ts) m.timescale = ts;
         }
+        if (type == "udta") {
+            // Nero chapters: start times in 100 ns units (mux.cpp's WriteChapters).
+            ForEachBox(b, [&](const std::string& inner, Bytes c) {
+                if (inner != "chpl") return true;
+                const uint8_t version = c.U8();
+                c.U24();
+                if (version == 1) c.U32();
+                const uint8_t count = c.U8();
+                for (uint8_t i = 0; i < count && c.Ok(); ++i) {
+                    const uint64_t start = c.U64();
+                    const uint8_t  len = c.U8();
+                    Bytes title = c.Sub(len);
+                    if (!c.Ok()) break;
+                    m.chapters.push_back({static_cast<double>(start) / 1e7,
+                                          std::string(reinterpret_cast<const char*>(title.Here()), title.Left())});
+                }
+                return true;
+            });
+        }
         return true;
     });
     const bool ok = ForEachBox(Bytes(moov.data(), moov.size()), [&](const std::string& type, Bytes b) {
@@ -386,9 +414,9 @@ bool ReadMovie(const File& f, Movie& m, std::string& error) {
     if (!ok) { error = "malformed moov"; return false; }
 
     for (const Track& t : m.tracks) {
-        if (t.handler == "vide" && (t.entry == "avc1" || t.entry == "av01")) { m.video = &t; break; }
+        if (t.handler == "vide" && IsVideoEntry(t.entry)) { m.video = &t; break; }
     }
-    if (!m.video || m.video->samples.empty() || !m.video->timescale) { error = "no H.264 or AV1 video track"; return false; }
+    if (!m.video || m.video->samples.empty() || !m.video->timescale) { error = "no H.264, HEVC or AV1 video track"; return false; }
     if (!m.video->samples.front().sync) { error = "video doesn't start on a keyframe"; return false; }
     return true;
 }
@@ -409,15 +437,34 @@ uint32_t VideoFps(const Track& v) {
     return delta ? static_cast<uint32_t>(std::lround(static_cast<double>(v.timescale) / static_cast<double>(delta))) : 0;
 }
 
-// The codec header MuxWriteMp4 takes: Annex-B SPS+PPS from avcC, the sequence header OBU from av1C.
+// The codec header MuxWriteMp4 takes: Annex-B SPS+PPS from avcC, VPS+SPS+PPS from hvcC, the
+// sequence header OBU from av1C.
 bool CodecHeader(const Track& v, std::vector<uint8_t>& out, uint32_t& nal_len_size) {
     out.clear();
     Bytes b(v.config.data(), v.config.size());
+    static const uint8_t kStart[4] = {0, 0, 0, 1};
     if (v.entry == "av01") {
         b.Skip(4);
         if (!b.Ok() || b.Left() == 0) return false;
         out.assign(b.Here(), b.Here() + b.Left());
         return true;
+    }
+    if (v.entry == "hvc1" || v.entry == "hev1") {
+        b.Skip(21);
+        nal_len_size = (b.U8() & 3) + 1u;
+        const uint32_t arrays = b.U8();
+        for (uint32_t a = 0; a < arrays; ++a) {
+            b.U8();  // array_completeness, NAL_unit_type
+            const uint32_t count = b.U16();
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint16_t len = b.U16();
+                Bytes nal = b.Sub(len);
+                if (!b.Ok()) return false;
+                out.insert(out.end(), kStart, kStart + 4);
+                out.insert(out.end(), nal.Here(), nal.Here() + nal.Left());
+            }
+        }
+        return b.Ok() && !out.empty();
     }
     b.Skip(4);
     nal_len_size = (b.U8() & 3) + 1u;
@@ -427,7 +474,6 @@ bool CodecHeader(const Track& v, std::vector<uint8_t>& out, uint32_t& nal_len_si
             const uint16_t len = b.U16();
             Bytes nal = b.Sub(len);
             if (!b.Ok()) return false;
-            static const uint8_t kStart[4] = {0, 0, 0, 1};
             out.insert(out.end(), kStart, kStart + 4);
             out.insert(out.end(), nal.Here(), nal.Here() + nal.Left());
         }
@@ -510,7 +556,7 @@ bool ReadClipInfo(const std::wstring& path, ClipInfo& out, std::string* error) {
     }
     const Track& v = *m.video;
     out = {};
-    out.codec = v.entry == "av01" ? VideoCodec::AV1 : VideoCodec::H264;
+    out.codec = CodecOf(v.entry);
     out.width = v.width;
     out.height = v.height;
     const MuxPicture picture = PictureOf(v);
@@ -527,7 +573,15 @@ bool ReadClipInfo(const std::wstring& path, ClipInfo& out, std::string* error) {
     for (const Track& t : m.tracks) {
         if (t.handler == "soun") out.audio_track_names.push_back(t.name);
     }
+    out.chapters = m.chapters;
     return true;
+}
+
+std::vector<MuxChapter> ChaptersWithin(const std::vector<MuxChapter>& chapters, double start_s, double end_s) {
+    std::vector<MuxChapter> out;
+    for (const MuxChapter& c : chapters)
+        if (c.seconds >= start_s && c.seconds < end_s) out.push_back({c.seconds - start_s, c.title});
+    return out;
 }
 
 TrimResult TrimClip(const std::wstring& src, const std::wstring& dst, double start_s, double end_s,
@@ -587,7 +641,7 @@ TrimResult TrimClip(const std::wstring& src, const std::wstring& dst, double sta
             uint32_t len = 0;
             for (uint32_t n = 0; n < nal_len_size; ++n) len = (len << 8) | b.U8();
             Bytes nal = b.Sub(len);
-            if (!b.Ok()) { r.error = "malformed H.264 sample"; return false; }
+            if (!b.Ok()) { r.error = "malformed video sample"; return false; }
             static const uint8_t kStart[4] = {0, 0, 0, 1};
             annexb.insert(annexb.end(), kStart, kStart + 4);
             annexb.insert(annexb.end(), nal.Here(), nal.Here() + nal.Left());
@@ -600,10 +654,12 @@ TrimResult TrimClip(const std::wstring& src, const std::wstring& dst, double sta
 
     // Written beside the target and renamed into place: a write cut short (the overlay process
     // exiting, a full disk) never leaves an unplayable .mp4 the Clips grid would list.
-    const VideoCodec codec = v.entry == "av01" ? VideoCodec::AV1 : VideoCodec::H264;
+    const VideoCodec codec = CodecOf(v.entry);
     const std::wstring part = dst + L".part";
     const uint32_t last_ticks = static_cast<uint32_t>((dts1 - v.samples[v1 - 1].dts) / frame_dur);
-    if (!MuxWriteMp4(part, codec_header, v.width, v.height, fps, samples, read, audio, codec, last_ticks, PictureOf(v))) {
+    const std::vector<MuxChapter> chapters = ChaptersWithin(m.chapters, r.start_s, r.end_s);
+    if (!MuxWriteMp4(part, codec_header, v.width, v.height, fps, samples, read, audio, codec, last_ticks, PictureOf(v),
+                     &chapters)) {
         DeleteFileW(part.c_str());
         if (r.error.empty()) r.error = "writing the trimmed clip failed (see the log)";
         return r;

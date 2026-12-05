@@ -167,6 +167,17 @@ class Ring;
 // hotkey saves do; a tool's clip or a recording reaches past it. Hard barriers bind every pin.
 enum class TruncateFloor { kIgnore, kRespect };
 
+// What Ring::PinAfter found besides the window it pinned (recording.h).
+struct RingContinuation {
+    // Footage after `after_qpc` left the ring before it was read (evicted, released, a re-Init, a
+    // lost file) or never got in (a dropped GOP). Nothing is pinned: the reader starts again at a
+    // keyframe with Pin().
+    bool    gap = false;
+    // The first barrier after `after_qpc`; INT64_MAX when none. The window stops before it: what
+    // lies past it is another segment, which the reader starts with Pin(barrier_qpc).
+    int64_t next_barrier_qpc = (std::numeric_limits<int64_t>::max)();
+};
+
 // One reader's hold on a window of the ring (Ring::Pin). Eviction never takes what a live pin
 // still covers; the pin moves forward as the reader calls ReleaseThrough, and lets go when it is
 // destroyed or Unpin()ned. An empty window holds nothing. Must not outlive its Ring; one thread
@@ -296,6 +307,12 @@ public:
     // buffer saves at least 120 s, not 118-120.
     RingPin PinCovering(int64_t min_qpc, int64_t max_qpc = (std::numeric_limits<int64_t>::max)(),
                         TruncateFloor truncate = TruncateFloor::kIgnore);
+    // A recording's next window: every access unit with after_qpc < qpc < min(max_qpc, the next
+    // barrier), with no keyframe at its start, since it continues the stream the reader already
+    // wrote up to `after_qpc`. Empty (and `out->gap`) when the ring lost anything after `after_qpc`
+    // first: continuing past a hole would reference frames the reader never got. Ignores the
+    // truncate cut. The pin's Params() are those of the segment `after_qpc` lies in.
+    RingPin PinAfter(int64_t after_qpc, int64_t max_qpc, RingContinuation* out);
 
     // Any reader holds a pin.
     bool IsPinned() const;
@@ -361,6 +378,10 @@ private:
     bool                  dropping_gop_ = false;  // an AU of this GOP didn't fit: drop to the next keyframe
     bool                  released_   = false;
     int64_t               last_append_qpc_ = 0;
+    // The newest qpc that left the ring unread or never entered it (PinAfter's gap test). Only
+    // moves forward, across Init and releases too: a continuing reader must see those as holes.
+    int64_t               lost_through_qpc_ = (std::numeric_limits<int64_t>::min)();
+    void                  NoteLostLocked(int64_t qpc) { lost_through_qpc_ = (std::max)(lost_through_qpc_, qpc); }
     size_t                write_pos_  = 0;  // next write offset, circular
     size_t                live_bytes_ = 0;  // sole authority on how much of the arena is live
     int64_t               max_age_qpc_ = 0; // SetMaxAge; 0 = byte budget only

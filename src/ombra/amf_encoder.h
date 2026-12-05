@@ -55,6 +55,10 @@ public:
                  uint32_t bitrate_kbps, uint32_t keyframe_sec,
                  const EncoderOptions& options = {}) override;
     VideoCodec Codec() const override { return codec_; }
+    // HEVC: AMF's HEVC component takes its own property set, not wired yet; it records H.264.
+    VideoCodec CodecFor(VideoCodec requested) const override {
+        return requested == VideoCodec::HEVC ? VideoCodec::H264 : requested;
+    }
     const std::vector<uint8_t>& SequenceParams() const override { return sequence_params_; }
     bool RegisterSlot(ID3D11Texture2D* tex, uint32_t width, uint32_t height) override;
     AccessUnit EncodeSlot(uint32_t slot, uint32_t width, uint32_t height,

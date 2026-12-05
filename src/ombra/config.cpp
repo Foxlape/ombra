@@ -94,7 +94,9 @@ double FpsScale(int fps) {
 }  // namespace
 
 namespace {
-double CodecScale(VideoCodec codec) { return codec == VideoCodec::AV1 ? kAv1BitrateFactor : 1.0; }
+double CodecScale(VideoCodec codec) {
+    return codec == VideoCodec::AV1 ? kAv1BitrateFactor : codec == VideoCodec::HEVC ? kHevcBitrateFactor : 1.0;
+}
 }  // namespace
 
 int QualityPresetToBitrate(const std::string& preset, int width, int height, int fps, VideoCodec codec) {
@@ -203,6 +205,11 @@ const RecordingGpuCaps* PickRecordingGpu(const std::vector<RecordingGpuCaps>& gp
 
 VideoCodec RecordedCodec(const std::vector<RecordingGpuCaps>& gpus, const std::string& adapter,
                          const std::string& video_codec, const std::string& amf_av1_unaligned, VideoSize out) {
+    if (video_codec == "hevc") {
+        if (gpus.empty()) return VideoCodec::HEVC;
+        const RecordingGpuCaps* gpu = PickRecordingGpu(gpus, adapter);
+        return gpu && gpu->hevc ? VideoCodec::HEVC : VideoCodec::H264;
+    }
     if (video_codec != "av1") return VideoCodec::H264;
     if (gpus.empty()) return VideoCodec::AV1;
     const RecordingGpuCaps* gpu = PickRecordingGpu(gpus, adapter);
@@ -1004,6 +1011,8 @@ struct HotkeyField {
 };
 constexpr HotkeyField kHotkeyFields[] = {
     {"hotkeys.save_replay", &Config::hotkeys_save_replay},
+    {"hotkeys.record", &Config::hotkeys_record},
+    {"hotkeys.bookmark", &Config::hotkeys_bookmark},
     {"hotkeys.toggle_buffer", &Config::hotkeys_toggle_buffer},
     {"hotkeys.screenshot", &Config::hotkeys_screenshot},
     {"hotkeys.overlay", &Config::hotkeys_overlay},

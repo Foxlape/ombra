@@ -36,8 +36,9 @@
 //   fixture meters: fixed levels for the Audio page built next (then `fixture audio`): Desktop
 //     -12 dB, Discord -3 dB (red), League -30 dB, Spotify -44 dB; the off mic stays unlit
 //   fixture games: 14 detected games (two switched off), two that looked like one, three added by hand
-//   fixture home [on|off|waiting] [SECONDS] [game:NAME|window:NAME|displays:N]: Home with an engine's
-//     status and config (hotkeys, folder, stats), recording that subject ("game:A B" for spaces)
+//   fixture home [on|off|waiting|rec] [SECONDS] [game:NAME|window:NAME|displays:N]: Home with an engine's
+//     status and config (hotkeys, folder, stats), recording that subject ("game:A B" for spaces);
+//     rec: on, with a recording 12:34 in
 //   fixture run GAME|"GAME"|- TARGET MODE [off]: the status Capture > Video reads (- = no game running)
 //   fixture export PCT: the open clip shows a frame-exact save at PCT%
 //   fixture sent [empty]: nine made-up records of what was sent (every kind; failed, unconfirmed)
@@ -708,7 +709,12 @@ private:
         const std::string kind = what.substr(0, colon), name = colon == std::string::npos ? "" : what.substr(colon + 1);
         JsonValue status = JsonValue::MakeObject();
         status.Set("enabled", JsonValue::MakeBool(state != "off"));
-        status.Set("armed", JsonValue::MakeBool(state.empty() || state == "on"));
+        status.Set("armed", JsonValue::MakeBool(state.empty() || state == "on" || state == "rec"));
+        JsonValue recording = JsonValue::MakeObject();
+        recording.Set("active", JsonValue::MakeBool(state == "rec"));
+        recording.Set("finishing", JsonValue::MakeBool(false));
+        recording.Set("seconds", JsonValue::MakeNum(state == "rec" ? 754 : 0));
+        status.Set("recording", std::move(recording));
         status.Set("target", JsonValue::MakeStr(kind == "game" || kind == "window" ? kind : "monitor"));
         if (kind == "game") status.Set("current_game", JsonValue::MakeStr(name));
         status.Set("buffer_fill_pct", JsonValue::MakeNum(state == "off" ? 0 : 100));
@@ -720,6 +726,7 @@ private:
         cfg.Set("buffer.seconds", JsonValue::MakeNum(seconds.empty() ? 120 : (std::max)(1, std::atoi(seconds.c_str()))));
         cfg.Set("hotkeys.save_replay", JsonValue::MakeStr("Alt+F10"));
         cfg.Set("hotkeys.toggle_buffer", JsonValue::MakeStr("Ctrl+Shift+F9"));
+        cfg.Set("hotkeys.record", JsonValue::MakeStr("Alt+F9"));
         cfg.Set("output.root", JsonValue::MakeStr("D:\\Recordings\\Ombra Clips"));
         if (kind == "window") cfg.Set("capture.target_window", JsonValue::MakeStr(name));
         if (kind == "displays") {

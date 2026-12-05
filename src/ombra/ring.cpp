@@ -221,6 +221,7 @@ void Ring::InitLocked(std::unique_ptr<IRingArena> arena, size_t capacity_bytes) 
     released_            = false;
     storage_lost_        = false;
     read_failed_         = false;
+    NoteLostLocked(last_append_qpc_);  // everything held goes with the old arena
     last_append_qpc_     = 0;
     live_bytes_          = 0;
     write_pos_           = 0;
@@ -231,6 +232,7 @@ void Ring::InitLocked(std::unique_ptr<IRingArena> arena, size_t capacity_bytes) 
 }
 
 void Ring::ReleaseLocked() {
+    NoteLostLocked(last_append_qpc_);
     descriptors_.clear();
     // Every barrier cut something now gone. The params that matter next arrive with the barrier
     // the supervisor drops when it re-arms (its disarm latched one).
@@ -297,6 +299,7 @@ void Ring::MoveToRamLocked() {
     }
     barriers_.clear();
     truncate_qpc_ = (std::numeric_limits<int64_t>::min)();
+    NoteLostLocked(last_append_qpc_);
     descriptors_.clear();
     live_bytes_ = 0;
     write_pos_  = 0;
@@ -342,6 +345,7 @@ void Ring::EvictLocked() {
     do {
         const auto& d = descriptors_.front();
         live_bytes_ -= d.length;
+        NoteLostLocked(d.qpc);
         descriptors_.pop_front();
     } while (!descriptors_.empty() && !descriptors_.front().is_keyframe &&
              descriptors_.front().qpc < protected_from);
@@ -421,7 +425,10 @@ void Ring::Append(const uint8_t* data, size_t size, int64_t qpc, uint64_t index,
         dropping_gop_ = true;  // this AU's GOP started in the lost arena
     }
     if (is_keyframe) dropping_gop_ = false;
-    if (dropping_gop_) return;
+    if (dropping_gop_) {
+        NoteLostLocked(qpc);
+        return;
+    }
     if (size > arena_->Size()) die("Ring::Append: access unit larger than the ring's entire physical arena");
 
     // Evict toward the soft budget first; a pin can block this short of the target.
@@ -442,6 +449,7 @@ void Ring::Append(const uint8_t* data, size_t size, int64_t qpc, uint64_t index,
 
     if (!arena_->EnsureCommitted(write_pos_, size) && !ReclaimCommitLocked(size)) {
         dropping_gop_ = true;  // nothing to reuse (empty or pinned): drop this GOP, retry at the next keyframe
+        NoteLostLocked(qpc);
         return;
     }
 
@@ -450,6 +458,7 @@ void Ring::Append(const uint8_t* data, size_t size, int64_t qpc, uint64_t index,
         // Only a keyframe can start the new arena; anything else references footage just lost.
         if (!is_keyframe || !arena_->EnsureCommitted(0, size) || !arena_->Write(0, data, size)) {
             dropping_gop_ = true;
+            NoteLostLocked(qpc);
             return;
         }
     }
@@ -532,6 +541,41 @@ RingPin Ring::PinImpl(int64_t min_qpc, int64_t max_qpc, bool covering, TruncateF
     auto end = start;
     while (end != descriptors_.end() && end->qpc < max_qpc) ++end;
     if (end == start) return pin;  // max_qpc at or before the first keyframe: nothing to hold
+
+    pin.ring_ = this;
+    pin.id_   = next_reader_id_++;
+    pin.aus_.assign(start, end);
+    readers_.push_back(Reader{pin.id_, start->qpc, false});
+    return pin;
+}
+
+RingPin Ring::PinAfter(int64_t after_qpc, int64_t max_qpc, RingContinuation* out) {
+    RingPin          pin;
+    RingContinuation info;
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    // The segment after_qpc lies in: the newest barrier at or before it that carries params.
+    pin.params_ = base_segment_params_;
+    for (auto it = barriers_.rbegin(); it != barriers_.rend(); ++it) {
+        if (it->qpc > after_qpc) {
+            info.next_barrier_qpc = it->qpc;  // ascending: the last one seen is the first past after_qpc
+            continue;
+        }
+        if (it->params) { pin.params_ = it->params; break; }
+    }
+    info.gap = lost_through_qpc_ > after_qpc;
+    if (out) *out = info;
+    if (info.gap) {
+        pin.params_.reset();
+        return pin;
+    }
+
+    const int64_t end_qpc = (std::min)(max_qpc, info.next_barrier_qpc);
+    const auto start = std::upper_bound(descriptors_.begin(), descriptors_.end(), after_qpc,
+                                        [](int64_t q, const AuDescriptor& d) { return q < d.qpc; });
+    auto end = start;
+    while (end != descriptors_.end() && end->qpc < end_qpc) ++end;
+    if (end == start) return pin;
 
     pin.ring_ = this;
     pin.id_   = next_reader_id_++;

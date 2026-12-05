@@ -1,6 +1,7 @@
 // HandlePipeRequest: every request type the engine answers over \\.\pipe\OmbraEngine.
 
 #include "ombra/engine_pipe.h"
+#include "ombra/i18n.h"
 #include "ombra/brand.h"
 
 #include "ombra/audio.h"
@@ -207,8 +208,12 @@ std::atomic<HotkeyRegistry*> g_hotkeys_for_engine{nullptr};
 // list_windows' is_game). Null outside the resident engine and before wmain builds it.
 std::atomic<GameLibrary*> g_games_for_engine{nullptr};
 
+std::atomic<RecordingActions*> g_recording_for_engine{nullptr};
+
 std::map<std::string, std::string> HotkeySpecsFromConfig(const Config& cfg) {
     return {{"hotkeys.save_replay", cfg.hotkeys_save_replay},
+            {"hotkeys.record", cfg.hotkeys_record},
+            {"hotkeys.bookmark", cfg.hotkeys_bookmark},
             {"hotkeys.screenshot", cfg.hotkeys_screenshot},
             {"hotkeys.toggle_buffer", cfg.hotkeys_toggle_buffer},
             {"hotkeys.overlay", cfg.hotkeys_overlay}};
@@ -273,7 +278,7 @@ void WaitForAutotuneCompletion(AutotuneContext* ctx) {
 // The tray tooltip says whether the Instant Replay switch is on, not whether a frame is being
 // recorded this second: with Only in games or One window the buffer waits, switched on.
 std::wstring TrayTooltip(bool enabled) {
-    return enabled ? L"" OMBRA_PRODUCT_NAME " — Instant Replay on" : L"" OMBRA_PRODUCT_NAME " — Instant Replay off";
+    return Tr(enabled ? L"" OMBRA_PRODUCT_NAME " — Instant Replay on" : L"" OMBRA_PRODUCT_NAME " — Instant Replay off");
 }
 
 ScreenshotPaths ScreenshotPathsFor(const std::wstring& root, const std::wstring& fallback_root,
@@ -427,6 +432,9 @@ struct PipeRequest {
     JsonValue OnSaveNow();
     JsonValue OnScreenshot();
     JsonValue OnSetArmed();
+    JsonValue OnStartRecording();
+    JsonValue OnStopRecording();
+    JsonValue OnBookmark();
     JsonValue OnPreviewConfig();
     JsonValue OnNotify();
     JsonValue OnListMonitors();
@@ -814,6 +822,15 @@ JsonValue PipeRequest::OnGetStatus() {
     // Switched on and not armed: waiting for a game, or for the One window program.
     resp.Set("enabled", JsonValue::MakeBool(controller.UserEnabled()));
     resp.Set("armed", JsonValue::MakeBool(supervisor.Armed()));
+    if (RecordingActions* rec = g_recording_for_engine.load(std::memory_order_acquire); rec && rec->recorder) {
+        JsonValue r = JsonValue::MakeObject();
+        r.Set("active", JsonValue::MakeBool(rec->recorder->Active()));
+        r.Set("finishing", JsonValue::MakeBool(rec->recorder->Finishing()));
+        r.Set("seconds", JsonValue::MakeNum(rec->recorder->Seconds()));
+        r.Set("bytes", JsonValue::MakeNum(static_cast<double>(rec->recorder->Bytes())));
+        r.Set("bookmarks", JsonValue::MakeNum(rec->recorder->Bookmarks()));
+        resp.Set("recording", std::move(r));
+    }
     resp.Set("mode", JsonValue::MakeStr(cfg.capture_mode));
     resp.Set("target", JsonValue::MakeStr(cfg.capture_target));
     resp.Set("current_game", game.empty() ? JsonValue{} : JsonValue::MakeStr(NarrowUtf8(game)));
@@ -1055,6 +1072,34 @@ JsonValue PipeRequest::OnSetArmed() {
     if (tray) tray->SetTooltip(TrayTooltip(armed));
     resp.Set("ok", JsonValue::MakeBool(true));
     resp.Set("armed", JsonValue::MakeBool(armed));
+    return resp;
+}
+
+JsonValue PipeRequest::OnStartRecording() {
+    JsonValue resp = JsonValue::MakeObject();
+    RecordingActions* rec = g_recording_for_engine.load(std::memory_order_acquire);
+    std::string error = "recording isn't available in this engine";
+    const bool ok = rec && rec->start && rec->start(&error);
+    resp.Set("ok", JsonValue::MakeBool(ok));
+    if (!ok) resp.Set("error", JsonValue::MakeStr(error));
+    return resp;
+}
+
+JsonValue PipeRequest::OnStopRecording() {
+    JsonValue resp = JsonValue::MakeObject();
+    RecordingActions* rec = g_recording_for_engine.load(std::memory_order_acquire);
+    const bool ok = rec && rec->stop && rec->stop();
+    resp.Set("ok", JsonValue::MakeBool(ok));
+    if (!ok) resp.Set("error", JsonValue::MakeStr("no recording is running"));
+    return resp;
+}
+
+JsonValue PipeRequest::OnBookmark() {
+    JsonValue resp = JsonValue::MakeObject();
+    RecordingActions* rec = g_recording_for_engine.load(std::memory_order_acquire);
+    const bool ok = rec && rec->bookmark && rec->bookmark();
+    resp.Set("ok", JsonValue::MakeBool(ok));
+    if (!ok) resp.Set("error", JsonValue::MakeStr("no recording is running"));
     return resp;
 }
 
@@ -1387,6 +1432,9 @@ constexpr PipeCommand kPipeCommands[] = {
     {"save_now",                  true,  &PipeRequest::OnSaveNow},
     {"screenshot",                false, &PipeRequest::OnScreenshot},
     {"set_armed",                 false, &PipeRequest::OnSetArmed},
+    {"start_recording",           false, &PipeRequest::OnStartRecording},
+    {"stop_recording",            false, &PipeRequest::OnStopRecording},
+    {"bookmark",                  false, &PipeRequest::OnBookmark},
     {"preview_config",            true,  &PipeRequest::OnPreviewConfig},
     {"notify",                    false, &PipeRequest::OnNotify},
     {"list_monitors",             false, &PipeRequest::OnListMonitors},

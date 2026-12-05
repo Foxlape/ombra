@@ -13,6 +13,7 @@
 #include "ombra-ui/ui/theme.h"
 
 #include "ombra/config.h"
+#include "ombra/i18n.h"
 #include "ombra/log.h"
 #include "ombra/resource.h"
 #include "ombra/save_toast.h"
@@ -97,28 +98,38 @@ struct ToastInfo {
 // event string (main.cpp's SpawnToast argv) -> {icon, title, tone}. Returns false for an unrecognized
 // event: log and return 1, no window.
 bool LookupToastInfo(const std::wstring& event, ToastInfo* out) {
-    if (event == L"save")        { *out = {IconType::None, L"Saving clip…", ToastTone::Neutral, true}; return true; }
+    if (event == L"save")        { *out = {IconType::None, ombra::Tr(L"Saving clip…"), ToastTone::Neutral, true}; return true; }
     // The title becomes "Saved last 30 s" once the engine says how long the clip is (save_toast.h).
-    if (event == L"save_ok")     { *out = {IconType::None, L"Clip saved", ToastTone::Success, true}; return true; }
-    if (event == L"save_failed") { *out = {IconType::Alert,  L"Clip not saved — see log", ToastTone::Danger}; return true; }
-    if (event == L"save_nothing_new") { *out = {IconType::Alert, L"Nothing new to save", ToastTone::Warning}; return true; }
+    if (event == L"save_ok")     { *out = {IconType::None, ombra::Tr(L"Clip saved"), ToastTone::Success, true}; return true; }
+    if (event == L"save_failed") { *out = {IconType::Alert,  ombra::Tr(L"Clip not saved — see log"), ToastTone::Danger}; return true; }
+    if (event == L"save_nothing_new") { *out = {IconType::Alert, ombra::Tr(L"Nothing new to save"), ToastTone::Warning}; return true; }
     // The output folder couldn't take the clip (a removed drive, a full disk); save.cpp's fallback.
-    if (event == L"save_elsewhere") { *out = {IconType::Alert, L"Output folder unavailable — clip saved to Videos\\" OMBRA_PRODUCT_NAME, ToastTone::Warning}; return true; }
+    if (event == L"save_elsewhere") { *out = {IconType::Alert, ombra::Tr(L"Output folder unavailable — clip saved to Videos\\" OMBRA_PRODUCT_NAME), ToastTone::Warning}; return true; }
     // A frame-exact trim that ended after the overlay closed (engine.cpp RunExport): nobody saw it.
-    if (event == L"trim_saved")    { *out = {IconType::None, L"Trim saved", ToastTone::Success, true}; return true; }
-    if (event == L"trim_replaced") { *out = {IconType::None, L"Trim replaced original", ToastTone::Success, true}; return true; }
-    if (event == L"trim_kept")     { *out = {IconType::Alert, L"Trim saved, original kept", ToastTone::Warning}; return true; }
-    if (event == L"trim_failed")   { *out = {IconType::Alert, L"Trim not saved — see log", ToastTone::Danger}; return true; }
+    if (event == L"trim_saved")    { *out = {IconType::None, ombra::Tr(L"Trim saved"), ToastTone::Success, true}; return true; }
+    if (event == L"trim_replaced") { *out = {IconType::None, ombra::Tr(L"Trim replaced original"), ToastTone::Success, true}; return true; }
+    if (event == L"trim_kept")     { *out = {IconType::Alert, ombra::Tr(L"Trim saved, original kept"), ToastTone::Warning}; return true; }
+    if (event == L"trim_failed")   { *out = {IconType::Alert, ombra::Tr(L"Trim not saved — see log"), ToastTone::Danger}; return true; }
     // A screenshot's failure, and its fallback (ScreenshotWorkerLoop). A plain success shows nothing.
-    if (event == L"shot_failed") { *out = {IconType::Alert, L"Screenshot not saved — see log", ToastTone::Danger}; return true; }
-    if (event == L"shot_elsewhere") { *out = {IconType::Alert, L"Output folder unavailable — screenshot saved to Videos\\" OMBRA_PRODUCT_NAME, ToastTone::Warning}; return true; }
+    if (event == L"shot_failed") { *out = {IconType::Alert, ombra::Tr(L"Screenshot not saved — see log"), ToastTone::Danger}; return true; }
+    if (event == L"shot_elsewhere") { *out = {IconType::Alert, ombra::Tr(L"Output folder unavailable — screenshot saved to Videos\\" OMBRA_PRODUCT_NAME), ToastTone::Warning}; return true; }
     // The buffer's file became unusable (Ring::TakeStorageLost).
-    if (event == L"buffer_storage_lost") { *out = {IconType::Alert, L"Buffer drive unavailable — recording to RAM", ToastTone::Warning}; return true; }
-    if (event == L"buffer_on")   { *out = {IconType::Replay, L"Buffer On", ToastTone::Success};  return true; }
-    if (event == L"buffer_off")  { *out = {IconType::Replay, L"Buffer Off", ToastTone::Muted}; return true; }
+    if (event == L"buffer_storage_lost") { *out = {IconType::Alert, ombra::Tr(L"Buffer drive unavailable — recording to RAM"), ToastTone::Warning}; return true; }
+    // A recording (the engine's recording.h): started, stopped and writing its end, then done.
+    if (event == L"recording_on")     { *out = {IconType::Record, ombra::Tr(L"Recording"), ToastTone::Danger}; return true; }
+    if (event == L"recording_saving") { *out = {IconType::Record, ombra::Tr(L"Saving recording…"), ToastTone::Neutral}; return true; }
+    if (event == L"recording_saved")  { *out = {IconType::None, ombra::Tr(L"Recording saved"), ToastTone::Success, true}; return true; }
+    if (event == L"recording_failed") { *out = {IconType::Alert, ombra::Tr(L"Recording not saved — see log"), ToastTone::Danger}; return true; }
+    // The engine finished a recording a crash had left unplayable (RecoverInterruptedRecordings).
+    if (event == L"recording_recovered") { *out = {IconType::None, ombra::Tr(L"Recording recovered after a crash"), ToastTone::Success, true}; return true; }
+    if (event == L"bookmark_added")         { *out = {IconType::Check, ombra::Tr(L"Bookmark added"), ToastTone::Success}; return true; }
+    if (event == L"bookmark_not_recording") { *out = {IconType::Alert, ombra::Tr(L"Bookmarks mark a recording: start one first"), ToastTone::Warning}; return true; }
+    if (event == L"recording_not_started") { *out = {IconType::Alert, ombra::Tr(L"Recording didn't start — see log"), ToastTone::Danger}; return true; }
+    if (event == L"buffer_on")   { *out = {IconType::Replay, ombra::Tr(L"Buffer On"), ToastTone::Success};  return true; }
+    if (event == L"buffer_off")  { *out = {IconType::Replay, ombra::Tr(L"Buffer Off"), ToastTone::Muted}; return true; }
     // The engine fell back to x264 because no GPU encoder would open (supervisor.h).
-    if (event == L"cpu_encoder") { *out = {IconType::Alert, L"GPU encoder failed \u2014 recording on the CPU", ToastTone::Warning}; return true; }
-    if (event == L"cpu_encoder_old_driver") { *out = {IconType::Alert, L"NVIDIA driver too old — recording on the CPU", ToastTone::Warning}; return true; }
+    if (event == L"cpu_encoder") { *out = {IconType::Alert, ombra::Tr(L"GPU encoder failed \u2014 recording on the CPU"), ToastTone::Warning}; return true; }
+    if (event == L"cpu_encoder_old_driver") { *out = {IconType::Alert, ombra::Tr(L"NVIDIA driver too old — recording on the CPU"), ToastTone::Warning}; return true; }
     return false;
 }
 

@@ -438,6 +438,52 @@ std::vector<MuxAudioTrack> AudioTrackHub::Collect(int64_t floor_qpc, int64_t t_e
     return result;
 }
 
+int64_t AudioTrackHub::SlotAt(int64_t qpc, uint32_t* samples_before) const {
+    const int64_t frame = FrameAt(qpc);
+    const int64_t slot  = FloorDiv(frame, kFrameSamples);
+    if (samples_before) *samples_before = static_cast<uint32_t>(frame - slot * kFrameSamples);
+    return slot;
+}
+
+AudioTrackHub::SlotBatch AudioTrackHub::CollectSlots(int64_t first_slot, int64_t end_qpc, bool through_end) {
+    EncodeThrough(end_qpc, /*hold_idle_cursors=*/true);
+
+    std::lock_guard<std::mutex> lock(encode_mutex_);
+    SlotBatch batch;
+    const int64_t end_frame = FrameAt(end_qpc);
+    batch.end_slot = through_end ? FloorDiv(end_frame + kFrameSamples - 1, kFrameSamples)
+                                 : FloorDiv(end_frame, kFrameSamples);
+    if (batch.end_slot < first_slot) batch.end_slot = first_slot;
+    batch.asc          = asc_;
+    batch.bitrate_bps  = negotiated_bps_;
+    batch.silent_frame = silent_frame_;
+    if (silent_frame_.empty()) return batch;
+
+    std::vector<uint8_t> bytes;
+    for (auto& t : tracks_) {
+        SlotTrack out;
+        out.key  = t->key;
+        out.name = t->name;
+        out.frames.reserve(static_cast<size_t>(batch.end_slot - first_slot));
+        int64_t slot = first_slot;
+        if (batch.end_slot > first_slot) {
+            RingPin descriptors = t->ring.Pin(QpcAt(first_slot * kFrameSamples), QpcAt(batch.end_slot * kFrameSamples));
+            for (const auto& d : descriptors) {
+                const int64_t at = static_cast<int64_t>(d.index);
+                if (at < slot) continue;
+                if (at >= batch.end_slot) break;
+                for (; slot < at; ++slot) out.frames.push_back(silent_frame_);
+                if (descriptors.ReadInto(d, bytes)) out.frames.push_back(bytes);
+                else out.frames.push_back(silent_frame_);
+                ++slot;
+            }
+        }
+        for (; slot < batch.end_slot; ++slot) out.frames.push_back(silent_frame_);
+        batch.tracks.push_back(std::move(out));
+    }
+    return batch;
+}
+
 void AudioTrackHub::Resize(Sizing sizing) {
     std::lock_guard<std::mutex> lock(encode_mutex_);
     sizing_ = sizing;

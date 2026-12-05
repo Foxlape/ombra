@@ -71,6 +71,9 @@ public:
 
     // True when Media Foundation has an AV1 decoder (the Store's AV1 Video Extension).
     static bool HasAv1Decoder();
+    // True when Media Foundation has an HEVC decoder (the Store's HEVC Video Extension; many PCs
+    // ship with it).
+    static bool HasHevcDecoder();
 
 private:
     class Notify;

@@ -3,6 +3,7 @@
 #include "ombra/engine.h"
 #include "ombra/brand.h"
 #include "ombra/engine_pipe.h"
+#include "ombra/i18n.h"
 
 #include "ombra/audio.h"
 #include "ombra/capture.h"
@@ -1334,6 +1335,7 @@ int RunEngine(int argc, wchar_t** argv) {
     // has no window to host Shell_NotifyIconW on). Built after the controller so the
     // startup tooltip can report the real initial armed state rather than a guess.
     std::unique_ptr<Tray> tray;
+    SetUiLanguage(cfg.ui_language);  // the tooltip below; the menu sets it again on every open
     if (resident) {
         tray = std::make_unique<Tray>(hwnd, kTrayCallbackMessage, [] { PostQuitMessage(0); },
                                       cfg.ui_accent, cfg.ui_theme);
@@ -1399,6 +1401,50 @@ int RunEngine(int argc, wchar_t** argv) {
         const bool toast = ReadLiveConfig(cfg, [](const Config& c) { return c.ui_toast_enabled && c.ui_toast_on_save; });
         SaveReplay(all_save_ctxs, ReplayFeedback(toast));
     };
+    // Recording (recording.h): one more reader of the rings every pipeline already fills.
+    // Each part keeps a crash journal under the data folder; a start finishes what a crash left.
+    const std::wstring journal_dir = Instance().data_dir.empty() ? L"" : Instance().data_dir + L"\\recordings";
+    Recorder recorder(all_save_ctxs, [&controller](bool on) { controller.SetRecording(on); }, journal_dir);
+    std::thread recover_thread;
+    if (resident && !journal_dir.empty()) {
+        recover_thread = std::thread([journal_dir, &cfg] {
+            Log::SetThreadName("recording-recover");
+            const auto recovered = RecoverInterruptedRecordings(journal_dir);
+            if (!recovered.empty() && ReadLiveConfig(cfg, [](const Config& c) { return c.ui_toast_enabled; }))
+                SpawnToast(L"recording_recovered");
+        });
+    }
+    const auto recording_toasts = [&cfg] {
+        return ReadLiveConfig(cfg, [](const Config& c) { return c.ui_toast_enabled && c.ui_toast_on_save; });
+    };
+    RecordingActions recording_actions;
+    recording_actions.recorder = &recorder;
+    recording_actions.start = [&](std::string* error) {
+        std::string why;
+        const bool ok = recorder.Start(QpcNow(), &why);
+        if (error) *error = why;
+        if (recording_toasts()) SpawnToast(ok ? L"recording_on" : L"recording_not_started");
+        return ok;
+    };
+    recording_actions.stop = [&] {
+        const bool toast = recording_toasts();
+        const bool stopped = recorder.Stop(QpcNow(), [toast](const RecordingSummary& s) {
+            if (toast) SpawnToast(s.ok ? L"recording_saved" : L"recording_failed");
+        });
+        if (stopped && toast) SpawnToast(L"recording_saving");
+        return stopped;
+    };
+    recording_actions.bookmark = [&] {
+        const bool ok = recorder.Bookmark(QpcNow());
+        if (recording_toasts()) SpawnToast(ok ? L"bookmark_added" : L"bookmark_not_recording");
+        return ok;
+    };
+    const auto toggle_record = [&] {
+        if (recorder.Active()) recording_actions.stop();
+        else if (!recorder.Finishing()) recording_actions.start(nullptr);
+    };
+    if (resident) g_recording_for_engine = &recording_actions;  // an isolated one too: tests drive it by pipe
+
     const auto toggle_replay = [&] {
         // The Instant Replay switch, not the pipelines' armed state: while waiting for a game the
         // pipelines are disarmed but the switch is on, and this must turn it off.
@@ -1414,15 +1460,19 @@ int RunEngine(int argc, wchar_t** argv) {
             TrayMenuState s;
             s.replay_on = controller.UserEnabled();
             s.recording = supervisor.Armed();
+            s.session_recording = recorder.Active();
+            s.recording_seconds = recorder.Seconds();
             s.game      = s.recording ? controller.CurrentGameFolder() : std::wstring();
             if (Updater* u = g_updater_for_engine.load()) {
                 const Updater::Status us = u->GetStatus();
                 if (us.state == "ready") s.update_ready = WideFromUtf8(us.latest);
             }
             ReadLiveConfig(cfg, [&](const Config& c) {
+                SetUiLanguage(c.ui_language);  // the menu is built right after, in this language
                 s.buffer_seconds = c.buffer_seconds;
                 s.theme          = c.ui_theme;
                 s.save_hotkey    = WideFromUtf8(c.hotkeys_save_replay);
+                s.record_hotkey  = WideFromUtf8(c.hotkeys_record);
                 s.toggle_hotkey  = WideFromUtf8(c.hotkeys_toggle_buffer);
                 s.overlay_hotkey = WideFromUtf8(c.hotkeys_overlay);
                 return 0;
@@ -1434,6 +1484,7 @@ int RunEngine(int argc, wchar_t** argv) {
         };
         menu.save_clip     = save_clip;
         menu.toggle_replay = toggle_replay;
+        menu.toggle_record = toggle_record;
         menu.clips_folder  = [&] {
             return ResolveOutputRoot(ReadLiveConfig(cfg, [](const Config& c) { return c.output_root; }));
         };
@@ -1514,7 +1565,9 @@ int RunEngine(int argc, wchar_t** argv) {
         });
         RequestScreenshot(&screenshot_ctx, &supervisor, &controller, root, per_game, L"out\\ombra_shot.png");
     }});
-    hotkey_actions.push_back({3, "hotkeys.toggle_buffer", "Alt+F9", toggle_replay});
+    hotkey_actions.push_back({3, "hotkeys.toggle_buffer", "Alt+Shift+F10", toggle_replay});
+    hotkey_actions.push_back({5, "hotkeys.record", "Alt+F9", toggle_record});
+    hotkey_actions.push_back({6, "hotkeys.bookmark", "Alt+F8", [&] { recording_actions.bookmark(); }});
     // Opens ombra-ui's overlay (spawning ombra-ui.exe if it isn't running) or closes it.
     hotkey_actions.push_back({4, "hotkeys.overlay", "Alt+Z", [&] {
         if (tray) tray->ToggleOverlay();
@@ -1587,6 +1640,12 @@ int RunEngine(int argc, wchar_t** argv) {
     // Pipe server first: stops accepting requests and joins every client worker before anything a
     // handler can reach (the tray, the hotkeys, then the supervisor's accessors) starts tearing down.
     if (pipe_server) pipe_server->Stop();
+    // A recording running at exit is finished, not lost: its last batch and moov are written while
+    // the pipelines and the audio hub still exist.
+    g_recording_for_engine = nullptr;
+    if (recorder.Active() || recorder.Finishing()) Log::Info("exit: finishing the recording");
+    recorder.StopAndWait();
+    if (recover_thread.joinable()) recover_thread.join();
     g_updater_for_engine = nullptr;
     if (updater) updater->Stop();
     g_hotkeys_for_engine = nullptr;

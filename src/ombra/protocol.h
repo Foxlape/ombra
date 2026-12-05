@@ -65,6 +65,18 @@
 //   set_armed       -> {"armed":bool}
 //                   <- {"ok":bool, "armed":bool}
 //
+//   start_recording -> {}   (recording.h: the whole session to a file, alongside the buffer)
+//                   <- {"ok":bool, "error":string (when not ok: one is already running, or no
+//                       folder can take the file)}
+//   stop_recording  -> {}
+//                   <- {"ok":bool}   false when none was running. The file is finished after the
+//                      reply: get_status's recording.finishing goes false once it is.
+//                      Both toast as the hotkeys.record key does. get_status carries
+//                      "recording":{"active":bool, "finishing":bool, "seconds":number, "bytes":number,
+//                      "bookmarks":number}.
+//   bookmark        -> {}   a chapter "Bookmark N" at this moment of the running recording
+//                   <- {"ok":bool}   false when none is running.
+//
 //   notify          -> {"title":string, "message":string}
 //                   <- {"ok":true}
 //

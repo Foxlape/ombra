@@ -336,13 +336,15 @@ public:
     const std::wstring& OutputFolder() const { return output_folder_str_; }
     bool BufferToggleCheckedForTest() const { return replay_card_.toggle.on; }
     const std::wstring& ReplayDetailForTest() const { return replay_card_.detail; }
+    const std::wstring& RecordDetailForTest() const { return record_card_.detail; }
+    bool RecordToggleOnForTest() const { return record_card_.toggle.on; }
 
 private:
     ScreenHost* host_ = nullptr;
     D2D1_RECT_F bounds_{};
 
-    // Instant Replay (its foot is the on/off switch), Record (a placeholder until manual record
-    // mode exists) and Clips. Screenshot was dropped from Home; its hotkey still works.
+    // Instant Replay (its foot is the on/off switch), Record (its foot starts and stops a recording)
+    // and Clips. Screenshot was dropped from Home; its hotkey still works.
     ActionTileControl replay_card_;
     ActionTileControl record_card_;
     ActionTileControl clips_card_;
@@ -359,6 +361,13 @@ private:
     bool engine_unavailable_ = false;  // the last status request got no reply
     std::wstring active_text_;
     uint64_t     set_armed_generation_ = 0;
+    // get_status.recording: running, writing its end, and for how long.
+    bool         recording_ = false;
+    bool         recording_finishing_ = false;
+    double       recording_seconds_ = 0;
+    uint64_t     recording_generation_ = 0;
+    void RequestRecording(bool start);
+    void RefreshRecordDetail();
     std::wstring live_stats_str_;
     void RefreshReplayDetail();  // the Instant Replay tile's state line: off, waiting or keeping
     std::wstring RecordingSubject() const;

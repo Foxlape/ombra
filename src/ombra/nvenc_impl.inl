@@ -68,7 +68,7 @@ bool Lists(const std::vector<GUID>& guids, const GUID& codec) {
     return std::any_of(guids.begin(), guids.end(), [&](const GUID& g) { return IsEqualGUID(g, codec) != 0; });
 }
 
-// NVENC implementation of IVideoEncoder (H.264, and AV1 from API 12.0).
+// NVENC implementation of IVideoEncoder (H.264, HEVC, and AV1 from API 12.0).
 class NvencEncoder final : public IVideoEncoder {
 public:
     bool Open(ID3D11Device* device, uint32_t width, uint32_t height, uint32_t fps, uint32_t bitrate_kbps,
@@ -77,7 +77,9 @@ public:
                  uint32_t keyframe_sec, const EncoderOptions& options = {}) override;
     VideoCodec                  Codec() const override { return codec_; }
 #if !OMBRA_NVENC_HAS_AV1
-    VideoCodec CodecFor(VideoCodec) const override { return VideoCodec::H264; }
+    VideoCodec CodecFor(VideoCodec requested) const override {
+        return requested == VideoCodec::AV1 ? VideoCodec::H264 : requested;
+    }
 #endif
     const std::vector<uint8_t>& SequenceParams() const override { return sequence_params_; }
     bool       RegisterSlot(ID3D11Texture2D* tex, uint32_t width, uint32_t height) override;
@@ -201,11 +203,17 @@ bool NvencEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t f
         codec_ = VideoCodec::H264;
     }
 #endif
-    const bool av1 = codec_ == VideoCodec::AV1;
+    // HEVC from Maxwell 2nd gen (GTX 900) on; the list says.
+    if (codec_ == VideoCodec::HEVC && !Lists(EncodeGuids(fn_, enc_), NV_ENC_CODEC_HEVC_GUID)) {
+        Log::Info("nvenc             no HEVC on this GPU, encoding H.264");
+        codec_ = VideoCodec::H264;
+    }
+    const bool av1  = codec_ == VideoCodec::AV1;
+    const bool hevc = codec_ == VideoCodec::HEVC;
 #if OMBRA_NVENC_HAS_AV1
-    const GUID codec_guid = av1 ? NV_ENC_CODEC_AV1_GUID : NV_ENC_CODEC_H264_GUID;
+    const GUID codec_guid = av1 ? NV_ENC_CODEC_AV1_GUID : hevc ? NV_ENC_CODEC_HEVC_GUID : NV_ENC_CODEC_H264_GUID;
 #else
-    const GUID codec_guid = NV_ENC_CODEC_H264_GUID;
+    const GUID codec_guid = hevc ? NV_ENC_CODEC_HEVC_GUID : NV_ENC_CODEC_H264_GUID;
 #endif
 
     // Refused here with a stable code instead of an nvEncInitializeEncoder INVALID_PARAM.
@@ -288,7 +296,22 @@ bool NvencEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t f
         cfg.profileGUID = NV_ENC_AV1_PROFILE_MAIN_GUID;
     } else
 #endif
-    {
+    if (hevc) {
+        // Main profile 8-bit 4:2:0, VPS/SPS/PPS on every IDR (the muxer strips them; hvcC carries
+        // them once), the same BT.709 limited-range VUI as H.264.
+        auto& c                          = cfg.encodeCodecConfig.hevcConfig;
+        c.idrPeriod                      = cfg.gopLength;
+        c.repeatSPSPPS                   = 1;
+        c.chromaFormatIDC                = 1;
+        auto& vui                        = c.hevcVUIParameters;
+        vui.videoSignalTypePresentFlag   = 1;
+        vui.videoFullRangeFlag           = 0;
+        vui.colourDescriptionPresentFlag = 1;
+        vui.colourPrimaries              = Bt709<decltype(vui.colourPrimaries)>();
+        vui.transferCharacteristics      = Bt709<decltype(vui.transferCharacteristics)>();
+        vui.colourMatrix                 = Bt709<decltype(vui.colourMatrix)>();
+        cfg.profileGUID                  = NV_ENC_HEVC_PROFILE_MAIN_GUID;
+    } else {
         cfg.encodeCodecConfig.h264Config.idrPeriod    = cfg.gopLength;
         cfg.encodeCodecConfig.h264Config.repeatSPSPPS = 1;  // every IDR carries SPS/PPS in-band
         auto& vui                        = cfg.encodeCodecConfig.h264Config.h264VUIParameters;

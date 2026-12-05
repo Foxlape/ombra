@@ -10,6 +10,7 @@
 #include "ombra/gputopo.h"
 #include "ombra/hotkeys.h"
 #include "ombra/json.h"
+#include "ombra/recording.h"
 #include "ombra/reconfig.h"
 #include "ombra/ring.h"
 #include "ombra/save.h"
@@ -35,6 +36,16 @@ namespace ombra {
 extern std::atomic<HotkeyRegistry*> g_hotkeys_for_engine;
 extern std::atomic<GameLibrary*>    g_games_for_engine;
 extern std::atomic<DWORD>           g_pump_thread_id_for_ctrl_handler;
+
+// The engine's recording (recording.h) and its start/stop as the hotkey and the tray do them, toast
+// included, so the overlay's Record button behaves the same. Set by RunEngine.
+struct RecordingActions {
+    Recorder*                                recorder = nullptr;
+    std::function<bool(std::string* error)> start;
+    std::function<bool()>                   stop;   // false: none was running
+    std::function<bool()>                   bookmark;  // false: none was running
+};
+extern std::atomic<RecordingActions*> g_recording_for_engine;
 
 struct ScreenshotContext {
     std::mutex     request_mutex;

@@ -55,7 +55,8 @@ an optional frame around the screen.
 
 <table>
 <tr><td>🎬 <b>Replay</b></td><td>Seconds up to 30 minutes, kept in memory, or on disk for long buffers</td></tr>
-<tr><td>⚡ <b>Encoding</b></td><td>NVENC (NVIDIA), AMF (AMD) or x264 (CPU). AV1 when the GPU supports it, else H.264</td></tr>
+<tr><td>⏺️ <b>Recording</b></td><td>Alt+F9 records the whole session to a file alongside the buffer, from the tray or the overlay too. Alt+F8 drops a bookmark (a chapter); a crash loses at most the last half second</td></tr>
+<tr><td>⚡ <b>Encoding</b></td><td>NVENC (NVIDIA), AMF (AMD) or x264 (CPU). AV1 when the GPU supports it, HEVC on NVIDIA, else H.264</td></tr>
 <tr><td>🖥️ <b>Capture</b></td><td>Every monitor (a file each), just the game, or one window. Always, or only while a game runs</td></tr>
 <tr><td>🎧 <b>Audio</b></td><td>Desktop and mic in one track or separate ones, or chosen apps on their own tracks</td></tr>
 <tr><td>✂️ <b>Clips</b></td><td>Browse, play, trim, copy and delete from the Alt+Z overlay; a folder per game</td></tr>
@@ -122,7 +123,7 @@ Ombra is two programs:
 
 - [ ] **Command line:** `ombra save`, start and stop a recording, and events when games start and
       end, so scripts and other tools can drive Ombra
-- [ ] **Recording:** record a whole session, alongside the replay buffer
+- [x] **Recording:** record a whole session, alongside the replay buffer (Alt+F9)
 - [ ] **Ombra as a library:** other apps can offer replay and recording without their users
       installing Ombra, and use the installed Ombra when there is one
 - [ ] **Add-ons:** developers can change how Ombra looks and add features of their own

@@ -80,6 +80,7 @@ struct ArmInputs {
     bool window_target  = false;  // capture.target == "window"
     bool target_present = false;  // One window: its program has a window. Otherwise: a game window exists.
     bool display_off    = false;  // Windows reports every display off
+    bool recording      = false;  // a recording runs (recording.h): records whatever the switch or When say
 };
 bool WantArmed(const ArmInputs& in);
 // Whether these settings need the screen polled: for the arm decision, or to follow the game "The
@@ -124,6 +125,11 @@ public:
 
     // The Instant Replay switch. Off disarms at once; on lets the rule decide.
     void SetUserEnabled(bool enabled);
+
+    // A recording runs: armed while it does, whatever the switch and When say (a One-window target
+    // still needs its window). Off hands the decision back to the rule.
+    void SetRecording(bool recording);
+    bool Recording() const { return recording_.load(std::memory_order_acquire); }
 
     // Every display off: disarms after kDisarmSettleMs, so a brief blank costs no barrier. Arming
     // again on the way back is immediate. Called on the pump thread: only latches and wakes.
@@ -173,6 +179,7 @@ private:
     GameLibrary*      games_ = nullptr;  // thread-safe itself
     std::atomic<bool> user_enabled_{true};
     std::atomic<bool> display_off_{false};
+    std::atomic<bool> recording_{false};
     int64_t           settle_ms_ = kDisarmSettleMs;
 
     mutable std::mutex settings_mutex_;

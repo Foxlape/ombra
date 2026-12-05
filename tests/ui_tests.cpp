@@ -3658,7 +3658,7 @@ struct HotkeysPage {
 
 TEST_CASE("ui: General page has one shortcut row per action and the method in its own card") {
     HotkeysPage p;
-    for (const char* key : {"hotkeys.save_replay", "hotkeys.screenshot", "hotkeys.toggle_buffer", "hotkeys.overlay"}) {
+    for (const char* key : {"hotkeys.save_replay", "hotkeys.record", "hotkeys.bookmark", "hotkeys.screenshot", "hotkeys.toggle_buffer", "hotkeys.overlay"}) {
         INFO(key);
         auto v = p.screen.ShortcutRowForTest(key);
         REQUIRE(v.row);

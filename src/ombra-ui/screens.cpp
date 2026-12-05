@@ -10,6 +10,7 @@
 #include "ombra/diagnostics.h"
 #include "ombra/version.h"
 #include "ombra/hotkey_spec.h"
+#include "ombra/i18n.h"
 #include "ombra/paths.h"
 
 #include <windows.h>
@@ -146,6 +147,9 @@ const OptionLabel kOptionLabels[] = {
     { "ui.corners",         "sharp",    L"Sharp" },
     { "ui.corners",         "default",  L"Default" },
     { "ui.corners",         "round",    L"Round" },
+    { "ui.language",        "auto",     L"Auto" },
+    { "ui.language",        "en",       L"English" },
+    { "ui.language",        "ru",       L"Русский" },  // its own name, never translated
     { "ui.font",            "inter",    L"Inter" },
     { "ui.font",            "system",   L"System" },
     { "ui.font",            "geist",    L"Geist" },
@@ -180,6 +184,7 @@ const OptionLabel kOptionLabels[] = {
     { "encode.quality_preset", "ultra",    L"Ultra" },
     { "encode.quality_preset", "custom",   L"Custom" },
     { "encode.video_codec",    "av1",      L"AV1" },
+    { "encode.video_codec",    "hevc",     L"HEVC" },
     { "encode.video_codec",    "h264",     L"H.264" },
     { "encode.amf_av1_unaligned", "h264",  L"H.264" },
     { "encode.amf_av1_unaligned", "pad",   L"Pad" },
@@ -206,9 +211,20 @@ const OptionLabel kOptionLabels[] = {
 
 std::wstring OptionLabelFor(const std::string& key, const std::string& value) {
     for (const auto& o : kOptionLabels) {
-        if (key == o.key && value == o.value) return o.label;
+        if (key == o.key && value == o.value) return ombra::Tr(o.label);
     }
     return Utf8ToWide(value);
+}
+
+// The noun for a count of `n` in the UI language: English one/many, Russian by its three forms
+// (1 монитор, 2 монитора, 5 мониторов).
+const wchar_t* CountNoun(long long n, const wchar_t* one, const wchar_t* many,
+                         const wchar_t* ru_one, const wchar_t* ru_few, const wchar_t* ru_many) {
+    if (!ombra::UiRussian()) return n == 1 ? one : many;
+    const long long m10 = n % 10, m100 = n % 100;
+    if (m10 == 1 && m100 != 11) return ru_one;
+    if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return ru_few;
+    return ru_many;
 }
 
 // Every implemented setting, by key: Custom is drawn by its page's builder (screens.h: Build*Page),
@@ -222,6 +238,8 @@ const FieldFormEntry kFieldForms[] = {
     { "engine.autostart",          FieldForm::Custom },
     { "ui.toast_enabled",          FieldForm::Custom },
     { "hotkeys.save_replay",       FieldForm::Custom },    // KeyCaptureControl rows (BuildShortcutsPage)
+    { "hotkeys.record",            FieldForm::Custom },
+    { "hotkeys.bookmark",          FieldForm::Custom },
     { "hotkeys.toggle_buffer",     FieldForm::Custom },
     { "hotkeys.screenshot",        FieldForm::Custom },
     { "hotkeys.overlay",           FieldForm::Custom },
@@ -252,6 +270,7 @@ const FieldFormEntry kFieldForms[] = {
     { "ui.themes",                 FieldForm::Custom },
     { "ui.corners",                FieldForm::Custom },
     { "ui.font",                   FieldForm::Custom },
+    { "ui.language",               FieldForm::Custom },
     { "ui.density",                FieldForm::Custom },
     { "ui.card_borders",           FieldForm::Custom },
     { "ui.panel_position",         FieldForm::Custom },     // PanelPositionControl (Appearance > Layout)
@@ -451,7 +470,7 @@ std::vector<FieldSpec> ParseSchema(const ombra::JsonValue& schema_obj) {
 // =================================================================================================
 
 HomeScreen::HomeScreen(ScreenHost* host) : host_(host) {
-    replay_card_.title = L"Instant Replay";
+    replay_card_.title = ombra::Tr(L"Instant Replay");
     replay_card_.detail = L"—";  // real value arrives with the first preview_config reply
     replay_card_.icon = IconType::Replay;
     replay_card_.primary = true;
@@ -461,8 +480,8 @@ HomeScreen::HomeScreen(ScreenHost* host) : host_(host) {
         req.Set("type", ombra::JsonValue::MakeStr("save_now"));
         host_->RequestAsync(std::move(req), 30000, [this](std::optional<ombra::JsonValue> response) {
             if (!response && host_) {
-                host_->ShowModal(L"Replay Save Unconfirmed",
-                    L"The engine did not confirm this save. It may still finish. Check Clips before saving again.",
+                host_->ShowModal(ombra::Tr(L"Replay Save Unconfirmed"),
+                    ombra::Tr(L"The engine did not confirm this save. It may still finish. Check Clips before saving again."),
                     false, nullptr, nullptr, ModalButtons{L"OK", L""});
             }
         });  // the shared engine save toast reports progress and completion
@@ -470,7 +489,7 @@ HomeScreen::HomeScreen(ScreenHost* host) : host_(host) {
 
     // The switch is the engine's set_armed (the user's on/off), not capture.mode: "desktop vs game"
     // and "on vs off" are different things.
-    replay_card_.foot_label = L"Replay buffer";
+    replay_card_.foot_label = ombra::Tr(L"Replay buffer");
     replay_card_.toggle.on = true;  // desktop-equivalent default: always armed (matches supervisor)
     replay_card_.toggle.on_change = [this](bool checked) {
         if (!host_) return;
@@ -495,15 +514,22 @@ HomeScreen::HomeScreen(ScreenHost* host) : host_(host) {
 
     output_folder_str_ = ombra::ResolveOutputRoot(ombra::Config{}.output_root);
 
-    // Record: a placeholder with no engine support yet. Disabled, so it takes no input at all.
-    record_card_.title = L"Record";
-    record_card_.detail = L"Coming soon";
+    // Record: the engine's recording (start_recording / stop_recording). Its foot switch is on while
+    // one runs, like Instant Replay's; a click on the tile flips it too.
+    record_card_.title = ombra::Tr(L"Record");
+    record_card_.detail = ombra::Tr(L"Off");
     record_card_.icon = IconType::Record;
-    record_card_.enabled = false;
-    record_card_.reserve_foot = true;  // titles in line with Instant Replay's
+    record_card_.foot_label = ombra::Tr(L"Recording");
+    record_card_.toggle.on = false;
+    record_card_.toggle.on_change = [this](bool checked) { RequestRecording(checked); };
+    record_card_.on_click = [this]() {
+        if (recording_finishing_) return;  // still writing the last one
+        record_card_.toggle.on = !recording_;
+        RequestRecording(!recording_);
+    };
 
     // Clips: the library, preview and trim (ClipsScreen). Its own "Open folder" reaches Explorer.
-    clips_card_.title = L"Clips";
+    clips_card_.title = ombra::Tr(L"Clips");
     clips_card_.detail = FormatShortPath(output_folder_str_);
     clips_card_.icon = IconType::Film;
     clips_card_.reserve_foot = true;
@@ -512,10 +538,64 @@ HomeScreen::HomeScreen(ScreenHost* host) : host_(host) {
     };
 }
 
+namespace {
+
+// The save hint around its key caps, from one template so a translation can put the keys anywhere:
+// "Press {0} to save the last {1} seconds" -> {"Press", "to save the last 60 seconds"}.
+std::pair<std::wstring, std::wstring> SaveHintParts(const std::wstring& secs) {
+    const std::wstring t = ombra::TrF(L"Press {0} to save the last {1} seconds", {L"{0}", secs});
+    const auto trim = [](std::wstring v) {
+        while (!v.empty() && v.front() == L' ') v.erase(v.begin());
+        while (!v.empty() && v.back() == L' ') v.pop_back();
+        return v;
+    };
+    const size_t at = t.find(L"{0}");
+    if (at == std::wstring::npos) return {trim(t), std::wstring()};
+    return {trim(t.substr(0, at)), trim(t.substr(at + 3))};
+}
+
+}  // namespace
+
+void HomeScreen::RequestRecording(bool start) {
+    if (!host_) return;
+    ombra::JsonValue req = ombra::JsonValue::MakeObject();
+    req.Set("type", ombra::JsonValue::MakeStr(start ? "start_recording" : "stop_recording"));
+    // Only the newest click's reply settles the switch, as with set_armed.
+    const uint64_t gen = ++recording_generation_;
+    host_->RequestAsync(std::move(req), 3000, [this, gen, start](std::optional<ombra::JsonValue> resp) {
+        if (gen != recording_generation_) return;
+        const auto* v = (resp && resp->type == ombra::JsonValue::Type::Object) ? resp->Find("ok") : nullptr;
+        if (v && v->type == ombra::JsonValue::Type::Bool && v->b) {
+            recording_ = start;
+            recording_finishing_ = !start;
+            if (start) recording_seconds_ = 0;
+        }
+        record_card_.toggle.on = recording_;  // a refused start (no room, already finishing) rolls back
+        RefreshRecordDetail();
+        if (host_) host_->RequestRepaint();
+    });
+}
+
+void HomeScreen::RefreshRecordDetail() {
+    record_card_.dot_active = recording_ && !engine_unavailable_;
+    if (engine_unavailable_) {
+        record_card_.detail = ombra::Tr(L"Not responding");
+    } else if (recording_) {
+        const long long t = static_cast<long long>(recording_seconds_);
+        wchar_t clock[32];
+        if (t >= 3600) swprintf(clock, std::size(clock), L"%lld:%02lld:%02lld", t / 3600, t / 60 % 60, t % 60);
+        else swprintf(clock, std::size(clock), L"%lld:%02lld", t / 60, t % 60);
+        record_card_.detail = clock;
+    } else {
+        record_card_.detail = ombra::Tr(recording_finishing_ ? L"Saving…" : L"Off");
+    }
+    record_card_.toggle.enabled = !recording_finishing_;
+}
+
 void HomeScreen::RefreshReplayDetail() {
     // Off says so: the state line used to keep "ACTIVE" with the switch off.
-    if (engine_unavailable_) replay_card_.detail = L"Not responding";
-    else if (!is_armed_) replay_card_.detail = L"Off";
+    if (engine_unavailable_) replay_card_.detail = ombra::Tr(L"Not responding");
+    else if (!is_armed_) replay_card_.detail = ombra::Tr(L"Off");
     else if (!waiting_text_.empty()) replay_card_.detail = waiting_text_;
     else replay_card_.detail = active_text_;  // empty until a config says how long: never a stale line
     const bool keeping = !engine_unavailable_ && is_armed_ && waiting_text_.empty() && !active_text_.empty();
@@ -530,14 +610,15 @@ std::wstring HomeScreen::RecordingSubject() const {
     }
     if (status_target_ == "game" && !running_game_.empty()) return running_game_;
     if (status_target_ != "game" && status_target_ != "monitor") return {};
-    if (display_count_ > 1) return std::to_wstring(display_count_) + L" displays";
-    return display_label_.empty() ? L"Your display" : display_label_;
+    if (display_count_ > 1) return ombra::TrF(L"{0} displays", {std::to_wstring(display_count_)});
+    return display_label_.empty() ? std::wstring(ombra::Tr(L"Your display")) : display_label_;
 }
 
 void HomeScreen::MarkEngineUnavailable() {
     engine_unavailable_ = true;
     live_stats_str_.clear();
     RefreshReplayDetail();
+    RefreshRecordDetail();
 }
 
 void HomeScreen::UpdateState(const ombra::JsonValue* status_resp, const ombra::JsonValue* config_resp) {
@@ -550,6 +631,16 @@ void HomeScreen::UpdateState(const ombra::JsonValue* status_resp, const ombra::J
         if (enabled && enabled->type == ombra::JsonValue::Type::Bool) is_armed_ = enabled->b;
         else if (have_armed) is_armed_ = armed->b;
         replay_card_.toggle.on = is_armed_;
+        if (const auto* rec = status_resp->Find("recording"); rec && rec->type == ombra::JsonValue::Type::Object) {
+            const auto* active    = rec->Find("active");
+            const auto* finishing = rec->Find("finishing");
+            const auto* seconds   = rec->Find("seconds");
+            recording_ = active && active->type == ombra::JsonValue::Type::Bool && active->b;
+            recording_finishing_ = finishing && finishing->type == ombra::JsonValue::Type::Bool && finishing->b;
+            recording_seconds_ = seconds && seconds->type == ombra::JsonValue::Type::Number ? seconds->num : 0.0;
+            record_card_.toggle.on = recording_;
+        }
+        RefreshRecordDetail();
         const auto* status_target = status_resp->Find("target");
         status_target_ = status_target && status_target->type == ombra::JsonValue::Type::String ? status_target->str : std::string();
         const auto* game = status_resp->Find("current_game");  // null while no game runs
@@ -558,7 +649,7 @@ void HomeScreen::UpdateState(const ombra::JsonValue* status_resp, const ombra::J
         if (is_armed_ && have_armed && !armed->b) {
             const auto* target = status_resp->Find("target");
             const bool  window = target && target->type == ombra::JsonValue::Type::String && target->str == "window";
-            waiting_text_ = window ? L"Waiting for the window" : L"Waiting for a game";
+            waiting_text_ = ombra::Tr(window ? L"Waiting for the window" : L"Waiting for a game");
         }
         if (const auto* v = status_resp->Find("buffer_fill_pct"); v && v->type == ombra::JsonValue::Type::Number) {
             wchar_t buf[256];
@@ -567,15 +658,17 @@ void HomeScreen::UpdateState(const ombra::JsonValue* status_resp, const ombra::J
 
             // The engine names the backend it is recording with; the topology says whether frames
             // cross adapters to get there.
-            std::wstring enc_info = L"None";
+            std::wstring enc_info = ombra::Tr(L"None");
             if (const auto* b = status_resp->Find("encoder_backend"); b && b->type == ombra::JsonValue::Type::String)
                 enc_info = b->str == "x264" ? L"CPU (x264)" : Utf8ToWide(b->str);
             if (const auto* topo = status_resp->Find("gpu_topology"); topo && topo->type == ombra::JsonValue::Type::String) {
-                if (topo->str == "T5") enc_info = L"None";
-                else if (topo->str == "T2" || topo->str == "T3") enc_info += L" (cross-GPU)";
+                if (topo->str == "T5") enc_info = ombra::Tr(L"None");
+                else if (topo->str == "T2" || topo->str == "T3") enc_info = ombra::TrF(L"{0} (cross-GPU)", {enc_info});
             }
-            swprintf(buf, std::size(buf), L"Buffer: %.0f%%  •  RAM: %.0f MB  •  Encoder: %ls", v->num, private_mb, enc_info.c_str());
-            live_stats_str_ = buf;
+            wchar_t ram[32];
+            swprintf(buf, std::size(buf), L"%.0f", v->num);
+            swprintf(ram, std::size(ram), L"%.0f", private_mb);
+            live_stats_str_ = ombra::TrF(L"Buffer: {0}%  •  RAM: {1} MB  •  Encoder: {2}", {buf, ram, enc_info});
         }
     }
 
@@ -583,14 +676,17 @@ void HomeScreen::UpdateState(const ombra::JsonValue* status_resp, const ombra::J
         if (const auto* cfg = config_resp->Find("config"); cfg && cfg->type == ombra::JsonValue::Type::Object) {
             if (const auto* v = cfg->Find("buffer.seconds"); v && v->type == ombra::JsonValue::Type::Number) {
                 const std::wstring secs = std::to_wstring(static_cast<int>(v->num));
-                active_text_ = L"Last " + secs + L" s ready";
-                hint_suffix_ = L"to save the last " + secs + L" seconds";
+                active_text_ = ombra::TrF(L"Last {0} s ready", {secs});
+                hint_suffix_ = SaveHintParts(secs).second;
             }
             if (const auto* v = cfg->Find("hotkeys.save_replay"); v && v->type == ombra::JsonValue::Type::String) {
                 hint_keys_ = Utf8ToWide(v->str);
             }
             if (const auto* v = cfg->Find("hotkeys.toggle_buffer"); v && v->type == ombra::JsonValue::Type::String) {
                 replay_card_.foot_keys = Utf8ToWide(v->str);
+            }
+            if (const auto* v = cfg->Find("hotkeys.record"); v && v->type == ombra::JsonValue::Type::String) {
+                record_card_.foot_keys = Utf8ToWide(v->str);
             }
             if (const auto* v = cfg->Find("output.root"); v && v->type == ombra::JsonValue::Type::String) {
                 output_folder_str_ = ombra::ResolveOutputRoot(v->str);
@@ -669,11 +765,13 @@ void HomeScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_scal
 
     // "Press [Alt] [F10] to save the last 60 seconds", centred under the tiles.
     const std::vector<std::wstring> keys = paint::SplitKeys(hint_keys_.empty() ? std::wstring(L"—") : hint_keys_);
-    const std::wstring press = L"Press";
+    const std::wstring press = SaveHintParts(L"").first;  // empty when a translation leads with the keys
     const float sp = theme.size.space_sm() * s, kh = hint_bounds_.bottom - hint_bounds_.top;
-    const float pw = p.TextW(press, TypeRole::Body), sw = p.TextW(hint_suffix_, TypeRole::Body);
+    const std::wstring suffix = ombra::Tr(hint_suffix_);  // its default (before a config) is plain English
+    const float pw = p.TextW(press, TypeRole::Body), sw = p.TextW(suffix, TypeRole::Body);
     const float kw = p.Keys(keys, 0, 0, kh, false);
-    const float hint_w = pw + sp + kw + sp + sw;
+    const float lead = press.empty() ? 0.0f : pw + sp;
+    const float hint_w = lead + kw + sp + sw;
     {
         // On the bare scrim a light theme's dark text vanishes over a bright game: the lines sit on
         // a raised plate as wide as the longer of them.
@@ -687,11 +785,11 @@ void HomeScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_scal
         p.CardEdge(plate, theme.size.radius_card() * s);
     }
     float hx = (hint_bounds_.left + hint_bounds_.right - hint_w) * 0.5f;
-    p.Text(press, TypeRole::Body, D2D1::RectF(hx, hint_bounds_.top, hx + pw + 1, hint_bounds_.bottom), c.text);
-    hx += pw + sp;
+    if (!press.empty()) p.Text(press, TypeRole::Body, D2D1::RectF(hx, hint_bounds_.top, hx + pw + 1, hint_bounds_.bottom), c.text);
+    hx += lead;
     p.Keys(keys, hx, paint::Cy(hint_bounds_), kh);
     hx += kw + sp;
-    p.Text(hint_suffix_, TypeRole::Body, D2D1::RectF(hx, hint_bounds_.top, hx + sw + 1, hint_bounds_.bottom), c.text);
+    p.Text(suffix, TypeRole::Body, D2D1::RectF(hx, hint_bounds_.top, hx + sw + 1, hint_bounds_.bottom), c.text);
 
     if (!live_stats_str_.empty())
         p.Text(live_stats_str_, TypeRole::Caption, stats_bounds_, c.text2, {TextAlign::Center, false, true});
@@ -715,7 +813,7 @@ CursorKind HomeScreen::CursorAt(D2D1_POINT_2F pt) const {
 bool HomeScreen::OnMouseDown(D2D1_POINT_2F pt) {
     // Every tile hears it, so a press elsewhere clears the others' focus.
     bool took = replay_card_.OnMouseDown(pt);
-    took |= record_card_.OnMouseDown(pt);  // disabled: never takes it
+    took |= record_card_.OnMouseDown(pt);
     took |= clips_card_.OnMouseDown(pt);
     return took;
 }
@@ -754,17 +852,19 @@ int SettingsRailByName(const std::wstring& prefix) {
 }
 
 SettingsScreen::SettingsScreen(ScreenHost* host) : host_(host) {
-    for (const SettingsPage& page : kSettingsPages) rail_.items.push_back({page.icon, page.label});
+    for (const SettingsPage& page : kSettingsPages) rail_.items.push_back({page.icon, ombra::Tr(page.label)});
     rail_.on_change = [this](int i) {
         ShowPage(i, subtab_[static_cast<size_t>(i)]);
         if (host_) host_->RequestRepaint();
     };
-    tabs_.tabs = kSettingsPages[0].tabs.empty() ? std::vector<std::wstring>{} : std::vector<std::wstring>(
-        kSettingsPages[0].tabs.begin(), kSettingsPages[0].tabs.end());
+    tabs_.tabs.clear();
+    for (const wchar_t* t : kSettingsPages[0].tabs) tabs_.tabs.push_back(ombra::Tr(t));
     tabs_.on_change = [this](int i) {
         ShowPage(rail_.selected, i);
         if (host_) host_->RequestRepaint();
     };
+    save_bar_.discard.label = ombra::Tr(L"Discard");
+    save_bar_.save.label = ombra::Tr(L"Save");
     save_bar_.discard.on_click = [this]() { DiscardAll(); };
     save_bar_.save.on_click = [this]() { SaveAll(); };
 
@@ -776,7 +876,8 @@ void SettingsScreen::ShowPage(int rail, int subtab) {
     if (rail != rail_.selected || subtab != subtab_[static_cast<size_t>(rail)]) theme_gallery_open_ = false;
     rail_.selected = rail;
     subtab_[static_cast<size_t>(rail)] = tabs.empty() ? 0 : std::clamp(subtab, 0, static_cast<int>(tabs.size()) - 1);
-    tabs_.tabs.assign(tabs.begin(), tabs.end());
+    tabs_.tabs.clear();
+    for (const wchar_t* t : tabs) tabs_.tabs.push_back(ombra::Tr(t));
     tabs_.selected = subtab_[static_cast<size_t>(rail)];
     tabs_.hover_index = -1;
     scroll_area_.scroll_y = 0.0f;
@@ -794,9 +895,9 @@ void SettingsScreen::ApplyPreviewReplies(const ombra::JsonValue* resp, const omb
     const bool resp_ok = resp && resp->type == ombra::JsonValue::Type::Object;
     if (resp_ok) {
         double v = 0.0;
-        if (num(resp, "mb_per_minute", v)) preview_mb_per_min_ = std::to_wstring(static_cast<int>(v)) + L" MB/min";
+        if (num(resp, "mb_per_minute", v)) preview_mb_per_min_ = std::to_wstring(static_cast<int>(v)) + L" " + ombra::Tr(L"MB/min");
         if (num(resp, "bitrate_kbps", v)) {
-            preview_bitrate_mbps_ = L"~" + std::to_wstring(static_cast<int>(std::llround(v / 1000.0))) + L" Mbps";
+            preview_bitrate_mbps_ = L"~" + std::to_wstring(static_cast<int>(std::llround(v / 1000.0))) + L" " + ombra::Tr(L"Mbps");
         }
         if (num(resp, "display_fps", v)) preview_display_fps_ = static_cast<int>(v);
         if (num(resp, "source_width", v)) preview_source_w_ = static_cast<uint32_t>(v);
@@ -898,7 +999,7 @@ void SettingsScreen::ApplyRecordingGpus(const ombra::JsonValue& status) {
 std::vector<ombra::RecordingGpuCaps> SettingsScreen::RecordingGpuCapsNow() const {
     std::vector<ombra::RecordingGpuCaps> caps;
     for (const auto& g : recording_gpus_)
-        caps.push_back({g.vendor, g.av1, g.av1_align_w, g.av1_align_h, g.drives_display, !g.driver_too_old});
+        caps.push_back({g.vendor, g.av1, g.av1_align_w, g.av1_align_h, g.drives_display, !g.driver_too_old, g.hevc});
     return caps;
 }
 
@@ -974,18 +1075,22 @@ void SettingsScreen::UpdateMemoryCard() {
     // Committed seconds: the causes sit next to what the engine holds now, not the staged edit.
     const auto* secs = current_config_.Find("buffer.seconds");
     const std::wstring secs_text = (secs && secs->type == ombra::JsonValue::Type::Number)
-        ? whole(secs->num) + L"\x00a0s" : L"";
+        ? whole(secs->num) + L"\x00a0" + ombra::Tr(L"s") : L"";
     double pipes = 1.0, srcs = 1.0;
     ProjectedRingCounts(pipes, srcs);
-    auto plural = [&](double n, const wchar_t* one, const wchar_t* many) {
-        return whole(n) + L"\x00a0" + (static_cast<int>(n) == 1 ? one : many);
+    auto plural = [&](double n, const wchar_t* one, const wchar_t* many, const wchar_t* ru_one, const wchar_t* ru_few,
+                      const wchar_t* ru_many) {
+        return whole(n) + L"\x00a0" + CountNoun(static_cast<int>(n), one, many, ru_one, ru_few, ru_many);
     };
     // The causes describe the *committed* numbers next to them, so use the engine's own counts.
-    d.video_cause = secs_text + L" · " + plural(pm.video_pipelines, L"monitor", L"monitors");
-    d.audio_cause = secs_text + L" · " + plural(pm.audio_sources, L"source", L"sources");
+    d.video_cause = secs_text + L" · " +
+                    plural(pm.video_pipelines, L"monitor", L"monitors", L"монитор", L"монитора", L"мониторов");
+    d.audio_cause = secs_text + L" · " +
+                    plural(pm.audio_sources, L"source", L"sources", L"источник", L"источника", L"источников");
     // Every source's ring is the same size, so one number covers them all.
     if (pm.audio_sources > 1.0) {
-        d.audio_cause += L" ×\x00a0" + whole(pm.max_audio_bytes / pm.audio_sources / (1024.0 * 1024.0)) + L"\x00a0MB";
+        d.audio_cause += L" ×\x00a0" + whole(pm.max_audio_bytes / pm.audio_sources / (1024.0 * 1024.0)) + L"\x00a0" +
+                         ombra::Tr(L"MB");
     }
 
     // Staged edits: swap in the edited config's per-ring sizes and counts.
@@ -1173,7 +1278,7 @@ void SettingsScreen::SeedMemoryForSnapshot(bool with_projection) {
     m.video_ring_bytes = 591.0 * kMb;
     m.audio_ring_bytes = 27.6 * kMb;
     m.file_backed = false;
-    preview_mb_per_min_ = L"288 MB/min";
+    preview_mb_per_min_ = L"288 " + std::wstring(ombra::Tr(L"MB/min"));
     current_config_.Set("buffer.seconds", ombra::JsonValue::MakeNum(120));
     pending_changes_.clear();
     if (with_projection) {
@@ -1421,7 +1526,7 @@ void SettingsScreen::StopMeters() {
 
 std::wstring SettingsScreen::RingUseText() const {
     if (!preview_memory_.valid || preview_mb_per_min_.empty()) return L"";
-    auto mb = [](double bytes) { return std::to_wstring(static_cast<int>(bytes / (1024 * 1024))) + L" MB"; };
+    auto mb = [](double bytes) { return std::to_wstring(static_cast<int>(bytes / (1024 * 1024))) + L" " + ombra::Tr(L"MB"); };
     const auto& m = preview_memory_;
     double pipes = 1.0, srcs = 1.0;
     ProjectedRingCounts(pipes, srcs);
@@ -1429,9 +1534,9 @@ std::wstring SettingsScreen::RingUseText() const {
     // The most the rings take. RAM is committed as footage arrives, so it's reached one buffer
     // length after a start; the disk file is sized up front.
     return StagedRingIsFile()
-        ? L"Reserves " + mb(video) + L" on disk, uses up to " + mb(audio) + L" RAM (" + preview_mb_per_min_ + L")"
-        : L"Uses up to " + mb(video + audio) + L" RAM once full (video " + mb(video) + L", audio " + mb(audio) +
-              L"; " + preview_mb_per_min_ + L")";
+        ? ombra::TrF(L"Reserves {0} on disk, uses up to {1} RAM ({2})", {mb(video), mb(audio), preview_mb_per_min_})
+        : ombra::TrF(L"Uses up to {0} RAM once full (video {1}, audio {2}; {3})",
+                     {mb(video + audio), mb(video), mb(audio), preview_mb_per_min_});
 }
 
 SettingsScreen::Choices SettingsScreen::ChoicesFor(const FieldSpec& spec) {
@@ -1635,12 +1740,12 @@ std::shared_ptr<ThemePickerControl> SettingsScreen::BuildThemePicker(ThemeTiles 
     std::vector<std::string> keys;
     auto add_key = [&](const std::string& key) {
         if (key == "system") {
-            tp->tiles.push_back({Kind::System, L"System", {}});
+            tp->tiles.push_back({Kind::System, ombra::Tr(L"System"), {}});
         } else if (const ombra::UserTheme* u = ombra::FindUserTheme(mine, key)) {
             tp->tiles.push_back({Kind::User, ombra::WideFromUtf8(u->name), u->colors});
         } else {
             for (const ombra::UiPalette& p : ombra::kUiPalettes)
-                if (key == p.key) tp->tiles.push_back({Kind::Palette, p.name, p.colors});
+                if (key == p.key) tp->tiles.push_back({Kind::Palette, ombra::Tr(p.name), p.colors});
         }
         if (tp->tiles.size() > keys.size()) keys.push_back(key);
     };
@@ -1653,7 +1758,7 @@ std::shared_ptr<ThemePickerControl> SettingsScreen::BuildThemePicker(ThemeTiles 
     } else {
         for (const ombra::UserTheme& u : mine) add_key(u.id);
         if (mine.size() < ombra::kMaxUserThemes) {
-            tp->tiles.push_back({Kind::New, L"New", {}});
+            tp->tiles.push_back({Kind::New, ombra::Tr(L"New"), {}});
             keys.push_back({});
         }
     }
@@ -1712,7 +1817,7 @@ void SettingsScreen::OpenThemeNamePrompt(const std::string& id, const D2D1_RECT_
     const ombra::UserTheme* u = ombra::FindUserTheme(mine, id);
     if (!u) return;
     auto prompt = std::make_unique<TextPromptPopup>();
-    prompt->caption = L"Name";
+    prompt->caption = ombra::Tr(L"Name");
     prompt->Field().max_length = static_cast<int>(ombra::kMaxUserThemeName);
     prompt->SetText(ombra::WideFromUtf8(u->name));
     prompt->validate = [this, id](const std::wstring& text) -> std::wstring {
@@ -1779,8 +1884,8 @@ namespace {
 std::shared_ptr<SettingRow> AppearanceRow(const wchar_t* title, std::wstring help, std::shared_ptr<Widget> control) {
     if (!control) return nullptr;
     auto row = std::make_shared<SettingRow>();
-    row->title = title;
-    row->help = std::move(help);
+    row->title = ombra::Tr(title);
+    row->help = ombra::Tr(help);
     row->controls = {std::move(control)};
     return row;
 }
@@ -1794,10 +1899,10 @@ static std::wstring FaintTextNote(const ombra::UiPaletteColors& cc) {
     const double text = ombra::ContrastRatio(cc.text, cc.cards), muted = ombra::ContrastRatio(cc.muted, cc.cards);
     const bool text_low = text < 4.5;
     if (!text_low && muted >= 4.5) return {};
-    wchar_t b[128];
-    std::swprintf(b, 128, L"%ls is hard to read on Cards (%.1f:1, aim for 4.5:1).", text_low ? L"Text" : L"Muted text",
-                  text_low ? text : muted);
-    return b;
+    wchar_t ratio[16];
+    std::swprintf(ratio, 16, L"%.1f", text_low ? text : muted);
+    return text_low ? ombra::TrF(L"Text is hard to read on Cards ({0}:1, aim for 4.5:1).", {ratio})
+                    : ombra::TrF(L"Muted text is hard to read on Cards ({0}:1, aim for 4.5:1).", {ratio});
 }
 
 void SettingsScreen::BuildAppearanceLookPage() {
@@ -1812,16 +1917,18 @@ void SettingsScreen::BuildAppearanceLookPage() {
         return s ? MakeSegmented(*s, [k = s->key](const std::string& v) { return OptionLabelFor(k, v); }) : nullptr;
     };
     auto card = std::make_shared<CardContainer>();
-    card->title = L"Look";
+    card->title = ombra::Tr(L"Look");
     if (auto chips = BuildThemePicker(ThemeTiles::Compact)) {
         // The chips carry no names: the help names the chosen one.
         const int sel = chips->selected;
-        const std::wstring name = sel >= 0 && sel < static_cast<int>(chips->tiles.size()) ? chips->tiles[sel].name : L"";
+        const bool valid = sel >= 0 && sel < static_cast<int>(chips->tiles.size());
+        const std::wstring name = valid ? chips->tiles[sel].name : L"";
+        const bool system = valid && chips->tiles[sel].kind == ThemePickerControl::Kind::System;
         auto more = std::make_shared<ButtonControl>();
-        more->label = L"All themes";
+        more->label = ombra::Tr(L"All themes");
         more->in_row = true;
         more->on_click = [this] { OpenThemeGallery(true); };
-        auto row = AppearanceRow(L"Theme", name == L"System" ? L"System: follows Windows' light or dark mode." : name, chips);
+        auto row = AppearanceRow(L"Theme", system ? L"System: follows Windows' light or dark mode." : name, chips);
         row->help_one_line = true;
         row->controls.push_back(more);
         card->rows.push_back(row);
@@ -1854,9 +1961,9 @@ void SettingsScreen::BuildThemeGalleryPage() {
     GroupSection sec;
     sec.name = L"Themes";
     auto presets = std::make_shared<CardContainer>();
-    presets->title = L"Themes";
+    presets->title = ombra::Tr(L"Themes");
     auto back = std::make_shared<ButtonControl>();
-    back->label = L"Back";
+    back->label = ombra::Tr(L"Back");
     back->icon = IconType::Back;
     back->on_click = [this] { OpenThemeGallery(false); };
     presets->actions = {back};
@@ -1868,13 +1975,13 @@ void SettingsScreen::BuildThemeGalleryPage() {
     sec.AddRow(presets);
 
     auto yours = std::make_shared<CardContainer>();
-    yours->title = L"Your themes";
+    yours->title = ombra::Tr(L"Your themes");
     if (auto tiles = BuildThemePicker(ThemeTiles::Mine)) {
         const bool own = tiles->ShowsFields();
         const std::string id = StagedThemeKey();
         if (own) {
             auto rename = std::make_shared<ButtonControl>();
-            rename->label = L"Rename";
+            rename->label = ombra::Tr(L"Rename");
             std::weak_ptr<ButtonControl> weak = rename;
             rename->on_click = [this, id, weak] {
                 auto b = weak.lock();
@@ -1885,7 +1992,7 @@ void SettingsScreen::BuildThemeGalleryPage() {
                 OpenThemeNamePrompt(id, at);
             };
             auto del = std::make_shared<ButtonControl>();
-            del->label = L"Delete";
+            del->label = ombra::Tr(L"Delete");
             del->kind = ButtonControl::Kind::Danger;
             del->on_click = [this, id] { DeleteUserTheme(id); };
             yours->actions = {rename, del};
@@ -1925,13 +2032,13 @@ void SettingsScreen::BuildAppearanceLayoutPage() {
 
     // --- Panel: the screen picture places it; beside it, what the picture can't pick.
     auto panel = std::make_shared<CardContainer>();
-    panel->title = L"Panel";
+    panel->title = ombra::Tr(L"Panel");
     const float gap = host_ ? host_->GetTheme().size.space_lg() : Sizes{}.space_lg();  // picture to rows
     std::shared_ptr<PanelPositionControl> picker;
     if (const FieldSpec* spec = FindSpec("ui.panel_position")) {
         picker = std::make_shared<PanelPositionControl>();
         picker->id = spec->key;
-        picker->tooltip = L"Click an edge or the middle to place the panel";
+        picker->tooltip = ombra::Tr(L"Click an edge or the middle to place the panel");
         // The rows beside it keep room for a title and a four-way segmented control on one line
         // (narrower, each control drops under its text and the tab scrolls); the picture gives way.
         // Density widens those controls, so the room scales with it.
@@ -1979,15 +2086,15 @@ void SettingsScreen::BuildAppearanceLayoutPage() {
 
     // --- Screen frame: its three options are one row of menus, so the tab fits with it on.
     auto frame = std::make_shared<CardContainer>();
-    frame->title = L"Screen frame";
+    frame->title = ombra::Tr(L"Screen frame");
     if (const FieldSpec* s = FindSpec("ui.screen_frame")) frame->actions.push_back(MakeSwitch(*s));
     if (frame_on) {
         auto prefixed = [](const wchar_t* prefix) -> ChoiceLabel {
-            return [prefix](const std::string& v) { return prefix + Utf8ToWide(v); };
+            return [prefix](const std::string& v) { return ombra::Tr(prefix) + Utf8ToWide(v); };
         };
         auto row = std::make_shared<SettingRow>();
-        row->title = L"Shape";
-        row->help = L"Its corners, border and colour.";  // one line, or the tab scrolls at the narrowest panel
+        row->title = ombra::Tr(L"Shape");
+        row->help = ombra::Tr(L"Its corners, border and colour.");  // one line, or the tab scrolls at the narrowest panel
         if (const FieldSpec* s = FindSpec("ui.screen_frame_radius")) row->controls.push_back(MakeSelect(*s, prefixed(L"Radius ")));
         if (const FieldSpec* s = FindSpec("ui.screen_frame_thickness")) row->controls.push_back(MakeSelect(*s, prefixed(L"Border ")));
         if (const FieldSpec* s = FindSpec("ui.screen_frame_color")) row->controls.push_back(MakeSelect(*s, label(s->key)));
@@ -1995,7 +2102,7 @@ void SettingsScreen::BuildAppearanceLayoutPage() {
         for (auto& c : row->controls) static_cast<SelectControl&>(*c).width_dip = 128.0f;
         if (!row->controls.empty()) frame->rows.push_back(row);
     } else {
-        frame->help = L"Rounds the screen's corners while the overlay is open, so it reads as one surface.";
+        frame->help = ombra::Tr(L"Rounds the screen's corners while the overlay is open, so it reads as one surface.");
     }
     sec.AddRow(panel);
     sec.AddRow(frame);
@@ -2009,7 +2116,7 @@ void SettingsScreen::BuildAppearanceNotificationsPage() {
     const bool toasts_on = enabled && enabled->type == ombra::JsonValue::Type::Bool && enabled->b;
 
     auto card = std::make_shared<CardContainer>();
-    card->title = L"Notifications";
+    card->title = ombra::Tr(L"Notifications");
     if (const FieldSpec* s = FindSpec("ui.toast_enabled")) card->actions.push_back(MakeSwitch(*s));
     if (toasts_on) {
         if (const FieldSpec* s = FindSpec("ui.toast_on_save"))
@@ -2042,7 +2149,7 @@ void SettingsScreen::BuildAppearanceNotificationsPage() {
             card->rows.push_back(row);
         }
     } else {
-        card->help = L"No popups. Saves and the buffer work the same; you just aren't told on screen.";
+        card->help = ombra::Tr(L"No popups. Saves and the buffer work the same; you just aren't told on screen.");
     }
     sec.AddRow(card);
     groups_.push_back(std::move(sec));
@@ -2088,11 +2195,11 @@ void SettingsScreen::BuildReplayQualityPage() {
         const auto* v = EffectiveConfigValue(key);
         return (v && v->type == ombra::JsonValue::Type::Number) ? v->num : 0.0;
     };
-    auto mbps = [](int kbps) { return std::to_wstring(static_cast<int>(std::lround(kbps / 1000.0))) + L" Mbps"; };
+    auto mbps = [](int kbps) { return std::to_wstring(static_cast<int>(std::lround(kbps / 1000.0))) + L" " + ombra::Tr(L"Mbps"); };
     auto row_of = [](const wchar_t* title, std::wstring help, std::vector<std::shared_ptr<Widget>> controls) {
         auto row = std::make_shared<SettingRow>();
-        row->title = title;
-        row->help = std::move(help);
+        row->title = ombra::Tr(title);
+        row->help = ombra::Tr(help);
         row->controls = std::move(controls);
         return row;
     };
@@ -2131,19 +2238,21 @@ void SettingsScreen::BuildReplayQualityPage() {
     // --- Replay: how far back, and where it's kept.
     {
         auto card = std::make_shared<CardContainer>();
-        card->title = L"Replay";
+        card->title = ombra::Tr(L"Replay");
         const bool file = StagedRingIsFile();
         if (const FieldSpec* spec = FindSpecIn(specs_, "buffer.seconds")) {
             // What the length costs: the engine's projection when there is one.
             std::wstring use = RingUseText();
             if (use.empty()) {
                 const int secs = static_cast<int>(num_of("buffer.seconds"));
-                use = std::to_wstring(secs) + L" s of video is about " + std::to_wstring(secs * kbps / 8000) +
-                      (file ? L" MB on disk, plus audio" : L" MB of RAM once full, plus audio");
+                use = ombra::TrF(file ? L"{0} s of video is about {1} MB on disk, plus audio"
+                                      : L"{0} s of video is about {1} MB of RAM once full, plus audio",
+                                 {std::to_wstring(secs), std::to_wstring(secs * kbps / 8000)});
             }
             auto length = MakeSegmented(*spec, [](const std::string& v) {
                 const int s = std::atoi(v.c_str());
-                return s >= 60 && s % 60 == 0 ? std::to_wstring(s / 60) + L" min" : std::to_wstring(s) + L" s";
+                return s >= 60 && s % 60 == 0 ? std::to_wstring(s / 60) + L" " + ombra::Tr(L"min")
+                                              : std::to_wstring(s) + L" " + ombra::Tr(L"s");
             });
             card->rows.push_back(row_of(L"Replay length", use + L".", {length}));
         }
@@ -2174,15 +2283,15 @@ void SettingsScreen::BuildReplayQualityPage() {
     // --- Video: each row says what its choice records.
     {
         auto card = std::make_shared<CardContainer>();
-        card->title = L"Video";
+        card->title = ombra::Tr(L"Video");
         constexpr float kSelectDip = 184.0f;  // one width, so the Selects line up
 
         if (const FieldSpec* spec = FindSpecIn(specs_, "capture.resolution")) {
             std::wstring help;
             if (have_source) {
                 const bool smaller = scaled.width != (preview_source_w_ & ~1u) || scaled.height != (preview_source_h_ & ~1u);
-                help = L"Records " + std::to_wstring(coded.width) + L" × " + std::to_wstring(coded.height) +
-                       (smaller ? L", scaled down" : L"");
+                help = ombra::TrF(smaller ? L"Records {0} × {1}, scaled down" : L"Records {0} × {1}",
+                                  {std::to_wstring(coded.width), std::to_wstring(coded.height)});
             }
             auto sel = MakeSelect(*spec, plain(spec->key));
             sel->width_dip = kSelectDip;
@@ -2192,9 +2301,9 @@ void SettingsScreen::BuildReplayQualityPage() {
             // "Match display" names no number; the help says what it records at.
             std::wstring help;
             if (fps_setting <= 0 && preview_display_fps_ > 0)
-                help = L"Records " + std::to_wstring(fps) + L" fps, your display's rate";
+                help = ombra::TrF(L"Records {0} fps, your display's rate", {std::to_wstring(fps)});
             else if (preview_display_fps_ > 0)
-                help = L"Your display runs at " + std::to_wstring(preview_display_fps_) + L" Hz";
+                help = ombra::TrF(L"Your display runs at {0} Hz", {std::to_wstring(preview_display_fps_)});
             auto sel = MakeSelect(*spec, [key = spec->key](const std::string& v) {
                 return v == "0" ? OptionLabelFor(key, v) : Utf8ToWide(v) + L" fps";
             });
@@ -2203,14 +2312,23 @@ void SettingsScreen::BuildReplayQualityPage() {
         }
         if (const FieldSpec* spec = FindSpecIn(specs_, "encode.video_codec")) {
             // Same bitrate either way (the preset has no codec input), so AV1 buys sharpness, not size.
-            auto row = row_of(L"Codec", codec == "h264" ? L"Plays in every app" : L"Sharper at the same bitrate",
+            auto row = row_of(L"Codec", codec == "h264"   ? L"Plays in every app"
+                                        : codec == "hevc" ? L"Smaller files than H.264; plays in most apps"
+                                                          : L"Sharper at the same bitrate",
                               {MakeSegmented(*spec, plain(spec->key))});
+            // HEVC the staged encoder can't record (the CPU, an AMD GPU in this build, or an NVIDIA
+            // one too old): say so the same way.
+            if (const RecordingGpu* gpu = StagedRecordingGpu();
+                codec == "hevc" && (recording_on_cpu_ || (gpu && (gpu->vendor == "cpu" || !gpu->hevc)))) {
+                row->help = ombra::Tr(L"This GPU can't record HEVC, so it falls back to H.264");
+                row->help_tone = SettingRow::Tone::Warning;
+            }
             // AV1 the staged encoder can't record: say so here; Advanced > Encoder explains why.
             if (const RecordingGpu* gpu = StagedRecordingGpu();
                 codec == "av1" && (recording_on_cpu_ || (gpu && (gpu->vendor == "cpu" || !gpu->av1)))) {
-                row->help = gpu && gpu->av1_needs_driver && !recording_on_cpu_
+                row->help = ombra::Tr(gpu && gpu->av1_needs_driver && !recording_on_cpu_
                                 ? L"Your NVIDIA driver is too old for AV1, so it falls back to H.264"
-                                : L"This GPU can't record AV1, so it falls back to H.264";
+                                : L"This GPU can't record AV1, so it falls back to H.264");
                 row->help_tone = SettingRow::Tone::Warning;
             }
             card->rows.push_back(row);
@@ -2224,7 +2342,7 @@ void SettingsScreen::BuildReplayQualityPage() {
             });
             sel->width_dip = kSelectDip;
             std::vector<std::shared_ptr<Widget>> controls{sel};
-            std::wstring help = L"More is sharper, and makes the replay bigger";
+            std::wstring help = L"More is sharper, and makes the replay bigger.";
             if (const FieldSpec* br = FindSpecIn(specs_, "encode.bitrate_kbps"); br && preset == "custom") {
                 // Stored in kbps, stepped in whole Mbps.
                 auto stepper = std::make_shared<StepperControl>();
@@ -2232,32 +2350,32 @@ void SettingsScreen::BuildReplayQualityPage() {
                 stepper->min = (std::max)(1.0, std::ceil(br->min_val / 1000.0));
                 stepper->max = br->max_val / 1000.0;
                 stepper->value = std::clamp(std::round(num_of("encode.bitrate_kbps") / 1000.0), stepper->min, stepper->max);
-                stepper->unit = L"Mbps";
+                stepper->unit = ombra::Tr(L"Mbps");
                 const FieldSpec br_spec = *br;
                 stepper->on_change = [this, br_spec](double v) {
                     ApplySettingChange(br_spec, ombra::JsonValue::MakeNum(v * 1000.0));
                 };
                 controls_by_key_[br->key] = stepper;
                 controls.insert(controls.begin(), stepper);
-                help = L"Your own number, in 1 Mbps steps";
+                help = L"Your own number, in 1 Mbps steps.";
             }
-            card->rows.push_back(row_of(L"Bitrate", help + L".", std::move(controls)));
+            card->rows.push_back(row_of(L"Bitrate", help, std::move(controls)));
         }
         {
             std::wstring where;
             const RecordingGpu* gpu = StagedRecordingGpu();
             if (recording_on_cpu_ || (gpu && gpu->vendor == "cpu")) {
-                where = L"The CPU (x264)";
+                where = ombra::Tr(L"The CPU (x264)");
             } else if (gpu) {
                 where = ShortGpuName(gpu->name) + L" (" + Utf8ToWide(gpu->backend) + L")";
                 if (!display_owner_gpu_.empty())
-                    where += gpu->name == display_owner_gpu_ ? L", which drives this display"
-                                                             : L", not the GPU driving this display";
+                    where += ombra::Tr(gpu->name == display_owner_gpu_ ? L", which drives this display"
+                                                                       : L", not the GPU driving this display");
             } else {
-                where = L"Chosen on Advanced > Encoder";
+                where = ombra::Tr(L"Chosen on Advanced > Encoder");
             }
             auto change = std::make_shared<ButtonControl>();
-            change->label = L"Change";
+            change->label = ombra::Tr(L"Change");
             change->in_row = true;
             change->on_click = [this]() { QueueNavigate(kRailAdvanced, 0); };
             card->rows.push_back(row_of(L"Recording GPU", where, {change}));
@@ -2334,8 +2452,8 @@ void SettingsScreen::BuildOutputPage() {
     };
     auto row_of = [](const wchar_t* title, std::wstring help, std::vector<std::shared_ptr<Widget>> controls) {
         auto row = std::make_shared<SettingRow>();
-        row->title = title;
-        row->help = std::move(help);
+        row->title = ombra::Tr(title);
+        row->help = ombra::Tr(help);
         row->controls = std::move(controls);
         return row;
     };
@@ -2345,7 +2463,7 @@ void SettingsScreen::BuildOutputPage() {
     }();
 
     auto card = std::make_shared<CardContainer>();
-    card->title = L"Saved clips";
+    card->title = ombra::Tr(L"Saved clips");
     {
         std::wstring root;
         if (const FieldSpec* spec = FindSpecIn(specs_, "output.root")) {
@@ -2388,8 +2506,8 @@ void SettingsScreen::BuildOutputPage() {
 
         auto field = std::make_shared<TemplateFieldControl>();
         field->id = spec->key;
-        field->tokens = {{L"{game}", L"Game", L"Valorant"}, {L"{date}", L"Date", date},
-                         {L"{time}", L"Time", time}, {L"{monitor_suffix}", L"Monitor", L""}};
+        field->tokens = {{L"{game}", ombra::Tr(L"Game"), L"Valorant"}, {L"{date}", ombra::Tr(L"Date"), date},
+                         {L"{time}", ombra::Tr(L"Time"), time}, {L"{monitor_suffix}", ombra::Tr(L"Monitor"), L""}};
         field->text = str_of(spec->key.c_str());
         field->fallback = Utf8ToWide(kDefault);  // the engine names an empty pattern this way
         // Characters Windows rejects in a file name never get typed (the engine replaces them too).
@@ -2454,7 +2572,7 @@ std::wstring GameSourceLabel(ombra::GameSource s) {
         case ombra::GameSource::Ubisoft: return L"Ubisoft";
         case ombra::GameSource::User:  break;
     }
-    return L"Added by you";
+    return ombra::Tr(L"Added by you");
 }
 
 std::wstring LowerFileName(const std::wstring& path) {
@@ -2486,11 +2604,11 @@ bool IsSharedRuntimeLocation(const std::wstring& path) {
 // A bare exe name (carried over from the old lists) matches that name anywhere on the machine.
 std::wstring GamePathWarning(const ombra::GameEntry& g) {
     if (g.path.find_first_of(L"\\/") == std::wstring::npos)
-        return L"Matches any " + g.path + L", wherever it runs from.";
+        return ombra::TrF(L"Matches any {0}, wherever it runs from.", {g.path});
     const std::wstring file = LowerFileName(g.path);
     for (const wchar_t* host : {L"javaw.exe", L"java.exe", L"python.exe", L"pythonw.exe"}) {
         if (file == host && IsSharedRuntimeLocation(g.path))
-            return L"A shared " + file + L": every program it runs counts as this game.";
+            return ombra::TrF(L"A shared {0}: every program it runs counts as this game.", {file});
     }
     return L"";
 }
@@ -2691,7 +2809,7 @@ std::shared_ptr<const FileIcon> SettingsScreen::GameIcon(const std::wstring& sou
 void SettingsScreen::OpenAddGamePicker(const D2D1_RECT_F& anchor) {
     if (!host_) return;
     PrefetchProcessNames();  // the game's name rather than "javaw" where the engine can name it
-    host_->ShowDropdown(anchor, {L"Loading…"}, -1, [](int) {});
+    host_->ShowDropdown(anchor, {ombra::Tr(L"Loading…")}, -1, [](int) {});
     host_->RequestWindowListAsync([this, anchor](std::vector<WindowEntry> windows) {
         if (!host_) return;
         // Same list the One window grid shows: refresh its cache too. A newer request supersedes an
@@ -2724,7 +2842,7 @@ void SettingsScreen::OpenAddGamePicker(const D2D1_RECT_F& anchor) {
         std::sort(choices.begin(), choices.end(), [](const Choice& a, const Choice& b) {
             return _wcsicmp(a.label.c_str(), b.label.c_str()) < 0;
         });
-        std::vector<std::wstring> options{L"Browse for a folder\u2026"};
+        std::vector<std::wstring> options{ombra::Tr(L"Browse for a folder\u2026")};
         for (const auto& c : choices) options.push_back(c.label);
         host_->ShowDropdown(anchor, options, -1, [this, choices](int i) {
             ombra::GameEntry e;
@@ -2766,10 +2884,10 @@ void SettingsScreen::BuildGamesPage() {
 
     {
         auto card = std::make_shared<CardContainer>();
-        card->title = L"Games";
-        card->help = games_failed_
+        card->title = ombra::Tr(L"Games");
+        card->help = ombra::Tr(games_failed_
             ? L"" OMBRA_PRODUCT_NAME "'s engine didn't answer, so installed games aren't listed. Only the ones you added are."
-            : L"Riot, Steam, Epic, GOG and Ubisoft Connect games are found on their own. Switch one off and it never counts as a game.";
+            : L"Riot, Steam, Epic, GOG and Ubisoft Connect games are found on their own. Switch one off and it never counts as a game.");
 
         // Games first, then the rest, alphabetical within each -- by the saved answer, not the
         // staged one, so a row doesn't jump out from under the pointer when its switch is flipped.
@@ -2795,7 +2913,7 @@ void SettingsScreen::BuildGamesPage() {
             if (ombra::ClassifyImage(merged, a.path) != ombra::GameVerdict::Unknown) continue;
             GameRow r;
             r.name = a.name;
-            r.source = L"Looked like a game";
+            r.source = ombra::Tr(L"Looked like a game");
             r.detail = a.path;
             r.decide = true;
             r.icon = GameIcon(GameIconSource({}, a.path), missing_icons);
@@ -2819,9 +2937,9 @@ void SettingsScreen::BuildGamesPage() {
             if (r.removable) r.on_remove = [this, path = g.path]() { StageGameRemoval(path); };
             game_rows_.push_back(std::move(r));
         }
-        list->empty_text = games_pending_ && !games_fetched_
+        list->empty_text = ombra::Tr(games_pending_ && !games_fetched_
             ? L"Looking for installed games\u2026"
-            : L"No games yet. Riot, Steam, Epic, GOG and Ubisoft Connect games show up here on their own; add any other from ⋯.";
+            : L"No games yet. Riot, Steam, Epic, GOG and Ubisoft Connect games show up here on their own; add any other from ⋯.");
         if (!missing_icons.empty() && game_icons_pending_) game_icons_skipped_ = true;
         if (!missing_icons.empty() && !game_icons_pending_ && host_) {
             game_icons_pending_ = true;
@@ -2860,7 +2978,7 @@ void SettingsScreen::BuildGamesPage() {
             if (g.decide) {
                 for (const bool yes : {true, false}) {
                     auto b = std::make_shared<ButtonControl>();
-                    b->label = yes ? L"It's a game" : L"Not a game";
+                    b->label = ombra::Tr(yes ? L"It's a game" : L"Not a game");
                     b->in_row = true;
                     b->on_click = [f = g.on_decide, yes] { if (f) f(yes); };
                     row->controls.push_back(b);
@@ -2870,7 +2988,7 @@ void SettingsScreen::BuildGamesPage() {
                     // Before the switch, so every switch keeps the right edge.
                     auto remove = std::make_shared<IconButtonControl>();
                     remove->glyph = IconButtonControl::Glyph::Remove;
-                    remove->tooltip = L"Remove";
+                    remove->tooltip = ombra::Tr(L"Remove");
                     remove->on_click = [f = g.on_remove] { if (f) f(); };
                     row->controls.push_back(remove);
                 }
@@ -2889,7 +3007,7 @@ void SettingsScreen::BuildGamesPage() {
         // ⋯: Add game, Rescan, Edit list; Done while editing.
         if (games_edit_list_) {
             auto done = std::make_shared<ButtonControl>();
-            done->label = L"Done";
+            done->label = ombra::Tr(L"Done");
             done->on_click = [this] {
                 games_edit_list_ = false;
                 RebuildGroupRows(current_dpi_scale_);
@@ -2905,8 +3023,8 @@ void SettingsScreen::BuildGamesPage() {
                 D2D1_RECT_F at = raw->bounds;
                 at.top -= scroll_area_.scroll_y;
                 at.bottom -= scroll_area_.scroll_y;
-                std::vector<std::wstring> labels{L"Add game", L"Rescan launchers"};
-                if (any_removable) labels.push_back(L"Edit list");
+                std::vector<std::wstring> labels{ombra::Tr(L"Add game"), ombra::Tr(L"Rescan launchers")};
+                if (any_removable) labels.push_back(ombra::Tr(L"Edit list"));
                 host_->ShowDropdown(at, labels, -1, [this, at](int i) {
                     if (i == 0) {
                         OpenAddGamePicker(at);
@@ -2942,8 +3060,8 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
     };
     auto row_of = [](const wchar_t* title, std::wstring help, std::vector<std::shared_ptr<Widget>> controls) {
         auto row = std::make_shared<SettingRow>();
-        row->title = title;
-        row->help = std::move(help);
+        row->title = ombra::Tr(title);
+        row->help = ombra::Tr(help);
         row->controls = std::move(controls);
         return row;
     };
@@ -2965,7 +3083,7 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
     // --- Recording GPU: Auto, then one tile per encoder the engine reported.
     if (const FieldSpec* adapter_spec = FindSpecIn(specs_, "encode.adapter")) {
         auto card = std::make_shared<CardContainer>();
-        card->title = L"Recording GPU";
+        card->title = ombra::Tr(L"Recording GPU");
         const std::string pref = str_of("encode.adapter", "auto");
         const FieldSpec spec_copy = *adapter_spec;
         auto grid = std::make_shared<TileGrid>();
@@ -2980,8 +3098,8 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
         };
 
         auto automatic = std::make_shared<TileControl>();
-        automatic->title = L"Auto";
-        automatic->detail = L"Display's GPU; NVIDIA in games";
+        automatic->title = ombra::Tr(L"Auto");
+        automatic->detail = ombra::Tr(L"Display's GPU; NVIDIA in games");
         {
             const auto caps = RecordingGpuCapsNow();  // same order as recording_gpus_
             if (const ombra::RecordingGpuCaps* picked = ombra::PickRecordingGpu(caps, "auto")) {
@@ -2992,14 +3110,14 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
                 const bool saved_auto = !saved || saved->type != ombra::JsonValue::Type::String || saved->str == "auto";
                 const bool elsewhere  = pref == "auto" && saved_auto && !recording_on_cpu_ &&
                                        !recording_gpu_now_.empty() && recording_gpu_now_ != g.name;
-                automatic->note = L"Picks " + (elsewhere      ? ShortGpuName(recording_gpu_now_)
-                                               : g.vendor == "cpu" ? std::wstring(L"the CPU")
-                                                                   : ShortGpuName(g.name));
+                automatic->note = elsewhere || g.vendor != "cpu"
+                                      ? ombra::TrF(L"Picks {0}", {ShortGpuName(elsewhere ? recording_gpu_now_ : g.name)})
+                                      : std::wstring(ombra::Tr(L"Picks the CPU"));
             }
         }
         // Warning tone marks the cause (a tile's driver, the AV1 row), not the CPU it fell back to.
         if (recording_on_cpu_ && pref == "auto") {
-            automatic->note = L"Fell back to the CPU";
+            automatic->note = ombra::Tr(L"Fell back to the CPU");
             automatic->note_tone = SettingRow::Tone::Neutral;
         }
         add_tile(automatic, "auto");
@@ -3009,30 +3127,30 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
             tile->chips = {L"H.264"};
             if (g.vendor == "cpu") {
                 // Not a GPU: no "drives the display", and its cost is on the tile itself.
-                tile->title = L"CPU";
-                tile->detail = L"x264 · heavy on the CPU";
+                tile->title = ombra::Tr(L"CPU");
+                tile->detail = ombra::Tr(L"x264 · heavy on the CPU");
                 if (recording_on_cpu_) {
-                    tile->note = L"Recording now";
+                    tile->note = ombra::Tr(L"Recording now");
                     tile->note_tone = SettingRow::Tone::Neutral;
                 }
                 add_tile(tile, g.vendor);
                 continue;
             }
             tile->title = ShortGpuName(g.name);
-            tile->detail = Utf8ToWide(g.backend) + (g.drives_display ? L" · drives the display" : L"");
+            tile->detail = Utf8ToWide(g.backend) + (g.drives_display ? ombra::Tr(L" · drives the display") : L"");
             if (g.driver_too_old) {
                 // Pale but still selectable: a saved pick stays visible, and the next probe after a
                 // driver update lists it as usual.
                 tile->chips.clear();
                 tile->dimmed    = true;
-                tile->note      = L"Driver too old";
+                tile->note      = ombra::Tr(L"Driver too old");
                 tile->note_tone = SettingRow::Tone::Warning;
                 add_tile(tile, g.vendor);
                 continue;
             }
             if (g.av1) tile->chips.push_back(L"AV1");
             if (!recording_on_cpu_ && g.name == recording_gpu_now_) {
-                tile->note = L"Recording now";
+                tile->note = ombra::Tr(L"Recording now");
                 tile->note_tone = SettingRow::Tone::Good;
             }
             add_tile(tile, g.vendor);
@@ -3040,25 +3158,25 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
         card->rows.push_back(grid);
 
         if (recording_gpus_.empty()) {
-            card->help = L"Waiting for the engine to report its GPUs.";
+            card->help = ombra::Tr(L"Waiting for the engine to report its GPUs.");
         } else if (recording_on_cpu_ && pref != "cpu" && driver_too_old_) {
-            card->help = L"Your NVIDIA driver is too old for " OMBRA_PRODUCT_NAME "'s GPU encoder, so it records on the CPU. "
+            card->help = ombra::Tr(L"Your NVIDIA driver is too old for " OMBRA_PRODUCT_NAME "'s GPU encoder, so it records on the CPU. "
                          L"That takes several cores and can lower your game's FPS. Update the driver from NVIDIA's "
-                         L"website or the NVIDIA app, then restart " OMBRA_PRODUCT_NAME ".";
+                         L"website or the NVIDIA app, then restart " OMBRA_PRODUCT_NAME ".");
         } else if (recording_on_cpu_ && pref != "cpu") {
-            card->help =L"No GPU encoder would start, so " OMBRA_PRODUCT_NAME " records on the CPU. That takes several cores and can "
-                         L"lower your game's FPS; updating the GPU driver usually fixes it.";
+            card->help = ombra::Tr(L"No GPU encoder would start, so " OMBRA_PRODUCT_NAME " records on the CPU. That takes several cores and can "
+                         L"lower your game's FPS; updating the GPU driver usually fixes it.");
         } else if (pref == "cpu") {
-            card->help = L"The CPU encoder works on any PC but takes several cores while recording, which can lower "
-                         L"your game's FPS. Pick a GPU if one works.";
+            card->help = ombra::Tr(L"The CPU encoder works on any PC but takes several cores while recording, which can lower "
+                         L"your game's FPS. Pick a GPU if one works.");
         } else {
-            card->help = L"Auto records on the GPU that drives the display, and on NVIDIA while a game runs there: it "
-                         L"encodes better and is awake anyway. Switching rebuilds the pipeline; a clip can't span the switch.";
+            card->help = ombra::Tr(L"Auto records on the GPU that drives the display, and on NVIDIA while a game runs there: it "
+                         L"encodes better and is awake anyway. Switching rebuilds the pipeline; a clip can't span the switch.");
         }
 
         // How the staged GPU handles the codec picked on Replay & Quality (its one home): a row only
         // when there's a caveat. The engine falls back to H.264 on a GPU without AV1.
-        const bool av1 = str_of("encode.video_codec", "av1") != "h264";
+        const bool av1 = str_of("encode.video_codec", "av1") == "av1";
         // A Radeon RX 7000 / 780M codes AV1 only at multiples of 64x16; at any other recorded size
         // the user picks what happens (encode.amf_av1_unaligned), and the help names the result.
         const ombra::VideoSize wanted = preview_source_w_ > 0 && preview_source_h_ > 0
@@ -3085,24 +3203,25 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
             const std::string mode = str_of("encode.amf_av1_unaligned", "pad");
             const ombra::EncodePlan plan = ombra::PlanEncode(wanted, ombra::VideoCodec::AV1, staged_gpu->av1_align_w,
                                                              staged_gpu->av1_align_h, mode);
-            std::wstring help = L"This GPU codes AV1 exactly only at multiples of " + std::to_wstring(staged_gpu->av1_align_w) +
-                                L"×" + std::to_wstring(staged_gpu->av1_align_h) + L". ";
+            std::wstring help = ombra::TrF(L"This GPU codes AV1 exactly only at multiples of {0}×{1}.",
+                                           {std::to_wstring(staged_gpu->av1_align_w), std::to_wstring(staged_gpu->av1_align_h)}) +
+                                L" ";
             if (plan.codec == ombra::VideoCodec::H264) {
-                help += L"At " + size_text(wanted) + L" it records H.264.";
+                help += ombra::TrF(L"At {0} it records H.264.", {size_text(wanted)});
             } else if (mode == "pad") {
                 const ombra::VideoSize padded = ombra::PredictPaddedSize(wanted, staged_gpu->av1_align_w, staged_gpu->av1_align_h);
                 // The padding decodes black (gpu_encode_tests, 780M).
                 std::wstring edges;
                 if (padded.height > wanted.height)
-                    edges = std::to_wstring(padded.height - wanted.height) + L" black lines along the bottom";
+                    edges = ombra::TrF(L"{0} black lines along the bottom", {std::to_wstring(padded.height - wanted.height)});
                 if (padded.width > wanted.width)
-                    edges += (edges.empty() ? L"" : L" and ") + std::to_wstring(padded.width - wanted.width) +
-                             L" black columns on the right";
-                help += L"Pad records AV1 at " + size_text(padded) + L", with " + edges + L".";
+                    edges += (edges.empty() ? L"" : ombra::Tr(L" and ")) +
+                             ombra::TrF(L"{0} black columns on the right", {std::to_wstring(padded.width - wanted.width)});
+                help += ombra::TrF(L"Pad records AV1 at {0}, with {1}.", {size_text(padded), edges});
             } else {
-                help += L"Scale records AV1 at " + size_text(plan.size) + L", squeezed slightly from " + size_text(wanted) + L".";
+                help += ombra::TrF(L"Scale records AV1 at {0}, squeezed slightly from {1}.", {size_text(plan.size), size_text(wanted)});
             }
-            card->rows.push_back(row_of((L"AV1 at " + size_text(wanted)).c_str(), help,
+            card->rows.push_back(row_of(ombra::TrF(L"AV1 at {0}", {size_text(wanted)}).c_str(), help,
                                         {MakeSegmented(*mode_spec, [key = mode_spec->key](const std::string& v) {
                                             return OptionLabelFor(key, v);
                                         })}));
@@ -3117,11 +3236,11 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
     // --- Encoding: rate control with the one number that belongs to it, then preset and keyframes.
     {
         auto card = std::make_shared<CardContainer>();
-        card->title = L"Encoding";
+        card->title = ombra::Tr(L"Encoding");
         if (const FieldSpec* spec = FindSpecIn(specs_, "encode.rate_control")) {
             const std::string rc = str_of(spec->key.c_str(), "vbr");
             auto seg = MakeSegmented(*spec, [](const std::string& v) {
-                return v == "cqp" ? std::wstring(L"Quality") : v == "cbr" ? std::wstring(L"CBR") : std::wstring(L"VBR");
+                return v == "cqp" ? std::wstring(ombra::Tr(L"Quality")) : v == "cbr" ? std::wstring(L"CBR") : std::wstring(L"VBR");
             });
             std::vector<std::shared_ptr<Widget>> controls{seg};
             std::wstring help;
@@ -3137,8 +3256,8 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
             } else {
                 if (const FieldSpec* mx = FindSpecIn(specs_, "encode.max_bitrate_kbps")) {
                     // 0 means 1.25x the target bitrate (config.h); + from Auto starts at that number.
-                    auto st = stepper_for(*mx, L"Mbps", 1000.0);
-                    st->min_label = L"Auto";
+                    auto st = stepper_for(*mx, ombra::Tr(L"Mbps"), 1000.0);
+                    st->min_label = ombra::Tr(L"Auto");
                     st->first_step_above_min = (std::max)(1.0, std::round(num_of("encode.bitrate_kbps") * 1.25 / 1000.0));
                     controls.insert(controls.begin(), st);
                 }
@@ -3155,7 +3274,7 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
             if (const FieldSpec* tune = FindSpecIn(specs_, "engine.autotune"); tune && tune->implemented) {
                 auto btn = std::make_shared<ButtonControl>();
                 btn->id = tune->key;
-                btn->label = L"Auto-Tune";
+                btn->label = ombra::Tr(L"Auto-Tune");
                 btn->in_row = true;
                 btn->on_click = [this, t = *tune]() { ConfirmAutotune(t); };
                 controls_by_key_[tune->key] = btn;
@@ -3168,7 +3287,7 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
         }
         if (const FieldSpec* spec = FindSpecIn(specs_, "encode.keyframe_sec")) {
             card->rows.push_back(row_of(L"Keyframes", L"Shorter gives finer save points for 10-15% more bitrate.",
-                                        {stepper_for(*spec, L"s")}));
+                                        {stepper_for(*spec, ombra::Tr(L"s"))}));
         }
         sec.AddRow(card);
     }
@@ -3178,10 +3297,10 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
 // Auto-Tune runs on confirm, not on Save: it isn't a value, it's a one-shot benchmark.
 void SettingsScreen::ConfirmAutotune(const FieldSpec& spec) {
     if (!host_) return;
-    host_->ShowModal(Utf8ToWide(spec.display_name),
-        L"This closes this panel and draws a small window on the desktop for a few "
+    host_->ShowModal(ombra::Tr(Utf8ToWide(spec.display_name)),
+        ombra::Tr(L"This closes this panel and draws a small window on the desktop for a few "
         L"seconds to benchmark latency. Make sure no games are currently fullscreen "
-        L"in the foreground. Results appear here the next time you open Settings.",
+        L"in the foreground. Results appear here the next time you open Settings."),
         true, [this, spec]() {
         // The modal text above promises this panel closes -- it never actually did.
         // capturebench.cpp's own SetForegroundWindow() call needs the overlay to
@@ -3203,8 +3322,8 @@ void SettingsScreen::BuildAdvancedSystemPage() {
     sec.name = L"Diagnostics";
     auto row_of = [](const wchar_t* title, std::wstring help, std::vector<std::shared_ptr<Widget>> controls) {
         auto row = std::make_shared<SettingRow>();
-        row->title = title;
-        row->help = std::move(help);
+        row->title = ombra::Tr(title);
+        row->help = ombra::Tr(help);
         row->controls = std::move(controls);
         return row;
     };
@@ -3218,10 +3337,22 @@ void SettingsScreen::BuildAdvancedSystemPage() {
         return sw;
     };
 
+    // Language: with the other set-once choices. Not on Appearance, whose tabs have no row to spare
+    // (ui_tests' "every Appearance tab fits without scrolling").
+    if (const FieldSpec* spec = FindSpecIn(specs_, "ui.language")) {
+        auto card = std::make_shared<CardContainer>();
+        card->title = ombra::Tr(L"Language");
+        card->rows.push_back(row_of(L"Overlay and notifications", L"Applies the next time the overlay opens.",
+                                    {MakeSegmented(*spec, ChoiceLabel([key = spec->key](const std::string& v) {
+                                         return OptionLabelFor(key, v);
+                                     }))}));
+        sec.AddRow(card);
+    }
+
     // Set once, usually by the first-run setup.
     if (const FieldSpec* spec = FindSpecIn(specs_, "engine.autostart"); spec && spec->implemented) {
         auto card = std::make_shared<CardContainer>();
-        card->title = L"Startup";
+        card->title = ombra::Tr(L"Startup");
         card->rows.push_back(row_of(L"Start with Windows",
                                     L"" OMBRA_PRODUCT_NAME " starts in the background when you sign in, so the replay buffer is ready before your first game.",
                                     {switch_for(*spec, false)}));
@@ -3233,7 +3364,7 @@ void SettingsScreen::BuildAdvancedSystemPage() {
         system_page_built_ = true;
         if (update_.state.empty() && !update_seeded_) RequestUpdateStatus();
         auto card = std::make_shared<CardContainer>();
-        card->title = L"Updates";
+        card->title = ombra::Tr(L"Updates");
         const auto* auto_v = EffectiveConfigValue("updates.auto_install");
         const bool auto_install = !(auto_v && auto_v->type == ombra::JsonValue::Type::Bool) || auto_v->b;
         bool is_error = false;
@@ -3241,7 +3372,7 @@ void SettingsScreen::BuildAdvancedSystemPage() {
         std::vector<std::shared_ptr<Widget>> buttons;
         const auto button = [&](const wchar_t* label, std::function<void()> click, bool enabled = true) {
             auto b = std::make_shared<ButtonControl>();
-            b->label = label;
+            b->label = ombra::Tr(label);
             b->in_row = true;
             b->enabled = enabled;
             b->on_click = std::move(click);
@@ -3287,9 +3418,9 @@ void SettingsScreen::BuildAdvancedSystemPage() {
 
     {
         auto card = std::make_shared<CardContainer>();
-        card->title = L"Setup";
+        card->title = ombra::Tr(L"Setup");
         auto again = std::make_shared<ButtonControl>();
-        again->label = L"Run setup again";
+        again->label = ombra::Tr(L"Run setup again");
         again->in_row = true;
         again->on_click = [this]() { if (host_) host_->SwitchScreen(ActiveScreen::Setup); };
         card->rows.push_back(row_of(L"First-run setup", L"Go through the recommendations for this PC again.", {again}));
@@ -3299,7 +3430,7 @@ void SettingsScreen::BuildAdvancedSystemPage() {
     // What leaves the PC: three level tiles, the chosen one's words under them.
     if (const FieldSpec* spec = FindSpecIn(specs_, "diagnostics.sharing")) {
         auto share = std::make_shared<CardContainer>();
-        share->title = L"Share with the developer";
+        share->title = ombra::Tr(L"Share with the developer");
         auto detail = std::make_shared<LevelDetail>();
         detail->stops = SharingStops();
         detail->tiles->id = spec->key;
@@ -3317,7 +3448,7 @@ void SettingsScreen::BuildAdvancedSystemPage() {
     }
 
     auto card = std::make_shared<CardContainer>();
-    card->title = L"Troubleshooting";
+    card->title = ombra::Tr(L"Troubleshooting");
     {
         const bool sending = send_state_ == SendState::Busy;
         std::vector<std::shared_ptr<Widget>> buttons;
@@ -3327,11 +3458,11 @@ void SettingsScreen::BuildAdvancedSystemPage() {
             auto send = std::make_shared<ButtonControl>();
             if (send_state_ == SendState::Sent) {
                 send->id = "bug_report";
-                send->label = L"Open GitHub issue";
+                send->label = ombra::Tr(L"Open GitHub issue");
                 send->on_click = [this]() { OpenBugReport(); };
             } else {
                 send->id = "send_logs";
-                send->label = sending ? L"Sending…" : L"Send to developer";
+                send->label = ombra::Tr(sending ? L"Sending…" : L"Send to developer");
                 send->enabled = !sending && !logs_busy_ && send_state_ != SendState::StillSending;
                 send->on_click = [this]() { SendLogs(); };
             }
@@ -3340,7 +3471,7 @@ void SettingsScreen::BuildAdvancedSystemPage() {
         }
         auto get = std::make_shared<ButtonControl>();
         get->id = "get_logs";
-        get->label = logs_busy_ ? L"Saving…" : L"Save zip";
+        get->label = ombra::Tr(logs_busy_ ? L"Saving…" : L"Save zip");
         get->in_row = true;
         get->enabled = !logs_busy_ && !sending;
         get->on_click = [this]() { ExportLogs(); };
@@ -3352,26 +3483,26 @@ void SettingsScreen::BuildAdvancedSystemPage() {
         const std::wstring ref = Utf8ToWide(send_id_.substr(0, 8));
         switch (send_state_) {
             case SendState::Sent:
-                row->note = L"Sent as " + ref + L". Open an issue to say what went wrong.";
+                row->note = ombra::TrF(L"Sent as {0}. Open an issue to say what went wrong.", {ref});
                 row->note_tone = SettingRow::Tone::Good;
                 break;
             case SendState::StillSending:
-                row->note = L"Still sending " + ref + L". It shows under What was sent when done.";
+                row->note = ombra::TrF(L"Still sending {0}. It shows under What was sent when done.", {ref});
                 break;
             case SendState::Failed:
-                row->note = L"Couldn't send. Save the zip for a GitHub issue instead.";
+                row->note = ombra::Tr(L"Couldn't send. Save the zip for a GitHub issue instead.");
                 row->note_tone = SettingRow::Tone::Error;
                 break;
             case SendState::NoKey:
-                row->note = L"This copy can't send. Save the zip for a GitHub issue.";
+                row->note = ombra::Tr(L"This copy can't send. Save the zip for a GitHub issue.");
                 row->note_tone = SettingRow::Tone::Error;
                 break;
             case SendState::Unreadable:
-                row->note = L"Couldn't collect logs. Save the zip for a GitHub issue.";
+                row->note = ombra::Tr(L"Couldn't collect logs. Save the zip for a GitHub issue.");
                 row->note_tone = SettingRow::Tone::Error;
                 break;
             case SendState::TooMany:
-                row->note = L"Sent 5 times today. Save the zip for a GitHub issue.";
+                row->note = ombra::Tr(L"Sent 5 times today. Save the zip for a GitHub issue.");
                 row->note_tone = SettingRow::Tone::Error;
                 break;
             default: break;
@@ -3399,7 +3530,7 @@ void SettingsScreen::BuildAdvancedSystemPage() {
                                     {switch_for(*spec, true)}));
     }
     auto open_logs = std::make_shared<ButtonControl>();
-    open_logs->label = L"Open folder";
+    open_logs->label = ombra::Tr(L"Open folder");
     open_logs->in_row = true;
     open_logs->on_click = [this]() {
         // Explorer takes the foreground; close the overlay first so it doesn't sit on top of it.
@@ -3428,7 +3559,7 @@ void SettingsScreen::ExportLogs() {
         else ombra::Log::Error("diagnostics bundle  not written: %s", r.error.c_str());
         post([this, path, r] {
             logs_busy_ = false;
-            logs_status_ = r.ok ? L"" : L"Couldn't save the logs: " + Utf8ToWide(r.error);
+            logs_status_ = r.ok ? L"" : ombra::TrF(L"Couldn't save the logs: {0}", {Utf8ToWide(r.error)});
             if (r.ok) {
                 // Explorer takes the foreground; the overlay goes first, as Open folder does.
                 if (host_) host_->CloseOverlay();
@@ -3520,21 +3651,22 @@ int SharingIndex(const std::string& key) {
     return 1;
 }
 
-std::vector<std::wstring> SharingLabels() { return {L"Off", L"Error reports", L"+ Usage"}; }
+std::vector<std::wstring> SharingLabels() { return {ombra::Tr(L"Off"), ombra::Tr(L"Error reports"), ombra::Tr(L"+ Usage")}; }
 
 std::vector<LevelDetail::Stop> SharingStops() {
     // Short on purpose. The Error reports line must keep the dump caveat
     // because a minidump can't be scrubbed.
+    using ombra::Tr;
     return {
-        {L"Nothing is sent.", L"Logs stay on this PC for a bug report you send yourself.", L"Nothing leaves this PC."},
-        {L"Crashes and failed recordings are sent.",
-         L"With your GPU, settings and recent log lines, paths and window titles removed. A crash snapshot may "
-         L"still hold one. No ID.",
-         L"Crashes and failed recordings."},
-        {L"Also how " OMBRA_PRODUCT_NAME L" runs on this PC.",
-         L"Daily performance numbers and settings, and per game: its exe name, how long you played and how it was "
-         L"recorded. With a random ID for this install.",
-         L"Also daily performance, settings and the games recorded."},
+        {Tr(L"Nothing is sent."), Tr(L"Logs stay on this PC for a bug report you send yourself."), Tr(L"Nothing leaves this PC.")},
+        {Tr(L"Crashes and failed recordings are sent."),
+         Tr(L"With your GPU, settings and recent log lines, paths and window titles removed. A crash snapshot may "
+         L"still hold one. No ID."),
+         Tr(L"Crashes and failed recordings.")},
+        {Tr(L"Also how " OMBRA_PRODUCT_NAME L" runs on this PC."),
+         Tr(L"Daily performance numbers and settings, and per game: its exe name, how long you played and how it was "
+         L"recorded. With a random ID for this install."),
+         Tr(L"Also daily performance, settings and the games recorded.")},
     };
 }
 
@@ -3544,21 +3676,21 @@ namespace {
 std::wstring FailedReason(const std::string& result) {
     if (result.rfind("WinHTTP error ", 0) == 0) {
         const int code = std::atoi(result.c_str() + 14);
-        if (code == 12002) return L"timed out";
-        if (code == 12007 || code == 12029 || code == 12030 || code == 12031) return L"no connection";
+        if (code == 12002) return ombra::Tr(L"timed out");
+        if (code == 12007 || code == 12029 || code == 12030 || code == 12031) return ombra::Tr(L"no connection");
     }
     if (result.rfind("HTTP ", 0) == 0) {
         const int code = std::atoi(result.c_str() + 5);
-        if (code == 429) return L"too many reports, tried again later";
-        if (code >= 500) return L"server error (" + Utf8ToWide(result) + L")";
-        if (code >= 400) return L"refused (" + Utf8ToWide(result) + L")";
+        if (code == 429) return ombra::Tr(L"too many reports, tried again later");
+        if (code >= 500) return ombra::TrF(L"server error ({0})", {Utf8ToWide(result)});
+        if (code >= 400) return ombra::TrF(L"refused ({0})", {Utf8ToWide(result)});
     }
     return Utf8ToWide(result);
 }
 
 std::wstring SizeText(size_t bytes) {
-    if (bytes < 1024) return std::to_wstring(bytes) + L" bytes";
-    return std::to_wstring((bytes + 512) / 1024) + L" KB";
+    if (bytes < 1024) return std::to_wstring(bytes) + L" " + ombra::Tr(L"bytes");
+    return std::to_wstring((bytes + 512) / 1024) + L" " + ombra::Tr(L"KB");
 }
 
 std::string ReadWhole(const std::wstring& path) {
@@ -3597,32 +3729,32 @@ SentList::Item SentItem(const ombra::sent_records::Record& r) {
     std::wstring summary = Utf8ToWide(r.summary);
     const std::wstring day = Utf8ToWide(r.day);
     switch (r.kind) {
-        case Kind::Crash:        it.icon = IconType::Bug;      it.title = L"Crash report"; break;
-        case Kind::Error:        it.icon = IconType::Alert;    it.title = L"Error report"; break;
+        case Kind::Crash:        it.icon = IconType::Bug;      it.title = ombra::Tr(L"Crash report"); break;
+        case Kind::Error:        it.icon = IconType::Alert;    it.title = ombra::Tr(L"Error report"); break;
         case Kind::Session:
             it.icon = IconType::Check;
-            it.title = L"Daily health";
+            it.title = ombra::Tr(L"Daily health");
             if (!day.empty() && !summary.empty()) summary = day + L": " + static_cast<wchar_t>(std::towlower(summary[0])) + summary.substr(1);
             break;
-        case Kind::GameSessions: it.icon = IconType::Gamepad2; it.title = L"Game sessions"; break;
+        case Kind::GameSessions: it.icon = IconType::Gamepad2; it.title = ombra::Tr(L"Game sessions"); break;
         case Kind::DailyUsage:
             it.icon = IconType::Gauge;
-            it.title = L"Daily usage";
-            if (!day.empty()) summary = L"Settings and performance for " + day;
+            it.title = ombra::Tr(L"Daily usage");
+            if (!day.empty()) summary = ombra::TrF(L"Settings and performance for {0}", {day});
             break;
         case Kind::Logs:
             it.icon = IconType::Folder;
-            it.title = L"Logs you sent";
-            if (summary.rfind(L"Logs you sent: ", 0) == 0) summary = L"A zip of " + summary.substr(15);  // "14 files, 2.3 MB"
+            it.title = ombra::Tr(L"Logs you sent");
+            if (summary.rfind(L"Logs you sent: ", 0) == 0) summary = ombra::TrF(L"A zip of {0}", {summary.substr(15)});  // "14 files, 2.3 MB"
             break;
-        default: it.title = L"Report"; break;
+        default: it.title = ombra::Tr(L"Report"); break;
     }
     it.summary = summary;
     it.when = FormatWhen(r.written);
     switch (r.status) {
-        case Status::Sent:        it.status = L"Sent"; it.tone = SettingRow::Tone::Good; break;
-        case Status::Unconfirmed: it.status = L"Not confirmed"; break;
-        case Status::Failed:      it.status = L"Not sent: " + FailedReason(r.result); it.tone = SettingRow::Tone::Warning; break;
+        case Status::Sent:        it.status = ombra::Tr(L"Sent"); it.tone = SettingRow::Tone::Good; break;
+        case Status::Unconfirmed: it.status = ombra::Tr(L"Not confirmed"); break;
+        case Status::Failed:      it.status = ombra::TrF(L"Not sent: {0}", {FailedReason(r.result)}); it.tone = SettingRow::Tone::Warning; break;
     }
     return it;
 }
@@ -3657,15 +3789,15 @@ std::shared_ptr<SentList> SettingsScreen::BuildSentList() {
         sent_scroll_ = 0.0f;
     }
     auto list = std::make_shared<SentList>();
-    list->heading = L"Sent from this PC";
-    list->help = L"Each report is written here before it leaves this PC. The last " +
-                 std::to_wstring(ombra::sent_records::kKeep) + L" are kept.";
-    list->empty_text = L"Nothing has been sent from this PC.";
+    list->heading = ombra::Tr(L"Sent from this PC");
+    list->help = ombra::TrF(L"Each report is written here before it leaves this PC. The last {0} are kept.",
+                            {std::to_wstring(ombra::sent_records::kKeep)});
+    list->empty_text = ombra::Tr(L"Nothing has been sent from this PC.");
     for (size_t i = 0; i < sent_.size(); ++i) {
         list->items.push_back(SentItem(sent_[i]));
         if (!sent_open_.empty() && sent_[i].file_name == sent_open_) list->open = static_cast<int>(i);
     }
-    list->folder->label = L"Open folder";
+    list->folder->label = ombra::Tr(L"Open folder");
     list->folder->icon = IconType::Folder;
     list->folder->in_row = true;
     list->folder->on_click = [this]() {
@@ -3678,17 +3810,17 @@ std::shared_ptr<SentList> SettingsScreen::BuildSentList() {
         list->open_text = sent_open_text_;
         list->text_scroll = sent_scroll_;
         if (sent_copied_) {
-            list->open_note = L"Copied the whole record.";
+            list->open_note = ombra::Tr(L"Copied the whole record.");
         } else {
-            list->open_note = SizeText(r.bytes) + (sent_open_cut_ ? L"; the first lines." : L".");
-            if (r.kind == ombra::sent_records::Kind::Crash) list->open_note += L" The minidump itself isn't in it.";
+            list->open_note = SizeText(r.bytes) + (sent_open_cut_ ? ombra::Tr(L"; the first lines.") : L".");
+            if (r.kind == ombra::sent_records::Kind::Crash) list->open_note += ombra::Tr(L" The minidump itself isn't in it.");
         }
     }
-    list->copy->label = L"Copy";
+    list->copy->label = ombra::Tr(L"Copy");
     list->copy->icon = IconType::Copy;
     list->copy->in_row = true;
     list->copy->on_click = [this]() { CopySentRecord(); };
-    list->notepad->label = L"Open in Notepad";
+    list->notepad->label = ombra::Tr(L"Open in Notepad");
     list->notepad->in_row = true;
     list->notepad->on_click = [this]() { OpenSentRecord(); };
     list->on_toggle = [this](int i) { ToggleSentRecord(i); };
@@ -3759,6 +3891,8 @@ struct ShortcutDef {
 };
 constexpr ShortcutDef kShortcutDefs[] = {
     {"hotkeys.save_replay", &ombra::Config::hotkeys_save_replay, L"Save replay", nullptr},
+    {"hotkeys.record", &ombra::Config::hotkeys_record, L"Record", L"Starts and stops recording the whole session"},
+    {"hotkeys.bookmark", &ombra::Config::hotkeys_bookmark, L"Bookmark", L"Marks this moment of the recording"},
     {"hotkeys.screenshot", &ombra::Config::hotkeys_screenshot, L"Screenshot", L"Saves the current frame as a PNG"},
     {"hotkeys.toggle_buffer", &ombra::Config::hotkeys_toggle_buffer, L"Buffer on/off",
      L"Pauses or resumes the replay buffer"},
@@ -3767,16 +3901,16 @@ constexpr ShortcutDef kShortcutDefs[] = {
 
 const wchar_t* ShortcutTitle(const std::string& key) {
     for (const auto& d : kShortcutDefs) {
-        if (key == d.key) return d.title;
+        if (key == d.key) return ombra::Tr(d.title);
     }
-    return L"another shortcut";
+    return ombra::Tr(L"another shortcut");
 }
 
 const wchar_t* BackendDisplayName(const std::string& backend) {
     if (backend == "register_hotkey") return L"RegisterHotKey";
-    if (backend == "ll_hook") return L"keyboard hook";
-    if (backend == "poll") return L"polling";
-    return L"unknown";
+    if (backend == "ll_hook") return ombra::Tr(L"keyboard hook");
+    if (backend == "poll") return ombra::Tr(L"polling");
+    return ombra::Tr(L"unknown");
 }
 
 std::wstring ClipLengthText(double seconds) {
@@ -3852,7 +3986,7 @@ void SettingsScreen::RefreshShortcutLine(const std::string& key) {
     const bool refusing = capture->Recording() && !capture->Refusal().empty();
     row->help = !capture->Recording() ? it->second.detail
               : refusing              ? capture->Refusal()
-                                      : std::wstring(L"Press the new shortcut. Esc cancels.");
+                                      : std::wstring(ombra::Tr(L"Press the new shortcut. Esc cancels."));
     row->help_tone = refusing ? SettingRow::Tone::Warning : SettingRow::Tone::Neutral;
 }
 
@@ -3901,26 +4035,26 @@ void SettingsScreen::BuildShortcutsPage() {
     for (const auto& b : hotkey_status_.bindings) all_shared &= b.ok && b.backend == "ll_hook";
 
     auto card = std::make_shared<CardContainer>();
-    card->title = L"Shortcuts";
-    card->help = L"Click a shortcut, then press the new keys. Each needs Ctrl, Alt or Win, so it can't fire while you type.";
+    card->title = ombra::Tr(L"Shortcuts");
+    card->help = ombra::Tr(L"Click a shortcut, then press the new keys. Each needs Ctrl, Alt or Win, so it can't fire while you type.");
     for (const auto& d : kShortcutDefs) {
         const FieldSpec* spec = FindSpecIn(specs_, d.key);
         if (!spec) continue;
         const std::string key = d.key;
         ShortcutRowRefs refs;
         if (d.detail) {
-            refs.detail = d.detail;
+            refs.detail = ombra::Tr(d.detail);
         } else {
             const auto* secs = EffectiveConfigValue("buffer.seconds");
             refs.detail = (secs && secs->type == ombra::JsonValue::Type::Number)
-                              ? L"Saves the last " + ClipLengthText(secs->num) + L" as a clip"
-                              : L"Saves the replay buffer as a clip";
+                              ? ombra::TrF(L"Saves the last {0} as a clip", {ClipLengthText(secs->num)})
+                              : std::wstring(ombra::Tr(L"Saves the replay buffer as a clip"));
         }
         const std::string spec_now = effective_str(d.key);
         refs.default_spec = Utf8ToWide(kDefaults.*d.field);
 
         auto row = std::make_shared<SettingRow>();
-        row->title = d.title;
+        row->title = ombra::Tr(d.title);
         row->help = refs.detail;
         row->help_one_line = true;
 
@@ -3930,17 +4064,17 @@ void SettingsScreen::BuildShortcutsPage() {
             if (b.key == d.key && b.spec == spec_now) live = &b;
         }
         if (live && !live->ok) {
-            row->note = hotkey_status_.policy == "register_hotkey"
+            row->note = ombra::Tr(hotkey_status_.policy == "register_hotkey"
                             ? L"Not working: another app holds this shortcut. Pick another, or use Automatic below."
-                            : L"Not working: Windows refused it. The log has the details.";
+                            : L"Not working: Windows refused it. The log has the details.");
             row->note_tone = SettingRow::Tone::Error;
         }
         // NVIDIA's and Game Bar's defaults overlap ours. A combo another app actually holds says
         // so, unless every one
         // does: then the method's status line ("via keyboard hook") already says it once.
         if (live && live->ok && live->backend == "ll_hook" && hotkey_status_.policy == "auto" && !all_shared) {
-            row->tag = L"Shared";
-            row->tag_tooltip = L"Another app registered this shortcut first. " OMBRA_PRODUCT_NAME " still hears it through a keyboard hook.";
+            row->tag = ombra::Tr(L"Shared");
+            row->tag_tooltip = ombra::Tr(L"Another app registered this shortcut first. " OMBRA_PRODUCT_NAME " still hears it through a keyboard hook.");
         }
 
         auto capture = std::make_shared<KeyCaptureControl>();
@@ -3948,14 +4082,14 @@ void SettingsScreen::BuildShortcutsPage() {
         capture->spec = Utf8ToWide(spec_now);
         capture->validate = [this, key](const std::wstring& candidate) -> std::wstring {
             ombra::HotkeyCombo want;
-            if (!ombra::ParseHotkeySpec(WideToUtf8(candidate), want)) return L"" OMBRA_PRODUCT_NAME " can't bind that key.";
+            if (!ombra::ParseHotkeySpec(WideToUtf8(candidate), want)) return ombra::Tr(L"" OMBRA_PRODUCT_NAME " can't bind that key.");
             for (const auto& other : kShortcutDefs) {
                 if (key == other.key) continue;
                 const auto* v = EffectiveConfigValue(other.key);
                 ombra::HotkeyCombo theirs;
                 if (v && v->type == ombra::JsonValue::Type::String && ombra::ParseHotkeySpec(v->str, theirs) &&
                     theirs == want) {
-                    return std::wstring(L"already used by ") + other.title + L".";
+                    return ombra::TrF(L"already used by {0}.", {ombra::Tr(other.title)});
                 }
             }
             return L"";
@@ -3972,7 +4106,7 @@ void SettingsScreen::BuildShortcutsPage() {
         // Back to the default: commits it, or records with the reason when another action has it.
         auto reset = std::make_shared<IconButtonControl>();
         reset->glyph = IconButtonControl::Glyph::Reset;
-        reset->tooltip = L"Reset to " + refs.default_spec;
+        reset->tooltip = ombra::TrF(L"Reset to {0}", {refs.default_spec});
         reset->visible = !refs.default_spec.empty() && capture->spec != refs.default_spec;
         const std::wstring def = refs.default_spec;
         reset->on_click = [this, weak, def, key] {
@@ -4006,16 +4140,16 @@ void SettingsScreen::BuildShortcutsPage() {
     sec.AddRow(card);
 
     auto trouble = std::make_shared<CardContainer>();
-    trouble->title = L"Troubleshooting";
-    trouble->help = L"Polling, the default, reads the keys itself, so it works in games that block the other methods; "
+    trouble->title = ombra::Tr(L"Troubleshooting");
+    trouble->help = ombra::Tr(L"Polling, the default, reads the keys itself, so it works in games that block the other methods; "
                     L"an app sharing a shortcut still reacts to it. Automatic registers each shortcut with Windows and "
-                    L"falls back to a keyboard hook when another app already holds it.";
+                    L"falls back to a keyboard hook when another app already holds it.");
     auto method = std::make_shared<SettingRow>();
-    method->title = L"Hotkey method";
+    method->title = ombra::Tr(L"Hotkey method");
     if (const FieldSpec* spec = FindSpecIn(specs_, "hotkeys.backend")) {
         auto seg = std::make_shared<SegmentedControl>();
         seg->id = spec->key;
-        seg->options = {L"Automatic", L"RegisterHotKey", L"Keyboard hook", L"Polling"};
+        seg->options = {ombra::Tr(L"Automatic"), L"RegisterHotKey", ombra::Tr(L"Keyboard hook"), ombra::Tr(L"Polling")};
         const std::string now = effective_str("hotkeys.backend");
         for (int i = 0; i < 4; ++i) {
             if (now == kBackendValues[i]) seg->selected = i;
@@ -4030,7 +4164,7 @@ void SettingsScreen::BuildShortcutsPage() {
     // What the engine reports is live, as the row's status line.
     if (!hotkey_status_.valid) {
         method->note_tone = SettingRow::Tone::Neutral;
-        method->note = L"Can't reach the engine, so which method is live is unknown.";
+        method->note = ombra::Tr(L"Can't reach the engine, so which method is live is unknown.");
     } else {
         std::wstring failed;
         std::map<std::string, int> by_backend;
@@ -4040,7 +4174,7 @@ void SettingsScreen::BuildShortcutsPage() {
         }
         if (!failed.empty()) {
             method->note_tone = SettingRow::Tone::Error;
-            method->note = L"Not working: " + failed + L".";
+            method->note = ombra::TrF(L"Not working: {0}.", {failed});
         } else {
             method->note_tone = SettingRow::Tone::Good;
             std::wstring how;
@@ -4048,7 +4182,7 @@ void SettingsScreen::BuildShortcutsPage() {
                 how += (how.empty() ? L"" : L", ") + std::wstring(BackendDisplayName(backend));
                 if (by_backend.size() > 1) how += L" (" + std::to_wstring(n) + L")";
             }
-            method->note = L"All shortcuts working, via " + how + L".";
+            method->note = ombra::TrF(L"All shortcuts working, via {0}.", {how});
         }
     }
     trouble->rows = {method};
@@ -4065,13 +4199,13 @@ std::shared_ptr<TileControl> SettingsScreen::MakeGameTile(bool recording_now) {
     tile->picture = true;
     tile->picture_glyph = IconType::Gamepad2;
     if (running_game_.empty()) {
-        tile->title = L"No game running";
-        tile->detail = L"Starts when a game opens";
+        tile->title = ombra::Tr(L"No game running");
+        tile->detail = ombra::Tr(L"Starts when a game opens");
         tile->dimmed = true;
         return tile;
     }
     tile->title = running_game_;
-    tile->detail = recording_now ? L"Recording now" : L"Open now";
+    tile->detail = ombra::Tr(recording_now ? L"Recording now" : L"Open now");
     if (!games_fetched_ && !games_pending_) FetchGamesAsync(false);
     std::wstring source;
     for (const auto& g : ombra::MergeGames(games_detected_, StagedGameDecisions())) {
@@ -4114,7 +4248,7 @@ void SettingsScreen::BuildCaptureVideoPage() {
     const bool only_in_games = str_of("capture.mode", "desktop") == "game";
 
     auto card = std::make_shared<CardContainer>();
-    card->title = L"Recording";
+    card->title = ombra::Tr(L"Recording");
     if (const FieldSpec* spec = FindSpecIn(specs_, "capture.target")) {
         const wchar_t* help =
             target == "window" ? L"One program's window, while it's open."
@@ -4122,18 +4256,18 @@ void SettingsScreen::BuildCaptureVideoPage() {
                                                 : L"The game's window while one is open, the checked displays otherwise.")
                                : L"Each checked display, as its own file.";
         auto row = std::make_shared<SettingRow>();
-        row->title = L"Record";
-        row->help = help;
+        row->title = ombra::Tr(L"Record");
+        row->help = ombra::Tr(help);
         row->controls = {MakeSegmented(*spec, [key = spec->key](const std::string& v) { return OptionLabelFor(key, v); })};
         card->rows.push_back(row);
     }
     if (const FieldSpec* spec = FindSpecIn(specs_, "capture.mode")) {
         auto row = std::make_shared<SettingRow>();
-        row->title = L"When to record";
-        row->help = target == "window" ? L"Doesn't apply while Capture records one window: that records while its program is open."
+        row->title = ombra::Tr(L"When to record");
+        row->help = ombra::Tr(target == "window" ? L"Doesn't apply while Capture records one window: that records while its program is open."
                     : !only_in_games   ? L"Always, or only while a game from your Games list is open."
                     : target == "game" ? L"Records only while a game from your Games list is open."
-                                       : L"Records all of each checked display, but only while a game from your Games list is open.";
+                                       : L"Records all of each checked display, but only while a game from your Games list is open.");
         row->controls = {MakeSegmented(*spec, [key = spec->key](const std::string& v) { return OptionLabelFor(key, v); })};
         card->rows.push_back(row);
     }
@@ -4146,8 +4280,8 @@ void SettingsScreen::BuildCaptureVideoPage() {
         sw->on_change = [this, s](bool on) { ApplySettingChange(s, ombra::JsonValue::MakeBool(on)); };
         controls_by_key_[spec->key] = sw;
         auto row = std::make_shared<SettingRow>();
-        row->title = L"Mouse cursor";
-        row->help = L"Shows the pointer in the recording.";
+        row->title = ombra::Tr(L"Mouse cursor");
+        row->help = ombra::Tr(L"Shows the pointer in the recording.");
         row->controls = {sw};
         card->rows.push_back(row);
     }
@@ -4159,7 +4293,7 @@ void SettingsScreen::BuildCaptureVideoPage() {
     } else if (target == "game" && only_in_games) {
         // Nothing but the game records: no displays to pick.
         auto what = std::make_shared<CardContainer>();
-        what->title = L"What gets recorded";
+        what->title = ombra::Tr(L"What gets recorded");
         auto sources = std::make_shared<RecordingSources>();
         sources->game = MakeGameTile(target_running);
         what->rows.push_back(sources);
@@ -4171,7 +4305,8 @@ void SettingsScreen::BuildCaptureVideoPage() {
         if (only_in_games && target_running && run_mode_ == "game") {
             auto strip = std::make_shared<StatusStrip>();
             strip->live = !running_game_.empty();
-            strip->text = strip->live ? running_game_ + L" is open: recording your displays" : L"No game open: not recording";
+            strip->text = strip->live ? ombra::TrF(L"{0} is open: recording your displays", {running_game_})
+                                      : std::wstring(ombra::Tr(L"No game open: not recording"));
             sec.AddRow(strip);
         }
         sec.AddRow(BuildDisplaysCard(nullptr));
@@ -4181,7 +4316,7 @@ void SettingsScreen::BuildCaptureVideoPage() {
 
 std::shared_ptr<CardContainer> SettingsScreen::BuildDisplaysCard(std::shared_ptr<TileControl> game_tile) {
     auto card = std::make_shared<CardContainer>();
-    card->title = game_tile ? L"What gets recorded" : L"Displays";
+    card->title = ombra::Tr(game_tile ? L"What gets recorded" : L"Displays");
     const FieldSpec* spec_p = FindSpecIn(specs_, "capture.monitors");
     if (!spec_p) return card;
     const FieldSpec spec = *spec_p;
@@ -4253,11 +4388,11 @@ std::shared_ptr<CardContainer> SettingsScreen::BuildDisplaysCard(std::shared_ptr
     }
 
     if (monitor_rows_.empty()) {
-        card->help = L"Loading displays…";
+        card->help = ombra::Tr(L"Loading displays…");
         return card;
     }
-    card->help = game_tile ? L"Changing which displays are checked restarts " OMBRA_PRODUCT_NAME " and clears the replay buffer."
-                           : L"Changing which are checked restarts " OMBRA_PRODUCT_NAME " and clears the replay buffer.";
+    card->help = ombra::Tr(game_tile ? L"Changing which displays are checked restarts " OMBRA_PRODUCT_NAME " and clears the replay buffer."
+                           : L"Changing which are checked restarts " OMBRA_PRODUCT_NAME " and clears the replay buffer.");
 
     int visible_count = 0;
     for (const auto& mr : monitor_rows_) visible_count += mr.hidden ? 0 : 1;
@@ -4358,8 +4493,8 @@ std::shared_ptr<CardContainer> SettingsScreen::BuildDisplaysCard(std::shared_ptr
         sources->game = std::move(game_tile);
         sources->displays = diagram;
         sources->columns = kCaptureTileColumns;
-        sources->game_caption = L"While a game is open";
-        sources->displays_caption = L"While no game is open";
+        sources->game_caption = ombra::Tr(L"While a game is open");
+        sources->displays_caption = ombra::Tr(L"While no game is open");
         card->rows.push_back(sources);
     } else if (!diagram->screens.empty()) {
         card->rows.push_back(diagram);
@@ -4368,7 +4503,7 @@ std::shared_ptr<CardContainer> SettingsScreen::BuildDisplaysCard(std::shared_ptr
     for (size_t i = 0; i < monitor_rows_.size(); ++i) {
         if (!monitor_rows_[i].hidden) continue;
         auto show = std::make_shared<ButtonControl>();
-        show->label = L"Show";
+        show->label = ombra::Tr(L"Show");
         show->in_row = true;
         show->on_click = [this, i]() {
             if (i >= monitor_rows_.size()) return;
@@ -4378,7 +4513,7 @@ std::shared_ptr<CardContainer> SettingsScreen::BuildDisplaysCard(std::shared_ptr
         };
         auto row = std::make_shared<SettingRow>();
         row->title = monitor_rows_[i].label;
-        row->help = L"Hidden from this list.";
+        row->help = ombra::Tr(L"Hidden from this list.");
         row->controls = {show};
         card->rows.push_back(row);
     }
@@ -4387,8 +4522,8 @@ std::shared_ptr<CardContainer> SettingsScreen::BuildDisplaysCard(std::shared_ptr
 
 std::shared_ptr<CardContainer> SettingsScreen::BuildWindowCard() {
     auto card = std::make_shared<CardContainer>();
-    card->title = L"Window";
-    card->help = L"Changing it briefly pauses recording.";
+    card->title = ombra::Tr(L"Window");
+    card->help = ombra::Tr(L"Changing it briefly pauses recording.");
     const FieldSpec* spec_p = FindSpecIn(specs_, "capture.target_window");
     if (!spec_p) return card;
     const FieldSpec window_spec = *spec_p;
@@ -4415,7 +4550,7 @@ std::shared_ptr<CardContainer> SettingsScreen::BuildWindowCard() {
         });
     }
     if (!window_list_fetched_) {
-        card->help = L"Loading windows…";
+        card->help = ombra::Tr(L"Loading windows…");
         return card;
     }
 
@@ -4453,7 +4588,7 @@ std::shared_ptr<CardContainer> SettingsScreen::BuildWindowCard() {
     if (saved_absent) {
         auto tile = std::make_shared<TileControl>();
         tile->title = app_name(saved);
-        tile->detail = L"Not running";
+        tile->detail = ombra::Tr(L"Not running");
         tile->picture = true;
         tile->selected = true;
         tile->dimmed = true;
@@ -4470,7 +4605,8 @@ std::shared_ptr<CardContainer> SettingsScreen::BuildWindowCard() {
     const size_t shown = windows_show_all_ ? order.size() : (std::min)(order.size(), room);
     if (order.size() > room) {
         auto toggle = std::make_shared<ButtonControl>();
-        toggle->label = windows_show_all_ ? L"Show fewer" : L"Show all " + std::to_wstring(order.size());
+        toggle->label = windows_show_all_ ? std::wstring(ombra::Tr(L"Show fewer"))
+                                          : ombra::TrF(L"Show all {0}", {std::to_wstring(order.size())});
         toggle->in_row = true;
         toggle->on_click = [this]() {
             windows_show_all_ = !windows_show_all_;
@@ -4479,7 +4615,7 @@ std::shared_ptr<CardContainer> SettingsScreen::BuildWindowCard() {
         };
         card->actions = {toggle};
     }
-    if (order.empty() && !saved_absent) card->help = L"No windows to capture right now.";
+    if (order.empty() && !saved_absent) card->help = ombra::Tr(L"No windows to capture right now.");
 
     // Thumbnails for the tiles on screen only, and not while the display thumbnails are still being
     // captured: the engine opens a WGC session per thumbnail, and two fetches at once would mean two
@@ -4533,7 +4669,7 @@ std::shared_ptr<CardContainer> SettingsScreen::BuildWindowCard() {
         if (verdict == ombra::GameVerdict::Game) {
             tile->title_icon = IconType::Gamepad2;
         } else if (verdict == ombra::GameVerdict::Unknown && !w.image_path.empty()) {
-            tile->action_label = L"Mark as game";
+            tile->action_label = ombra::Tr(L"Mark as game");
             ombra::GameEntry entry;
             entry.name = tile->title;
             entry.path = w.image_path;  // the exe's full path, never a bare name (games.h)
@@ -4708,7 +4844,7 @@ void SettingsScreen::DiscardAudioSources() {
 void SettingsScreen::OpenFreshProcessPicker(
     const D2D1_RECT_F& anchor, std::function<void(const std::vector<ProcessEntry>&)> open_picker) {
     if (!host_) return;
-    host_->ShowDropdown(anchor, {L"Loading…"}, -1, [](int) {});
+    host_->ShowDropdown(anchor, {ombra::Tr(L"Loading…")}, -1, [](int) {});
     host_->RequestProcessListAsync([this, open_picker](std::vector<ProcessEntry> processes) {
         ApplyProcessListResult(processes);
         if (!host_) return;
@@ -4821,37 +4957,44 @@ std::wstring UpdateStatusLine(const UpdateView& u, bool auto_install, int64_t no
     const auto checked = [&]() -> std::wstring {
         if (u.last_check_unix <= 0) return L"";
         const int64_t ago = (std::max<int64_t>)(0, now_unix - u.last_check_unix);
-        if (ago < 120) return L" \u00b7 checked just now";
-        if (ago < 7200) return L" \u00b7 checked " + std::to_wstring(ago / 60) + L" minutes ago";
-        if (ago < 2 * 86400) return L" \u00b7 checked " + std::to_wstring(ago / 3600) + L" hours ago";
-        return L" \u00b7 checked " + std::to_wstring(ago / 86400) + L" days ago";
+        if (ago < 120) return ombra::Tr(L" \u00b7 checked just now");
+        // Never fewer than two of a unit here, so English always says the plural.
+        const auto ago_text = [](int64_t n, const wchar_t* en, const wchar_t* ru_one, const wchar_t* ru_few,
+                                 const wchar_t* ru_many) {
+            return ombra::TrF(L" \u00b7 checked {0} {1} ago", {std::to_wstring(n), CountNoun(n, en, en, ru_one, ru_few, ru_many)});
+        };
+        if (ago < 7200) return ago_text(ago / 60, L"minutes", L"\u043c\u0438\u043d\u0443\u0442\u0443", L"\u043c\u0438\u043d\u0443\u0442\u044b", L"\u043c\u0438\u043d\u0443\u0442");
+        if (ago < 2 * 86400) return ago_text(ago / 3600, L"hours", L"\u0447\u0430\u0441", L"\u0447\u0430\u0441\u0430", L"\u0447\u0430\u0441\u043e\u0432");
+        return ago_text(ago / 86400, L"days", L"\u0434\u0435\u043d\u044c", L"\u0434\u043d\u044f", L"\u0434\u043d\u0435\u0439");
     };
     const std::string& s = u.state;
-    if (s.empty()) return L"Asking " OMBRA_PRODUCT_NAME L"\u2026";
-    if (s == "unreachable") return L"" OMBRA_PRODUCT_NAME " isn't answering, so the update status is unknown.";
-    if (s == "off") return L"Updates are off in this test instance.";
-    if (s == "checking") return L"Checking for updates\u2026";
-    if (s == "downloading") return L"Downloading the update\u2026";
-    if (s == "installing") return L"Installing " + latest + L". " OMBRA_PRODUCT_NAME " restarts by itself.";
-    if (s == "up_to_date") return L"Up to date" + checked();
+    using ombra::Tr;
+    using ombra::TrF;
+    if (s.empty()) return Tr(L"Asking " OMBRA_PRODUCT_NAME L"\u2026");
+    if (s == "unreachable") return Tr(L"" OMBRA_PRODUCT_NAME " isn't answering, so the update status is unknown.");
+    if (s == "off") return Tr(L"Updates are off in this test instance.");
+    if (s == "checking") return Tr(L"Checking for updates\u2026");
+    if (s == "downloading") return Tr(L"Downloading the update\u2026");
+    if (s == "installing") return TrF(L"Installing {0}. " OMBRA_PRODUCT_NAME " restarts by itself.", {latest});
+    if (s == "up_to_date") return Tr(L"Up to date") + checked();
     if (s == "ready")
-        return auto_install ? latest + L" is ready. It installs the next time you're away and no game is running."
-                            : latest + L" is ready to install.";
+        return auto_install ? TrF(L"{0} is ready. It installs the next time you're away and no game is running.", {latest})
+                            : TrF(L"{0} is ready to install.", {latest});
     if (s == "available") {
-        if (u.kind == "scoop") return latest + L" is out. Scoop installs it: scoop update ombra";
-        if (u.kind == "portable") return latest + L" is out. Download it from the release page.";
+        if (u.kind == "scoop") return TrF(L"{0} is out. Scoop installs it: scoop update ombra", {latest});
+        if (u.kind == "portable") return TrF(L"{0} is out. Download it from the release page.", {latest});
         if (!u.error.empty()) {
             *is_error = true;
-            return latest + L" is out, but the download failed: " + Utf8ToWide(u.error);
+            return TrF(L"{0} is out, but the download failed: {1}", {latest, Utf8ToWide(u.error)});
         }
-        return latest + L" is out.";
+        return TrF(L"{0} is out.", {latest});
     }
     if (s == "failed") {
-        if (u.error == "no release is published yet") return L"No release is published yet.";
+        if (u.error == "no release is published yet") return Tr(L"No release is published yet.");
         *is_error = true;
-        return L"Couldn't check for updates: " + Utf8ToWide(u.error);
+        return TrF(L"Couldn't check for updates: {0}", {Utf8ToWide(u.error)});
     }
-    return L"Not checked yet.";  // idle: the first check runs a few minutes after start
+    return Tr(L"Not checked yet.");  // idle: the first check runs a few minutes after start
 }
 
 void SettingsScreen::OnStatusTick() {
@@ -4986,11 +5129,11 @@ void SettingsScreen::BuildAudioPage() {
         spec.mode = str_field(s, "mode");
         spec.target = str_field(s, "target");
         spec.name = str_field(s, "name");
-        return Utf8ToWide(ombra::AudioTrackName(spec));
+        return ombra::Tr(Utf8ToWide(ombra::AudioTrackName(spec)));
     };
     auto row_title = [&](const ombra::JsonValue& s) -> std::wstring {
-        if (str_field(s, "kind") == "input") return L"Microphone";
-        if (str_field(s, "id") == primary_id) return L"Desktop";
+        if (str_field(s, "kind") == "input") return ombra::Tr(L"Microphone");
+        if (str_field(s, "id") == primary_id) return ombra::Tr(L"Desktop");
         const std::string t = str_field(s, "target");
         if (const auto it = process_display_names_.find(t); it != process_display_names_.end() && !it->second.empty())
             return Utf8ToWide(it->second);
@@ -5049,7 +5192,7 @@ void SettingsScreen::BuildAudioPage() {
                 const bool tracked = std::any_of(audio_sources_ui_.begin(), audio_sources_ui_.end(), [&](const ombra::JsonValue& src) {
                     return str_field(src, "mode") == "only" && _stricmp(str_field(src, "target").c_str(), options_utf8[k].c_str()) == 0;
                 });
-                if (tracked) options_w[k] += L" (already has a track)";
+                if (tracked) options_w[k] += ombra::Tr(L" (already has a track)");
             }
             host_->ShowDropdown(at, options_w, -1, [this, options_utf8, group_id](int idx) {
                 if (idx < 0 || idx >= static_cast<int>(options_utf8.size())) return;
@@ -5069,7 +5212,7 @@ void SettingsScreen::BuildAudioPage() {
     // --- Sources: App tracks, and ⋯ to add an app or the mic or edit the list.
     {
         auto card = std::make_shared<CardContainer>();
-        card->title = L"Sources";
+        card->title = ombra::Tr(L"Sources");
         auto sw = std::make_shared<SwitchControl>();
         sw->id = "audio.per_app_mode";
         sw->on = audio_per_app_mode_;
@@ -5079,8 +5222,8 @@ void SettingsScreen::BuildAudioPage() {
             StageAudioSources();
         };
         auto row = std::make_shared<SettingRow>();
-        row->title = L"App tracks";
-        row->help = L"Record chosen apps on tracks of their own.";
+        row->title = ombra::Tr(L"App tracks");
+        row->help = ombra::Tr(L"Record chosen apps on tracks of their own.");
         row->controls = {sw};
         card->rows.push_back(row);
 
@@ -5090,7 +5233,7 @@ void SettingsScreen::BuildAudioPage() {
         if (audio_edit_list_ && !any_removable) audio_edit_list_ = false;
         if (audio_edit_list_) {
             auto done = std::make_shared<ButtonControl>();
-            done->label = L"Done";
+            done->label = ombra::Tr(L"Done");
             done->on_click = [this] {
                 audio_edit_list_ = false;
                 RebuildGroupRows(current_dpi_scale_);
@@ -5099,9 +5242,9 @@ void SettingsScreen::BuildAudioPage() {
             card->actions = {done};
         } else {
             std::vector<MenuItem> items;
-            if (audio_per_app_mode_) items.push_back({L"Add app", [pick_app](const D2D1_RECT_F& at) { pick_app(at, {}); }});
+            if (audio_per_app_mode_) items.push_back({ombra::Tr(L"Add app"), [pick_app](const D2D1_RECT_F& at) { pick_app(at, {}); }});
             if (!has_mic) {
-                items.push_back({L"Add microphone", [this](const D2D1_RECT_F&) {
+                items.push_back({ombra::Tr(L"Add microphone"), [this](const D2D1_RECT_F&) {
                     ombra::JsonValue m = ombra::JsonValue::MakeObject();
                     m.Set("id", ombra::JsonValue::MakeStr("mic"));
                     m.Set("kind", ombra::JsonValue::MakeStr("input"));
@@ -5112,7 +5255,7 @@ void SettingsScreen::BuildAudioPage() {
                 }});
             }
             if (any_removable) {
-                items.push_back({L"Edit list", [this](const D2D1_RECT_F&) {
+                items.push_back({ombra::Tr(L"Edit list"), [this](const D2D1_RECT_F&) {
                     audio_edit_list_ = true;
                     RebuildGroupRows(current_dpi_scale_);
                     if (host_) host_->RequestRepaint();
@@ -5151,18 +5294,18 @@ void SettingsScreen::BuildAudioPage() {
         const std::string first_id = str_field(audio_sources_ui_[t.members.front()], "id");
         auto card = std::make_shared<CardContainer>();
         card->title = track_titles[ti];
-        if (t.members.size() > 1) card->help = L"One track: these are mixed.";
+        if (t.members.size() > 1) card->help = ombra::Tr(L"One track: these are mixed.");
 
         std::vector<MenuItem> items;
         for (size_t oi = 0; oi < tracks.size(); ++oi) {
             if (oi == ti) continue;
             const std::string to = str_field(audio_sources_ui_[tracks[oi].members.front()], "id");
-            items.push_back({L"Mix with " + track_titles[oi], [this, gid = t.gid, to](const D2D1_RECT_F&) { MixAudioTrackInto(gid, to); }});
+            items.push_back({ombra::TrF(L"Mix with {0}", {track_titles[oi]}), [this, gid = t.gid, to](const D2D1_RECT_F&) { MixAudioTrackInto(gid, to); }});
         }
         if (t.members.size() > 1) {
             std::vector<std::string> ids;
             for (size_t i : t.members) ids.push_back(str_field(audio_sources_ui_[i], "id"));
-            items.push_back({L"Split into separate tracks", [this, ids](const D2D1_RECT_F&) {
+            items.push_back({ombra::Tr(L"Split into separate tracks"), [this, ids](const D2D1_RECT_F&) {
                 for (const auto& id : ids)
                     if (const int idx = FindAudioSourceIndexById(id); idx >= 0)
                         audio_sources_ui_[idx].Set("group_id", ombra::JsonValue::MakeStr(id));
@@ -5170,7 +5313,7 @@ void SettingsScreen::BuildAudioPage() {
             }});
         }
         if (audio_per_app_mode_) {
-            items.push_back({L"Add app to this track", [this, pick_app, first_id](const D2D1_RECT_F& at) {
+            items.push_back({ombra::Tr(L"Add app to this track"), [this, pick_app, first_id](const D2D1_RECT_F& at) {
                 const int idx = FindAudioSourceIndexById(first_id);
                 if (idx >= 0) pick_app(at, EnsureAudioGroup(idx));
             }});
@@ -5218,13 +5361,13 @@ void SettingsScreen::BuildAudioPage() {
                 // "only" keeps the menu, since there is no track to remove to leave it.
                 // Simple records Desktop whole whatever is saved (SelectActiveAudioSources).
                 if (audio_per_app_mode_ && mode == "all_except" && !target.empty())
-                    row->help = L"Leaving out " + display_name(target) + L".";
+                    row->help = ombra::TrF(L"Leaving out {0}.", {display_name(target)});
                 else if (audio_per_app_mode_ && mode == "only" && !target.empty())
-                    row->help = L"Recording only " + display_name(target) + L".";
+                    row->help = ombra::TrF(L"Recording only {0}.", {display_name(target)});
                 if (mode != "all_except" || !audio_per_app_mode_) {
                     static const char* const kModeValues[] = {"all", "game_only"};
                     auto sel = std::make_shared<SelectControl>();
-                    sel->options = {L"All desktop audio", L"Only the detected game"};
+                    sel->options = {ombra::Tr(L"All desktop audio"), ombra::Tr(L"Only the detected game")};
                     sel->selected = mode == "game_only" ? 1 : 0;
                     sel->width_dip = 170.0f;
                     sel->on_change = [this, id](int k) {
@@ -5254,7 +5397,7 @@ void SettingsScreen::BuildAudioPage() {
                     const bool follows_default = cur.empty() || cur == "default";
                     for (size_t di = 0; di < devices.size(); ++di) {
                         const auto& d = devices[di];
-                        sel->options.push_back((d.is_default ? L"Default: " : L"") + Utf8ToWide(d.name));
+                        sel->options.push_back((d.is_default ? ombra::Tr(L"Default: ") : L"") + Utf8ToWide(d.name));
                         if (d.id == cur || (follows_default && d.is_default)) sel->selected = static_cast<int>(di);
                     }
                     sel->tooltip = sel->options[static_cast<size_t>(sel->selected)];
@@ -5276,7 +5419,7 @@ void SettingsScreen::BuildAudioPage() {
                 gain->value = std::round(g && g->type == ombra::JsonValue::Type::Number ? g->num : 0.0);
                 gain->min = kGainDbMin;
                 gain->max = kGainDbMax;
-                gain->unit = L"dB";
+                gain->unit = ombra::Tr(L"dB");
                 gain->on_change = [this, id](double v) {
                     const int idx = FindAudioSourceIndexById(id);
                     if (idx < 0) return;
@@ -5289,7 +5432,7 @@ void SettingsScreen::BuildAudioPage() {
                 // Before the switch, so every switch keeps the right edge.
                 auto remove = std::make_shared<IconButtonControl>();
                 remove->glyph = IconButtonControl::Glyph::Remove;
-                remove->tooltip = L"Remove";
+                remove->tooltip = ombra::Tr(L"Remove");
                 remove->on_click = [this, id, primary_id, str_field] {
                     const int idx = FindAudioSourceIndexById(id);
                     if (idx < 0) return;
@@ -5351,19 +5494,19 @@ void SettingsScreen::BuildAudioPage() {
         }) > 0;
         if (!alone && !(live_drag && desktop_excluding)) {
             audio_drop_slot_ = std::make_shared<DropSlot>();
-            audio_drop_slot_->label = L"Drop here for its own track";
+            audio_drop_slot_->label = ombra::Tr(L"Drop here for its own track");
             sec.AddRow(audio_drop_slot_);
         }
     }
 
     if (!live_only.empty()) {
         auto card = std::make_shared<CardContainer>();
-        card->title = L"Playing now";
-        card->help = desktop_excluding
+        card->title = ombra::Tr(L"Playing now");
+        card->help = ombra::Tr(desktop_excluding
             ? L"Apps making sound that aren't on a track. Desktop already leaves one app out (a Windows limit): "
               L"remove that app's track to give another its own."
             : L"Apps making sound that aren't on a track. \"Own track\" also leaves the app out of Desktop "
-              L"(one app at a time, a Windows limit).";
+              L"(one app at a time, a Windows limit).");
         for (const std::string& exe : live_only) {
             const std::string id = "live:" + exe;
             auto row = std::make_shared<SettingRow>();
@@ -5373,12 +5516,12 @@ void SettingsScreen::BuildAudioPage() {
             row->lifted = dragging_audio_ && drag_audio_id_ == id;
             row->on_grip = [this, id] { StartAudioDrag(id); };
             auto own = std::make_shared<ButtonControl>();
-            own->label = L"Own track";
+            own->label = ombra::Tr(L"Own track");
             own->in_row = true;
             own->enabled = !desktop_excluding;
             own->on_click = [this, exe] { PopOutAudioApp(exe); };
             auto mix = std::make_shared<ButtonControl>();
-            mix->label = L"Mix into\x2026";
+            mix->label = ombra::Tr(L"Mix into\x2026");
             mix->in_row = true;
             ButtonControl* mix_raw = mix.get();
             std::vector<std::pair<std::wstring, std::string>> targets;  // title, a member id
@@ -5402,7 +5545,7 @@ void SettingsScreen::BuildAudioPage() {
     // --- Saved audio: what every saved clip's audio is made of.
     {
         auto card = std::make_shared<CardContainer>();
-        card->title = L"Saved audio";
+        card->title = ombra::Tr(L"Saved audio");
         if (const FieldSpec* spec = FindSpecIn(specs_, "audio.full_mix_track")) {
             const auto* v = EffectiveConfigValue(spec->key);
             auto sw = std::make_shared<SwitchControl>();
@@ -5412,15 +5555,15 @@ void SettingsScreen::BuildAudioPage() {
             sw->on_change = [this, s](bool on) { ApplySettingChange(s, ombra::JsonValue::MakeBool(on)); };
             controls_by_key_[spec->key] = sw;
             auto row = std::make_shared<SettingRow>();
-            row->title = L"Combined track";
-            row->help = L"Also save every source mixed into one extra track, for a quick upload.";
+            row->title = ombra::Tr(L"Combined track");
+            row->help = ombra::Tr(L"Also save every source mixed into one extra track, for a quick upload.");
             row->controls = {sw};
             card->rows.push_back(row);
         }
         if (const FieldSpec* spec = FindSpecIn(specs_, "audio.bitrate_kbps")) {
             auto row = std::make_shared<SettingRow>();
-            row->title = L"Bitrate";
-            row->help = L"Kbps, per track.";
+            row->title = ombra::Tr(L"Bitrate");
+            row->help = ombra::Tr(L"Kbps, per track.");
             row->controls = {MakeSegmented(*spec, [](const std::string& v) { return Utf8ToWide(v); })};
             card->rows.push_back(row);
         }
@@ -5437,13 +5580,13 @@ void SettingsScreen::StatusNote(const std::string& id, bool enabled, SettingRow*
     if (!enabled) st = AudioSourceStatus::Off;
     row->note_tone = Tone::Neutral;
     switch (st) {
-        case AudioSourceStatus::Live:    row->note = L"Live"; row->note_tone = Tone::Good; break;
-        case AudioSourceStatus::Quiet:   row->note = L"Quiet"; break;
-        case AudioSourceStatus::Waiting: row->note = L"Not running"; break;
-        case AudioSourceStatus::NoGame:  row->note = L"No game running"; break;
-        case AudioSourceStatus::Failed:  row->note = L"Can't capture"; row->note_tone = Tone::Error; break;
-        case AudioSourceStatus::Off:     row->note = L"Off"; break;
-        case AudioSourceStatus::Paused:  row->note = L"Paused"; break;
+        case AudioSourceStatus::Live:    row->note = ombra::Tr(L"Live"); row->note_tone = Tone::Good; break;
+        case AudioSourceStatus::Quiet:   row->note = ombra::Tr(L"Quiet"); break;
+        case AudioSourceStatus::Waiting: row->note = ombra::Tr(L"Not running"); break;
+        case AudioSourceStatus::NoGame:  row->note = ombra::Tr(L"No game running"); break;
+        case AudioSourceStatus::Failed:  row->note = ombra::Tr(L"Can't capture"); row->note_tone = Tone::Error; break;
+        case AudioSourceStatus::Off:     row->note = ombra::Tr(L"Off"); break;
+        case AudioSourceStatus::Paused:  row->note = ombra::Tr(L"Paused"); break;
         case AudioSourceStatus::None:    row->note.clear(); break;
     }
 }
@@ -5672,14 +5815,14 @@ void SettingsScreen::SaveAll() {
                 } else if (resp) {
                     ombra::Log::Warn("set_config (batch) rejected: %s", error.c_str());
                     if (error.empty()) {
-                        save_error_ = L"The engine refused these settings.";
+                        save_error_ = ombra::Tr(L"The engine refused these settings.");
                     } else {
                         save_error_ = Utf8ToWide(error);
                         save_error_[0] = static_cast<wchar_t>(towupper(save_error_[0]));
                     }
                 } else {
                     ombra::Log::Warn("set_config (batch): no response from engine (unreachable?)");
-                    save_error_ = L"The engine didn't answer. Your changes are still here, so try Save again.";
+                    save_error_ = ombra::Tr(L"The engine didn't answer. Your changes are still here, so try Save again.");
                 }
                 // An edit put back to the saved value during the round trip leaves staging only now,
                 // against the value this reply settled.
@@ -5706,7 +5849,7 @@ void SettingsScreen::SaveAll() {
         // declining a Save must leave every staged edit exactly as it was (SaveAudioSources' own
         // "no on_cancel" precedent, screens.cpp), not discard it. The user can still hit Discard
         // separately.
-        host_->ShowModal(L"Reallocate Replay Buffer", msg, /*is_danger=*/true, do_save, nullptr);
+        host_->ShowModal(ombra::Tr(L"Reallocate Replay Buffer"), ombra::Tr(msg), /*is_danger=*/true, do_save, nullptr);
     } else {
         do_save();
     }
@@ -5799,9 +5942,9 @@ void SettingsScreen::Layout(const D2D1_RECT_F& bounds, float dpi_scale) {
     save_bar_.visible = HasPendingChanges();
     if (save_bar_.visible) {
         save_bar_.failed = !save_error_.empty();
-        save_bar_.title = save_bar_.failed ? L"Couldn't save" : L"Unsaved changes";
+        save_bar_.title = ombra::Tr(save_bar_.failed ? L"Couldn't save" : L"Unsaved changes");
         save_bar_.detail = save_bar_.failed ? save_error_
-                         : pending_worst_apply_ == ApplyKind::Realloc ? L"Saving reallocates the replay buffer." : L"";
+                         : pending_worst_apply_ == ApplyKind::Realloc ? ombra::Tr(L"Saving reallocates the replay buffer.") : L"";
         const float bh = save_bar_.Measure(LayoutConstraints::Available(edge - col.left), ctx).height;
         save_bar_.Arrange(D2D1::RectF(col.left, col.bottom - bh, edge, col.bottom), ctx);
         col.bottom -= bh + space;

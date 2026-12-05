@@ -85,7 +85,7 @@ TEST_CASE("config: a hotkey patch is canonicalised, and a bad or duplicate one i
     Config cfg;
     REQUIRE(cfg.hotkeys_save_replay == "Alt+F10");
 
-    // Toggle's default is Alt+F9: an invalid Toggle goes back to it, so Save can't keep it too.
+    // An invalid Toggle goes back to its default, so Save can't take that default too.
     {
         Config clash;
         const std::string toggle = clash.hotkeys_toggle_buffer, save = clash.hotkeys_save_replay;
@@ -112,12 +112,22 @@ TEST_CASE("config: a hotkey patch is canonicalised, and a bad or duplicate one i
 
     // A swap in one patch is fine: the result has no duplicate.
     JsonValue swap = JsonValue::MakeObject();
-    swap.Set("hotkeys.screenshot", JsonValue::MakeStr("Alt+F9"));
+    swap.Set("hotkeys.screenshot", JsonValue::MakeStr("Alt+Shift+F10"));
     swap.Set("hotkeys.toggle_buffer", JsonValue::MakeStr("Alt+F1"));
     r = ApplyConfigPatch(cfg, swap);
     CHECK(r.rejected.empty());
-    CHECK(cfg.hotkeys_screenshot == "Alt+F9");
+    CHECK(cfg.hotkeys_screenshot == "Alt+Shift+F10");
     CHECK(cfg.hotkeys_toggle_buffer == "Alt+F1");
+}
+
+TEST_CASE("config: a config from before hotkeys.record keeps Alt+F9 for Record") {
+    // Older builds saved toggle_buffer = Alt+F9, which is now Record's default (ShadowPlay's keys).
+    Config cfg;
+    REQUIRE(cfg.hotkeys_record == "Alt+F9");
+    const auto r = ApplyConfigPatch(cfg, Patch("hotkeys.toggle_buffer", "Alt+F9"));
+    CHECK(Rejected(r, "hotkeys.toggle_buffer"));
+    CHECK(cfg.hotkeys_record == "Alt+F9");
+    CHECK(cfg.hotkeys_toggle_buffer == "Alt+Shift+F10");
 }
 
 namespace {
