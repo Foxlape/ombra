@@ -99,14 +99,12 @@ public:
     // Creates the device on `adapter` (the encode adapter's LUID) and kSlots BGRA stage textures at
     // even dimensions.
     // Returns false only for a retryable "target not there yet" (strict window mode); every other
-    // failure still die()s here -- correct only at startup (the "fatal at startup"
-    // bucket). Use TryOpen() below for anything running after startup.
+    // failure die()s here. For tools and tests: the engine always uses TryOpen().
     virtual bool Open(bool capture_cursor, const CaptureTarget& target, const LUID& adapter) = 0;
     // Non-fatal counterpart, mirroring IVideoEncoder::TryOpen (encoder.h): every Open() failure
-    // that would otherwise die() instead returns false with FaultReason() set. The one routine
-    // "target not found" case (strict window mode) still returns false with FaultReason() left
-    // empty -- PipelineSupervisor::BuildGeneration tells the two apart by that emptiness, same as
-    // it already does for the encoder half.
+    // that would otherwise die() instead returns false with FaultReason() set. The routine waits
+    // stay apart from faults: a strict window target not found (or minimized) leaves FaultReason()
+    // empty, and no display showing the monitor sets WaitingForDisplay().
     virtual bool TryOpen(bool capture_cursor, const CaptureTarget& target, const LUID& adapter) = 0;
     // Meaningful only right after a false return from Open()/TryOpen(); see TryOpen's comment on
     // the empty-string convention for the routine "not found" case.
@@ -115,6 +113,10 @@ public:
     // nothing was opened. WGC sizes a minimized window to its title bar (160x28), below what the
     // hardware encoders accept, so the caller waits for it to be restored.
     virtual bool DeclinedMinimized() const { return false; }
+    // After a false return from TryOpen(): the monitor to record is shown by no display (none is active yet, as at
+    // sign-in right after boot), so nothing was opened. FaultReason() says what WGC answered. The
+    // caller waits for a display instead of counting it as a fault.
+    virtual bool WaitingForDisplay() const { return false; }
     // Frames begin landing in stage slots asynchronously from here on.
     virtual void StartCapture() = 0;
     virtual void Close()        = 0;

@@ -62,7 +62,7 @@ std::string StripDisplayDevicePrefixLocal(const std::string& device) {
 // Resolves a \\.\DISPLAYn-style device name (or the literal "primary") to a
 // live HMONITOR. "primary" makes exactly the one MonitorFromPoint() call the single-monitor
 // path already made — no extra OS calls for the common (single-monitor) case.
-HMONITOR ResolveMonitorByDevice(const std::string& device) {
+HMONITOR ResolveMonitorByDevice(const std::string& device, bool log_missing = true) {
     if (device.empty() || device == "primary")
         return MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
 
@@ -86,7 +86,7 @@ HMONITOR ResolveMonitorByDevice(const std::string& device) {
         reinterpret_cast<LPARAM>(&ctx));
 
     if (ctx.found) return ctx.found;
-    Log::Warn("capture target: monitor device \"%s\" not found -- using primary", device.c_str());
+    if (log_missing) Log::Warn("capture target: monitor device \"%s\" not found -- using primary", device.c_str());
     return MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
 }
 
@@ -431,27 +431,58 @@ bool Capture::TryOpen(bool capture_cursor, const CaptureTarget& target, const LU
 // Open() itself. Named CAPTURE_-prefixed rather than reusing encoder.cpp's OMBRA_OPEN_FAIL name:
 // different translation units so it compiles either way, but a future header consolidation of
 // these two open-failure macro pairs shouldn't have to rename one out from under the other.
-#define CAPTURE_OPEN_FAIL(msg)                                           \
-    do {                                                                 \
-        if (!nonfatal_open_) die(msg);                                   \
-        fault_reason_ = (msg);                                           \
-        Log::Warn("capture open failed  %s", (msg));                   \
-        return false;                                                    \
-    } while (0)
+#define CAPTURE_OPEN_FAIL(msg) return FailOpen(msg)
 
 #define CAPTURE_HR_OPEN(expr)                                            \
     do {                                                                 \
         HRESULT hr_ = (expr);                                            \
-        if (FAILED(hr_)) {                                               \
-            if (!nonfatal_open_) die_hr(#expr, hr_);                     \
-            char hrbuf_[16];                                             \
-            std::snprintf(hrbuf_, sizeof(hrbuf_), "0x%08lX",              \
-                          static_cast<unsigned long>(hr_));               \
-            fault_reason_ = std::string(#expr) + "  hr=" + hrbuf_;       \
-            Log::Warn("capture open failed  %s  hr=%s", #expr, hrbuf_); \
-            return false;                                                \
-        }                                                                \
+        if (FAILED(hr_)) return FailOpen(HrReason(#expr, hr_));          \
     } while (0)
+
+namespace {
+std::string HrReason(const char* what, HRESULT hr) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "0x%08lX", static_cast<unsigned long>(hr));
+    return std::string(what) + "  hr=" + buf;
+}
+}  // namespace
+
+bool Capture::FailOpen(const std::string& reason) {
+    if (!nonfatal_open_) die(reason.c_str());
+    fault_reason_ = reason;
+    Log::Warn("capture open failed  %s", reason.c_str());
+    return false;
+}
+
+bool MonitorHasDxgiOutput(HMONITOR monitor) {
+    winrt::com_ptr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())))) return true;
+    // Any answer other than "no more" is unknown, and unknown is "shown" (see the header).
+    for (UINT i = 0;; ++i) {
+        winrt::com_ptr<IDXGIAdapter1> adapter;
+        HRESULT hr = factory->EnumAdapters1(i, adapter.put());
+        if (hr == DXGI_ERROR_NOT_FOUND) return false;
+        if (FAILED(hr)) return true;
+        for (UINT j = 0;; ++j) {
+            winrt::com_ptr<IDXGIOutput> output;
+            hr = adapter->EnumOutputs(j, output.put());
+            if (hr == DXGI_ERROR_NOT_FOUND) break;
+            if (FAILED(hr)) return true;
+            DXGI_OUTPUT_DESC desc{};
+            if (FAILED(output->GetDesc(&desc)) || desc.Monitor == monitor) return true;
+        }
+    }
+}
+
+bool DisplayShowsMonitor(const std::string& device) {
+    return MonitorHasDxgiOutput(ResolveMonitorByDevice(device, /*log_missing=*/false));
+}
+
+int ActiveDisplayPaths() {
+    UINT32 paths = 0, modes = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &paths, &modes) != ERROR_SUCCESS) return -1;
+    return static_cast<int>(paths);
+}
 
 bool Capture::Open(bool capture_cursor, const CaptureTarget& target, const LUID& adapter) {
     if (!wgc::GraphicsCaptureSession::IsSupported())
@@ -498,17 +529,9 @@ bool Capture::Open(bool capture_cursor, const CaptureTarget& target, const LUID&
     }
     HMONITOR target_monitor = use_window ? nullptr : ResolveMonitorByDevice(target.monitor_device);
 
-    // The encode adapter, not the default one: the encoder reads these stage textures directly, so
-    // they have to live on its device. On a hybrid laptop the default adapter is often the other GPU.
-    std::string device_error;
-    if (!CreateD3D11DeviceOnAdapter(adapter, device_, context_, device_error))
-        CAPTURE_OPEN_FAIL(device_error.c_str());
-    // OnFrameArrived copies on a WGC pool thread under context_mutex_, but NVENC maps the stage
-    // textures on the pacer thread through the same immediate context without that mutex. The
-    // WinRT device wrapper below does not turn protection on (ombra-tests --gpu checks it); a
-    // synthetic source racing NVENC this way deadlocked in the first encode.
-    device_.as<ID3D11Multithread>()->SetMultithreadProtected(TRUE);
-
+    // The capture item comes before the device for the same reason: while no display is active the
+    // supervisor retries every second, and a failed item costs no GPU work.
+    waiting_for_display_ = false;
     auto interop =
         winrt::get_activation_factory<wgc::GraphicsCaptureItem>().as<IGraphicsCaptureItemInterop>();
     if (use_window) {
@@ -527,9 +550,31 @@ bool Capture::Open(bool capture_cursor, const CaptureTarget& target, const LUID&
         }
     }
     if (!use_window) {
-        CAPTURE_HR_OPEN(interop->CreateForMonitor(target_monitor, winrt::guid_of<wgc::GraphicsCaptureItem>(),
-                                           winrt::put_abi(item_)));
+        const HRESULT hr = interop->CreateForMonitor(target_monitor, winrt::guid_of<wgc::GraphicsCaptureItem>(),
+                                                     winrt::put_abi(item_));
+        if (FAILED(hr)) {
+            // An engine started at sign-in was refused the primary monitor (E_INVALIDARG) while no
+            // GPU output showed it yet. TryOpen treats that as a wait, not a fault: the supervisor
+            // logs it once and retries. A monitor some output does show is a real failure.
+            if (nonfatal_open_ && !MonitorHasDxgiOutput(target_monitor)) {
+                waiting_for_display_ = true;
+                fault_reason_        = HrReason("CreateForMonitor", hr);
+                return false;
+            }
+            return FailOpen(HrReason("CreateForMonitor", hr));
+        }
     }
+
+    // The encode adapter, not the default one: the encoder reads these stage textures directly, so
+    // they have to live on its device. On a hybrid laptop the default adapter is often the other GPU.
+    std::string device_error;
+    if (!CreateD3D11DeviceOnAdapter(adapter, device_, context_, device_error))
+        CAPTURE_OPEN_FAIL(device_error);
+    // OnFrameArrived copies on a WGC pool thread under context_mutex_, but NVENC maps the stage
+    // textures on the pacer thread through the same immediate context without that mutex. The
+    // WinRT device wrapper below does not turn protection on (ombra-tests --gpu checks it); a
+    // synthetic source racing NVENC this way deadlocked in the first encode.
+    device_.as<ID3D11Multithread>()->SetMultithreadProtected(TRUE);
     // Only set once use_window is final (the CreateForWindow-failure fallback above
     // can still flip it back to false after target_hwnd was resolved).
     target_hwnd_ = use_window ? target_hwnd : nullptr;

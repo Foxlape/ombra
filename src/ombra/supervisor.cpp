@@ -4,7 +4,6 @@
 #include "ombra/capture.h"
 #include "ombra/crash.h"
 #include "ombra/crash_upload.h"
-#include "ombra/die.h"
 #include "ombra/log.h"
 #include "ombra/telemetry.h"
 #include "ombra/util.h"
@@ -69,10 +68,16 @@ PipelineSupervisor::~PipelineSupervisor() {
 
 void PipelineSupervisor::Start(AuCallback cb, bool initial_armed) {
     cb_ = std::move(cb);
-    // Fatal-at-startup validation always runs, armed or not (advisor review): a machine with no
-    // usable NVENC should refuse to start loudly regardless of which mode it was
-    // launched in, not wait for the first game to arm before finding out.
-    BuildGeneration(/*fatal_open=*/true);
+    // The first build runs armed or not, so when capture opens, an encoder that can't open at all
+    // (not even x264) stops the engine at launch instead of when the first game arms. A capture that can't open yet
+    // doesn't: the engine starts at sign-in, often before any display is lit, so the watchdog
+    // retries it like any rebuild.
+    try {
+        BuildGeneration(/*fatal_open=*/true);
+    } catch (winrt::hresult_error const& e) {
+        Log::Warn("pipeline startup build threw 0x%08lX %ls -- retrying",
+                  static_cast<unsigned long>(static_cast<HRESULT>(e.code())), e.message().c_str());
+    }
     if (!initial_armed) {
         // Nothing has been appended to this generation yet, so there is nothing to preserve —
         // tear it straight back down and leave the watchdog to build the real one on SetArmed(true).
@@ -107,13 +112,9 @@ void PipelineSupervisor::Stop() {
 // Note: BuildGeneration() can leave *this* function throwing winrt::hresult_error to its caller
 // (some WGC calls throw rather than returning an HRESULT) -- every caller below catches it.
 //
-// Half of the die()-on-rebuild gap is closed: Encoder::Open() now has a
-// non-fatal counterpart (Encoder::TryOpen) and every rebuild uses it, so an encoder that will not
-// initialize at the current size no longer exits the process -- it fails the build and the backoff
-// loop retries. Capture now has the same split (Capture::TryOpen, capture.h/.cpp): a rebuild
-// (fatal_open=false) uses it, so an adapter/driver fault during a fault rebuild retries on the
-// same backoff instead of taking the process down. Startup (fatal_open=true) keeps Open()'s fatal
-// behaviour -- a machine with no usable NVIDIA adapter should still refuse to start loudly.
+// Capture always opens with TryOpen: a capture that won't open fails the build and the backoff loop
+// retries, at startup too. fatal_open only decides the encoder: at startup the hardware encoder is
+// still tried (TryOpen) and falls back to x264, whose Open() dies if even it can't start.
 
 void PipelineSupervisor::SetGameGpu(std::optional<LUID> luid) {
     std::lock_guard<std::mutex> lock(game_gpu_mutex_);
@@ -253,7 +254,7 @@ bool PipelineSupervisor::ReturnToPickedAdapter(int& backoff_index) {
 }
 
 bool PipelineSupervisor::BuildGeneration(bool fatal_open) {
-    last_build_target_missing_ = false;
+    last_build_wait_ = TargetWait::None;
     // Re-resolved every build: an adapter that disappeared since the last one (MUX switch, driver
     // reset) falls back to auto here rather than failing forever.
     // Auto and the CPU target follow the monitor being recorded (ResolveAdapter).
@@ -263,7 +264,7 @@ bool PipelineSupervisor::BuildGeneration(bool fatal_open) {
         next_build_adapter_ ? std::exchange(next_build_adapter_, std::nullopt) : ResolveAdapter(target, skip);
     if (!adapter) {
         // Not even a software adapter: nothing can capture, so the CPU encoder can't help either.
-        if (fatal_open) die("no display adapter to capture on");
+        // Retried like any failed build.
         Log::Warn("pipeline build: no display adapter to capture on");
         return false;
     }
@@ -280,13 +281,21 @@ bool PipelineSupervisor::BuildGeneration(bool fatal_open) {
     std::unique_ptr<ICaptureSource> capture =
         capture_factory_ ? capture_factory_() : std::make_unique<Capture>();
     const bool opened_with_cursor = capture_cursor_.load();
-    const bool capture_opened =
-        fatal_open ? capture->Open(opened_with_cursor, EffectiveTarget(), adapter->luid)
-                   : capture->TryOpen(opened_with_cursor, EffectiveTarget(), adapter->luid);
-    if (!capture_opened) {
+    if (!capture->TryOpen(opened_with_cursor, EffectiveTarget(), adapter->luid)) {
+        if (capture->WaitingForDisplay()) {
+            if (target_wait_logged_ != TargetWait::NoDisplay) {
+                Log::Info("pipeline build: no display shows the monitor to record (%s, %d active display paths, "
+                          "up %llus) -- checking every second",
+                          capture->FaultReason().c_str(), ActiveDisplayPaths(),
+                          static_cast<unsigned long long>(GetTickCount64() / 1000));
+                target_wait_logged_ = TargetWait::NoDisplay;
+            }
+            last_build_wait_ = TargetWait::NoDisplay;
+            return false;
+        }
         if (!capture->FaultReason().empty()) {
-            // A real fault (TryOpen only -- Open() would have died instead): log it the same way
-            // the encoder-open-failed branch below does, and let the caller's backoff retry.
+            // A real fault: log it the same way the encoder-open-failed branch below does, and let
+            // the caller's backoff retry.
             Log::Warn("pipeline build: capture open failed -- %s", capture->FaultReason().c_str());
             return false;
         }
@@ -300,7 +309,7 @@ bool PipelineSupervisor::BuildGeneration(bool fatal_open) {
                           : "pipeline build: capture target not running -- checking every second");
             target_wait_logged_ = wait;
         }
-        last_build_target_missing_ = true;
+        last_build_wait_ = wait;
         return false;
     }
     target_wait_logged_ = TargetWait::None;
@@ -769,15 +778,21 @@ bool PipelineSupervisor::RebuildWithBackoff(int attempt, int& backoff_index) {
     // The fault that began this outage, if one did (not a window switch or a reconfigure).
     const FaultInfo cause = std::exchange(outage_fault_, {});
     bool           reported_down = false;
+    constexpr auto kDisplayWaitReport    = std::chrono::seconds(60);
+    bool           reported_display_wait = false;
+    constexpr auto kDisplayWaitBuild       = std::chrono::seconds(30);
+    auto           last_display_wait_build = down_since;
     auto down_seconds = [&] {
         return static_cast<long long>(
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - down_since).count());
     };
     for (;;) {
-        // A strict window target that isn't running is polled, not backed off (see
-        // last_build_target_missing_), and quietly: BuildGeneration logged it once.
-        const bool polling_for_target = last_build_target_missing_;
-        // Waiting for a window that isn't open is the user's choice of target, not a failure.
+        // A wait is polled, not backed off (see last_build_wait_), and quietly: BuildGeneration
+        // logged it once.
+        const TargetWait wait               = last_build_wait_;
+        const bool       polling_for_target = wait != TargetWait::None;
+        // Waiting for a window that isn't open is the user's choice of target, and waiting for a
+        // display is nothing to record yet: neither is a failure.
         if (!reported_down && !polling_for_target && std::chrono::steady_clock::now() - down_since >= kDownIsLoss) {
             Log::Error("pipeline  recording has been down %llds and rebuilds keep failing -- still retrying",
                        down_seconds());
@@ -789,6 +804,22 @@ bool PipelineSupervisor::RebuildWithBackoff(int attempt, int& backoff_index) {
                                       cause.code.empty() ? std::string("rebuilds_failing") : "down:" + cause.code,
                                       BackendName(CurrentEncodeAdapter().backend), "recording down, rebuilds failing",
                                       std::nullopt, {{"down_seconds", std::to_string(down_seconds())}});
+        }
+        // A display wait is told apart from a fault by DXGI showing no output for the monitor. If
+        // Windows has active display paths all the while, that guess may be wrong (a display DXGI
+        // doesn't list): report it once so it can't hide forever.
+        if (wait == TargetWait::NoDisplay && !reported_display_wait &&
+            std::chrono::steady_clock::now() - down_since >= kDisplayWaitReport) {
+            if (const int paths = ActiveDisplayPaths(); paths > 0) {
+                reported_display_wait = true;
+                Log::Error("pipeline  no capturable display for %llds though %d display paths are active -- still waiting",
+                           down_seconds(), paths);
+                crash_upload::ReportError(crash_upload::ErrorKind::Capture, "display_wait",
+                                          BackendName(CurrentEncodeAdapter().backend),
+                                          "no capturable display while displays are active", std::nullopt,
+                                          {{"down_seconds", std::to_string(down_seconds())},
+                                           {"active_paths", std::to_string(paths)}});
+            }
         }
         const int  backoff_sec        = polling_for_target ? 1 : kBackoffSeconds[backoff_index];
         if (!polling_for_target) Log::Info("pipeline rebuild attempt=%d backing off %ds", attempt, backoff_sec);
@@ -827,9 +858,18 @@ bool PipelineSupervisor::RebuildWithBackoff(int attempt, int& backoff_index) {
             return false;
         }
 
-        // Waiting on a window: look before building, so a target that stays closed or minimized
-        // costs one window snapshot a second, not an adapter enumeration.
-        if (polling_for_target) {
+        // Waiting: look before building, so a target that stays closed or minimized costs one
+        // window snapshot a second, and a display that stays dark one walk of DXGI's outputs, not
+        // an adapter resolve.
+        // The display probe is a guess about WGC's answer, so a full build still runs every
+        // kDisplayWaitBuild: a wrong guess costs a delay, never the session.
+        if (wait == TargetWait::NoDisplay) {
+            const auto now = std::chrono::steady_clock::now();
+            if (!(display_probe_ ? display_probe_() : DisplayShowsMonitor(EffectiveTarget().monitor_device)) &&
+                now - last_display_wait_build < kDisplayWaitBuild)
+                continue;
+            last_display_wait_build = now;
+        } else if (polling_for_target) {
             const std::vector<WindowCandidate> windows = SnapshotTargetWindows();
             const int pick = ChooseTargetWindow(EffectiveTarget().window, windows, 0);
             if (pick < 0 || windows[static_cast<size_t>(pick)].minimized) continue;

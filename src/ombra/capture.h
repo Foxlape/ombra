@@ -99,6 +99,17 @@ ThumbnailResult CaptureMonitorThumbnailToPng(const std::string& device, uint32_t
 // A \\.\DISPLAYn device name, or "primary", as a live HMONITOR (null when it is gone).
 HMONITOR MonitorForDevice(const std::string& device);
 
+// Whether an output of some DXGI adapter shows `monitor`. Seen false for the primary monitor of an
+// engine started at sign-in, whose CreateForMonitor then failed with E_INVALIDARG, as it does for
+// any monitor handle no output shows (capture_gpu_tests). True when DXGI can't be asked, so an
+// unknown answer is never taken for "no display".
+bool MonitorHasDxgiOutput(HMONITOR monitor);
+// MonitorHasDxgiOutput for a capture.monitors entry, resolved without logging a missing device
+// (polled every second while the supervisor waits for a display).
+bool DisplayShowsMonitor(const std::string& device);
+// Active display paths (QueryDisplayConfig), or -1 if Windows won't say. For the log only.
+int ActiveDisplayPaths();
+
 // The production ICaptureSource: Windows Graphics Capture into kSlots stage textures.
 class Capture : public ICaptureSource {
 public:
@@ -177,6 +188,7 @@ public:
     bool IsTargetMinimized() const { return target_hwnd_ && IsIconic(target_hwnd_); }
     uint64_t TargetWindowId() const override { return reinterpret_cast<uint64_t>(target_hwnd_); }
     bool DeclinedMinimized() const { return declined_minimized_; }
+    bool WaitingForDisplay() const { return waiting_for_display_; }
 
     // For the screenshot test (capture_gpu_tests.cpp): fills slot 0 with a solid colour instead of capturing. Must be called before
     // StartCapture().
@@ -316,7 +328,11 @@ private:
     // this class watching the handle live). IsIconic() is cheap enough to call every watchdog poll
     // (200ms) with no caching needed.
     HWND target_hwnd_ = nullptr;
-    bool declined_minimized_ = false;  // the last Open's answer; see DeclinedMinimized
+    bool declined_minimized_  = false;  // the last Open's answer; see DeclinedMinimized
+    bool waiting_for_display_ = false;  // the last Open's answer; see WaitingForDisplay
+
+    // Open()'s failure path: die()s from Open, records FaultReason and returns false from TryOpen.
+    bool FailOpen(const std::string& reason);
 
     bool        nonfatal_open_ = false;  // set by TryOpen
     std::string fault_reason_;

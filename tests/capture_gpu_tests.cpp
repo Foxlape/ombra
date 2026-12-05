@@ -14,7 +14,10 @@
 #include "ombra/util.h"
 
 #include <winrt/base.h>
+#include <winrt/Windows.Graphics.Capture.h>
+#include <windows.graphics.capture.interop.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -32,6 +35,32 @@ void CheckPngSize(const std::wstring& path, uint32_t width, uint32_t height) {
 }
 
 }  // namespace
+
+// Capture::Open tells "no display shows this monitor yet" (a wait) from a real failure by DXGI's
+// outputs. The lit primary must count as shown, or the engine would wait forever; a monitor handle
+// no output shows must not, and WGC must refuse it the way it did at sign-in (E_INVALIDARG).
+TEST_CASE("gpu: a monitor no display output shows is told apart from the lit primary" * doctest::test_suite("gpu")) {
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    CHECK(DisplayShowsMonitor("primary"));
+    CHECK(ActiveDisplayPaths() > 0);
+    const HMONITOR unshown = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(0x0BADF00D));
+    CHECK_FALSE(MonitorHasDxgiOutput(unshown));
+    CHECK_FALSE(MonitorHasDxgiOutput(nullptr));
+
+    auto interop = winrt::get_activation_factory<winrt::Windows::Graphics::Capture::GraphicsCaptureItem>()
+                       .as<IGraphicsCaptureItemInterop>();
+    winrt::Windows::Graphics::Capture::GraphicsCaptureItem item{nullptr};
+    const HRESULT hr = interop->CreateForMonitor(
+        unshown, winrt::guid_of<winrt::Windows::Graphics::Capture::GraphicsCaptureItem>(), winrt::put_abi(item));
+    CHECK(hr == E_INVALIDARG);
+
+    // The wait polls this once a second.
+    constexpr int kRuns = 50;
+    const auto    t0    = std::chrono::steady_clock::now();
+    for (int i = 0; i < kRuns; ++i) (void)DisplayShowsMonitor("primary");
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / kRuns;
+    MESSAGE("DisplayShowsMonitor(primary): " << ms << " ms per call");
+}
 
 // This runs on the pacer: a refused readback must come back empty, not die() and take the engine.
 // A zero-size staging texture is a refusal any device gives; a real device reset takes the same path.

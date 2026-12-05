@@ -280,6 +280,61 @@ private:
     bool        minimized_;
 };
 
+// A monitor no display shows yet (sign-in right after boot): every open waits for a display. Once
+// `lit`, opens fail as a real fault, which is enough to see the supervisor try again. Counts which
+// open the supervisor used: Open() is the one that die()s in Capture.
+class DarkDisplayCapture final : public ICaptureSource {
+public:
+    struct Counts {
+        std::atomic<int>  try_opens{0}, fatal_opens{0};
+        std::atomic<bool> lit{false};
+    };
+    explicit DarkDisplayCapture(Counts& counts) : counts_(counts) {}
+    bool Open(bool, const CaptureTarget&, const LUID&) override {
+        ++counts_.fatal_opens;
+        return Answer();
+    }
+    bool TryOpen(bool, const CaptureTarget&, const LUID&) override {
+        ++counts_.try_opens;
+        return Answer();
+    }
+    const std::string& FaultReason() const override { return reason_; }
+    bool WaitingForDisplay() const override { return waiting_; }
+    void StartCapture() override {}
+    void Close() override {}
+    void SetCursorCaptureEnabled(bool) override {}
+    ID3D11Device* Device() const override { return nullptr; }
+    ID3D11Texture2D* SlotTexture(uint32_t) const override { return nullptr; }
+    uint32_t Width() const override { return 0; }
+    uint32_t Height() const override { return 0; }
+    SlotClaim ClaimSlotForEncoding() override { return {kNoSlot, 0}; }
+    void ReleaseEncodingSlot() override {}
+    bool HasFrame() const override { return false; }
+    bool SizeChanged() const override { return false; }
+    uint32_t PendingWidth() const override { return 0; }
+    uint32_t PendingHeight() const override { return 0; }
+    uint32_t PendingRevision() const override { return 0; }
+    bool IsTargetMinimized() const override { return false; }
+    bool Recreate(uint32_t, uint32_t) override { return false; }
+    bool IsHealthy() const override { return true; }
+    const char* HealthIssue() const override { return ""; }
+    void ReadSlotRegionBGRA(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, std::vector<uint8_t>&, uint32_t&) override {}
+    void ReleaseReadbackStaging() override {}
+    void TestInjectItemClosed() override {}
+    void TestInjectDeviceRemoved() override {}
+    void TestForceContentSize(uint32_t, uint32_t) override {}
+
+private:
+    bool Answer() {
+        waiting_ = !counts_.lit.load();
+        reason_  = waiting_ ? "CreateForMonitor  hr=0x80070057" : "test fault";
+        return false;
+    }
+    Counts&     counts_;
+    std::string reason_;
+    bool        waiting_ = false;
+};
+
 template <typename Pred>
 bool WaitFor(Pred pred, std::chrono::milliseconds limit) {
     const auto until = std::chrono::steady_clock::now() + limit;
@@ -313,6 +368,75 @@ TEST_CASE("supervisor: a disarm ends the wait for a closed One window program, s
     sup.SetArmed(false);
     CHECK(WaitFor([&] { return released.load(); }, std::chrono::seconds(4)));
     CHECK_FALSE(sup.Rebuilding());
+    sup.Stop();
+}
+
+TEST_CASE("supervisor: a monitor no display shows yet is waited for, at startup too") {
+    // An engine started at sign-in before any display was lit: CreateForMonitor refused the primary
+    // monitor with E_INVALIDARG, and the startup build's fatal Open() exited the engine for the day.
+    Ring video;
+    video.Init(1024 * 1024, 64 * 1024);
+    PipelineSupervisor sup(60, 10000, 2, &video, EncoderOptions{}, false, CaptureTarget{});
+    DarkDisplayCapture::Counts counts;
+    sup.SetCaptureFactory([&] { return std::make_unique<DarkDisplayCapture>(counts); });
+    std::atomic<int> probes{0};
+    sup.SetDisplayProbe([&] {
+        ++probes;
+        return counts.lit.load();
+    });
+    std::atomic<int> encoders{0};
+    sup.SetEncoderFactory([&](EncoderBackend) -> std::unique_ptr<IVideoEncoder> {
+        ++encoders;
+        return nullptr;
+    });
+
+    sup.Start([](const IVideoEncoder::AccessUnit&, const Tick&) {}, /*initial_armed=*/true);
+    CHECK(counts.fatal_opens.load() == 0);
+    REQUIRE(WaitFor([&] { return sup.Rebuilding() && probes.load() > 0; }, std::chrono::seconds(4)));
+    // While dark, each second costs the probe only: no capture open, no encoder.
+    const int opens_while_dark = counts.try_opens.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2200));
+    CHECK(probes.load() >= 2);
+    CHECK(counts.try_opens.load() == opens_while_dark);
+    CHECK(encoders.load() == 0);
+
+    counts.lit = true;
+    CHECK(WaitFor([&] { return counts.try_opens.load() > opens_while_dark; }, std::chrono::seconds(3)));
+    CHECK(counts.fatal_opens.load() == 0);
+    sup.Stop();
+}
+
+TEST_CASE("supervisor: a disarmed start with no display lit waits for the display once armed") {
+    // "The game" boots disarmed: the first build fails, Start tears down an empty generation, and
+    // the first arm has to wait for the display the same way.
+    Ring video;
+    video.Init(1024 * 1024, 64 * 1024);
+    PipelineSupervisor sup(60, 10000, 2, &video, EncoderOptions{}, false, CaptureTarget{});
+    DarkDisplayCapture::Counts counts;
+    sup.SetCaptureFactory([&] { return std::make_unique<DarkDisplayCapture>(counts); });
+    std::atomic<int> probes{0};
+    sup.SetDisplayProbe([&] {
+        ++probes;
+        return counts.lit.load();
+    });
+    sup.SetEncoderFactory([](EncoderBackend) -> std::unique_ptr<IVideoEncoder> { return nullptr; });
+
+    sup.Start([](const IVideoEncoder::AccessUnit&, const Tick&) {}, /*initial_armed=*/false);
+    CHECK(counts.fatal_opens.load() == 0);
+    CHECK(counts.try_opens.load() == 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    CHECK(counts.try_opens.load() == 1);  // disarmed: nothing is opened
+    CHECK(probes.load() == 0);
+
+    sup.SetArmed(true);
+    REQUIRE(WaitFor([&] { return probes.load() > 0; }, std::chrono::seconds(4)));
+    const int opens_while_dark = counts.try_opens.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    CHECK(counts.try_opens.load() == opens_while_dark);
+
+    counts.lit = true;
+    CHECK(WaitFor([&] { return counts.try_opens.load() > opens_while_dark; }, std::chrono::seconds(3)));
+    CHECK(counts.fatal_opens.load() == 0);
     sup.Stop();
 }
 

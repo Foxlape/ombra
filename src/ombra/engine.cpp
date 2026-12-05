@@ -1213,11 +1213,9 @@ int RunEngine(int argc, wchar_t** argv) {
         screenshot_ctx.job_cv.notify_one();
     });
 
-    // "game" boots the pipeline disarmed (arms once a fullscreen
-    // game is in the foreground) — Start()'s fatal-open validation still runs either way
-    // (supervisor.h's own comment), so a machine that can't record still refuses to start loudly
-    // under every mode. "desktop" is always armed. The "off" mode was removed as redundant
-    // with the Instant Replay toggle / set_armed pipe command.
+    // "game" boots the pipeline disarmed (arms once a fullscreen game is in the foreground);
+    // Start()'s first build runs either way (supervisor.h). "desktop" is always armed. The "off"
+    // mode was removed as redundant with the Instant Replay toggle / set_armed pipe command.
     const bool initial_armed = BufferController::InitialArmed(cfg.capture_mode, cfg.capture_target);
 
     // The audio hub is shared, so it sleeps only once every pipeline has released its ring (disarmed
@@ -1274,7 +1272,7 @@ int RunEngine(int argc, wchar_t** argv) {
             frames.fetch_add(1, std::memory_order_relaxed);
         },
         initial_armed);
-    // Every other monitor's pipeline runs the same fatal-at-startup validation (PipelineSupervisor::
+    // Every other monitor's pipeline runs the same first build (PipelineSupervisor::
     // Start's own contract) but isn't part of the tick_times/total_bytes/frames/keyframes
     // diagnostics above — those are pipeline[0]-only counters printed at shutdown, not a per-run
     // correctness signal (advisor review).

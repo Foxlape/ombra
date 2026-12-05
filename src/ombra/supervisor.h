@@ -67,24 +67,12 @@ public:
                         bool capture_cursor = true, const CaptureTarget& target = {});
     ~PipelineSupervisor();
 
-    // Opens the first generation (Capture::Open, Encoder::Open, RegisterSlot x kSlots,
-    // Pacer::Start) and starts the watchdog thread. Fatal-at-startup failures inside
-    // Capture::Open()/Encoder::Open() still die() — the other fatal-at-startup bucket, unchanged by
-    // this class; a machine with no NVENC-capable adapter should still refuse to start loudly.
-    // This validation happens unconditionally, even when `initial_armed` is false (advisor
-    // review): a machine that can't record should say so at startup, not silently
-    // wait for the first game to arm before discovering it. When `initial_armed` is false the
-    // freshly-validated generation is torn back down immediately (nothing was ever appended, so
-    // there is nothing to preserve) and the watchdog is left to build the real one on the first
-    // SetArmed(true).
-    // Exception: a strict target.mode == Window with no matching window found
-    // makes Capture::Open() return false *before* any GPU/adapter call — BuildGeneration() never
-    // reaches Encoder::Open() at all, so this fatal validation doesn't run yet, and Start() quietly
-    // leaves the watchdog to retry on backoff until the target appears. That's intentional (a
-    // missing app isn't a machine-can't-record fault), but it means "no adapter" and "target not
-    // launched yet" both currently look like a quiet startup from the outside — worth remembering
-    // given this codebase already got burned once by an under-specified "no automatic caller"
-    // assumption (capturebench.cpp).
+    // Builds the first generation (capture, encoder, Pacer::Start) and starts the watchdog thread.
+    // The build runs even when `initial_armed` is false, so (once capture opens) an encoder that
+    // can't open at all (the x264 fallback's Open() dies) stops the engine at launch; the
+    // generation is then torn back down (nothing was appended) and the watchdog builds the real one
+    // on the first SetArmed(true). Capture never stops the engine: a target window not running, no
+    // display lit yet (sign-in) or a capture fault fails the build, and the watchdog retries it.
     void Start(AuCallback cb, bool initial_armed = true);
 
     // Installs a Pacer::PreEncodeCallback that survives every rebuild —
@@ -101,6 +89,11 @@ public:
     // like WGC. Unset: Capture. Call before Start().
     using CaptureFactory = std::function<std::unique_ptr<ICaptureSource>()>;
     void SetCaptureFactory(CaptureFactory factory) { capture_factory_ = std::move(factory); }
+
+    // While a build waits for a display: whether one shows the monitor to record now. Unset:
+    // DisplayShowsMonitor (capture.h). Tests stand in for a display lighting up. Call before Start().
+    using DisplayProbe = std::function<bool()>;
+    void SetDisplayProbe(DisplayProbe probe) { display_probe_ = std::move(probe); }
 
     // Which adapter encode.adapter means right now, leaving out `exclude` when set (the next choice
     // after its encoder wouldn't open): unset is ResolveEncodeAdapter. Tests use it to make a GPU
@@ -333,14 +326,11 @@ private:
     bool ReopenForResolution(uint32_t w, uint32_t h);
     // Moves the current Pacer out, joins it, and records its per-generation counters.
     std::unique_ptr<Pacer> DetachAndStopPacer();
-    // Throws winrt::hresult_error if Capture::Open()/etc. fail via a C++ exception (some WGC calls
-    // do) — callers must catch it. Does NOT protect against Capture::Open()/Encoder::Open()'s own
-    // die()/DieNv() calls on a genuinely fatal HRESULT; those still take the whole process down.
-    // See supervisor.cpp's WatchdogLoop comment for why that gap still exists after this step.
-    // Capture::Open + Encoder::Open + RegisterSlot*kSlots + StartSegment. `fatal_open` is true
-    // only for the very first generation (Start()): a failing Encoder::Open at startup should
-    // still take the process down loudly, while one on a rebuild must return false and be retried.
-    // Returns false if the generation could not be built; throws winrt::hresult_error as above.
+    // Capture::TryOpen + the encoder + RegisterSlot*kSlots + StartSegment. Throws
+    // winrt::hresult_error if a WGC call throws instead of returning an HRESULT -- callers must
+    // catch it. `fatal_open` is true only for the very first generation (Start()): the x264
+    // fallback opens with Open() there, which dies if even the CPU encoder can't start. Returns
+    // false if the generation could not be built.
     bool BuildGeneration(bool fatal_open);
     // target_ with the Games list's live filter filled in for "The game".
     CaptureTarget EffectiveTarget() const;
@@ -371,14 +361,16 @@ private:
     std::atomic<bool> capture_cursor_{true};  // a Free-tier reconfigure writes it without reconfig_mutex_
     CaptureTarget   target_;
     std::string     capture_resolution_ = "native";  // watchdog thread / under reconfig_mutex_, like fps_
-    // What a strict Mode::Window wait last logged ("not running" or "minimized"), so the retry loop
-    // logs each transition once rather than every attempt. Reset the moment a generation builds.
-    enum class TargetWait { None, Missing, Minimized };
+    // What a wait last logged (a strict Mode::Window target not running or minimized, or no display
+    // showing the monitor), so the retry loop logs each transition once rather than every attempt.
+    // Reset the moment a generation builds.
+    enum class TargetWait { None, Missing, Minimized, NoDisplay };
     TargetWait      target_wait_logged_ = TargetWait::None;
-    // The last BuildGeneration failed only because a strict window target isn't running or is minimized.
-    // RebuildWithBackoff polls for it every second instead of backing off: nothing is broken, and a
-    // game launched late would otherwise go unrecorded for up to the 30 s backoff cap.
-    bool            last_build_target_missing_ = false;
+    // Why the last BuildGeneration failed, when it was only a wait. RebuildWithBackoff polls every
+    // second instead of backing off, looking first (a window snapshot, or DXGI's outputs) so a wait
+    // costs no adapter enumeration: nothing is broken, and a game launched late or a display that
+    // lights after sign-in would otherwise go unrecorded for up to the 30 s backoff cap.
+    TargetWait      last_build_wait_ = TargetWait::None;
     const GameLibrary* games_ = nullptr;
     std::atomic<bool>  game_fallback_{true};
     std::function<void()> on_ring_released_;
@@ -394,6 +386,7 @@ private:
     AuCallback              cb_;
     Pacer::PreEncodeCallback pre_encode_cb_;  // see SetPreEncodeCallback(); nullptr by default
     CaptureFactory           capture_factory_;  // see SetCaptureFactory(); unset = Capture
+    DisplayProbe             display_probe_;    // see SetDisplayProbe(); unset = DisplayShowsMonitor
     EncoderFactory           encoder_factory_;   // see SetEncoderFactory(); unset = CreateVideoEncoder
     AdapterResolver          adapter_resolver_;  // see SetAdapterResolver(); unset = ResolveEncodeAdapter
     std::chrono::milliseconds adapter_recheck_{15000};
