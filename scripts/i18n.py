@@ -5,6 +5,9 @@
                                        .po missing from lang.rc; report what is left untranslated
   py -I scripts/i18n.py update CODE    create or refresh lang/CODE.po from the template: keeps what
                                        is translated, adds new strings empty, retires stale ones (#~)
+  py -I scripts/i18n.py pseudo DIR     write DIR/qps-ploc.po, the pseudo-locale of the template only:
+                                       with OMBRA_LANG_DIR=DIR, English left on screen is text the
+                                       template misses
 
 The template lists every literal passed to Tr, TrC, TrF, TrN, TrNF and N_ in the source. A call whose text
 isn't a literal (a table's field) is found through N_ where the table is defined.
@@ -405,6 +408,34 @@ def cmd_update(code):
         print(f'new language: add `{code.upper()} PO "lang/{code}.po"` to lang.rc to build it in')
 
 
+def pseudo(en):
+    """i18n.cpp's Pseudo(): accented, a third longer, bracketed; {0} kept."""
+    table = dict(zip("aceinosuyACEINOSUY", "åçéîñöšûýÅÇÉÎÑÖŠÛÝ"))
+    out, letters = [], 0
+    for part in re.split(r"(\{\d+\})", en):
+        if PLACEHOLDER_RE.fullmatch(part):
+            out.append(part)
+            continue
+        out.append("".join(table.get(c, c) for c in part))
+        letters += sum(c.isalpha() for c in part)
+    return "[" + "".join(out) + "~" * ((letters * 35 + 99) // 100) + "]"
+
+
+def cmd_pseudo(folder):
+    """qps-ploc.po from the template: only text a translator can reach is marked, so English
+    left in the pseudo-locale is text the template is missing (a Tr(variable) without its N_)."""
+    out = ['msgid ""', 'msgstr ""', '"Language: qps-ploc\\n"', '"Content-Type: text/plain; charset=UTF-8\\n"',
+           f'"Plural-Forms: {PLURAL_FORMS["PluralNotOne"]}\\n"', ""]
+    for e in pot_entries():
+        write_entry(out, {**e, "refs": [], "str": {i: pseudo(e["plural"] if i and e["plural"] else e["id"])
+                                                    for i in range(2)}}, 2)
+    text = "\n".join(out)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "qps-ploc.po"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    print(f"wrote {os.path.join(folder, 'qps-ploc.po')}: run with OMBRA_LANG_DIR={folder} OMBRA_UI_LANG=qps-ploc")
+
+
 def main():
     args = sys.argv[1:]
     if args == ["extract"]:
@@ -413,6 +444,8 @@ def main():
         sys.exit(cmd_check())
     elif len(args) == 2 and args[0] == "update":
         cmd_update(args[1])
+    elif len(args) == 2 and args[0] == "pseudo":
+        cmd_pseudo(args[1])
     else:
         sys.exit(__doc__)
 

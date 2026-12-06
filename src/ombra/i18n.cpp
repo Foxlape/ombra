@@ -395,8 +395,22 @@ void SetUiLanguage(const std::string& setting) {
     }
     auto state = std::make_unique<State>();
     state->code = code;
-    if (code == kPseudo) {
-        state->pseudo = true;
+    std::string pseudo_po;
+    if (code == kPseudo && !PoText(kPseudo, pseudo_po)) {
+        state->pseudo = true;  // every call marked
+    } else if (code == kPseudo) {
+        // OMBRA_LANG_DIR's qps-ploc.po (scripts/i18n.py pseudo): only the template's text is
+        // marked, so a string the extractor misses stays English on screen.
+        std::string error;
+        state->language = FindLanguage("en");
+        state->catalog = Catalog::Parse(pseudo_po, state->language->forms, &error);
+        if (!state->catalog) {
+            Log::Error("i18n: qps-ploc.po: %s; marking every string", error.c_str());
+            state->language = nullptr;
+            state->pseudo = true;
+        } else {
+            Log::Info("i18n: qps-ploc from the template, %zu strings", state->catalog->size());
+        }
     } else {
         state->language = FindLanguage(code);
         std::string text, error;
@@ -489,6 +503,7 @@ std::wstring FormatDecimal(double value, int decimals) {
 std::wstring Pseudo(std::wstring_view en) {
     static constexpr std::wstring_view kFrom = L"aceinosuyACEINOSUY";
     static constexpr std::wstring_view kTo   = L"åçéîñöšûýÅÇÉÎÑÖŠÛÝ";
+    if (en.empty()) return {};  // an empty detail or button stays absent
     std::wstring out = L"[";
     size_t letters = 0;
     for (size_t i = 0; i < en.size(); ++i) {

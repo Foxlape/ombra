@@ -40,7 +40,10 @@ build\Release\ombra-tests.exe --gpu                  # adds the encoders and rea
   `{0}` placeholders, `TrNF` for counts, `TrC` when the same English means two things. Write whole
   sentences with placeholders, never English glued from parts. After changing such text, run
   `py -I scripts/i18n.py extract` and commit `lang/ombra.pot`. CI runs `check`. The CLI, logs and
-  the pipe API stay English.
+  the pipe API stay English. Text kept in a table or a variable needs `N_(L"...")` where it is
+  written, or the extractor misses it: `py -I scripts/i18n.py pseudo <dir>` writes a pseudo-locale
+  of only the template's strings, and with `OMBRA_LANG_DIR=<dir> OMBRA_UI_LANG=qps-ploc` any plain
+  English left on screen (`--drive`'s `text`) is a string the template lacks.
 
 ## Translating
 
