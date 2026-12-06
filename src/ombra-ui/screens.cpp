@@ -5365,15 +5365,21 @@ std::wstring UpdateStatusLine(const UpdateView& u, bool auto_install, int64_t no
     const auto up_to_date = [&]() -> std::wstring {
         if (u.last_check_unix <= 0) return ombra::Tr(L"Up to date");
         const int64_t ago = (std::max<int64_t>)(0, now_unix - u.last_check_unix);
-        if (ago < 120) return ombra::Tr(L"Up to date\u00b7 checked just now");
-        const auto ago_text = [&](int64_t n, const wchar_t* one, const wchar_t* other) {
-            return ombra::TrNF(n, one, other, {std::to_wstring(n)});
-        };
-        if (ago < 7200)
-            return ago_text(ago / 60, L"Up to date · checked {0} minute ago", L"Up to date · checked {0} minutes ago");
-        if (ago < 2 * 86400)
-            return ago_text(ago / 3600, L"Up to date · checked {0} hour ago", L"Up to date · checked {0} hours ago");
-        return ago_text(ago / 86400, L"Up to date · checked {0} day ago", L"Up to date · checked {0} days ago");
+        if (ago < 120) return ombra::Tr(L"Up to date \u00b7 checked just now");
+        // Each TrNF keeps its literals at the call: scripts/i18n.py only extracts those.
+        if (ago < 7200) {
+            const int64_t n = ago / 60;
+            return ombra::TrNF(n, L"Up to date · checked {0} minute ago", L"Up to date · checked {0} minutes ago",
+                               {std::to_wstring(n)});
+        }
+        if (ago < 2 * 86400) {
+            const int64_t n = ago / 3600;
+            return ombra::TrNF(n, L"Up to date · checked {0} hour ago", L"Up to date · checked {0} hours ago",
+                               {std::to_wstring(n)});
+        }
+        const int64_t n = ago / 86400;
+        return ombra::TrNF(n, L"Up to date · checked {0} day ago", L"Up to date · checked {0} days ago",
+                           {std::to_wstring(n)});
     };
     using ombra::Tr;
     using ombra::TrF;

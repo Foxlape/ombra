@@ -2432,8 +2432,29 @@ msgid "Up to date"
 msgstr ""
 
 #: src/ombra-ui/screens.cpp
-msgid "Up to date· checked just now"
+msgid "Up to date · checked just now"
 msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "Up to date · checked {0} minute ago"
+msgid_plural "Up to date · checked {0} minutes ago"
+msgstr[0] ""
+msgstr[1] ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "Up to date · checked {0} hour ago"
+msgid_plural "Up to date · checked {0} hours ago"
+msgstr[0] ""
+msgstr[1] ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "Up to date · checked {0} day ago"
+msgid_plural "Up to date · checked {0} days ago"
+msgstr[0] ""
+msgstr[1] ""
 
 #: src/ombra-ui/screens.cpp
 msgid "Asking Ombra…"
