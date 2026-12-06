@@ -214,7 +214,10 @@ def extract():
                     for role, arg in zip(roles, args):
                         if role:
                             vals[role] = literal(arg, defs)
-                    if ("ctx" in vals and vals["ctx"] is None) or ("plural" in vals and vals["plural"] is None):
+                    if "plural" in vals and (vals["id"] is None or vals["plural"] is None):
+                        # N_ marks no plural pair, so text from a variable would never reach the template.
+                        sys.exit(f"{rel}:{line}: {m.group(1)} needs both texts as literals at the call")
+                    if "ctx" in vals and vals["ctx"] is None:
                         continue  # text from a variable: its N_ marks it
                     # Tr(cond ? L"a" : L"b"): each branch. A plural keeps its pair of literals.
                     ids = [vals["id"]] if "plural" in vals else literals(args[roles.index("id")], defs)
