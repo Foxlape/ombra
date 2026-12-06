@@ -163,7 +163,7 @@ bool NvencEncoder::TryOpen(ID3D11Device* device, uint32_t w, uint32_t h, uint32_
 bool NvencEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate_kbps,
                         uint32_t keyframe_sec, const EncoderOptions& options) {
     dll_ = LoadLibraryW(L"nvEncodeAPI64.dll");
-    if (!dll_) OMBRA_OPEN_FAIL("LoadLibraryW(nvEncodeAPI64.dll) — no NVIDIA driver?");
+    if (!dll_) OMBRA_OPEN_FAIL(kFaultNoNvencLibrary);
 
     using GetMaxVer_t  = NVENCSTATUS(NVENCAPI*)(uint32_t*);
     using CreateInst_t = NVENCSTATUS(NVENCAPI*)(NV_ENCODE_API_FUNCTION_LIST*);

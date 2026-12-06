@@ -66,7 +66,7 @@ NvencSessionProbe ProbeNvencSession(ID3D11Device* device) {
     HMODULE           dll = nullptr;
     const uint32_t    reported = ReportedMaxApi(dll);
     if (!dll) {
-        out.fail_reason = "nvEncodeAPI64.dll not found (no NVIDIA driver)";
+        out.fail_reason = IVideoEncoder::kFaultNoNvencLibrary;
         return out;
     }
     void* create_inst = reinterpret_cast<void*>(GetProcAddress(dll, "NvEncodeAPICreateInstance"));

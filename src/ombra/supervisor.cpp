@@ -454,6 +454,9 @@ bool PipelineSupervisor::OpenEncodeStage(ICaptureSource& capture, bool fatal_ope
     // retries, and auto never picks that GPU again in this run (ResolveAdapter).
     const bool driver_too_old = hardware && !opened && encoder->FaultCode() == IVideoEncoder::kFaultDriverTooOld;
     if (driver_too_old) unusable_gpu_ = adapter.luid;
+    // No NVENC library: no driver, or a GPU without NVENC. Retried like any failure (mid driver
+    // update the DLL is briefly missing), but the fallback isn't a bug to report.
+    const bool no_nvenc = hardware && !opened && encoder->FaultCode() == IVideoEncoder::kFaultNoNvencLibrary;
     if (hardware && !opened && (fatal_open || driver_too_old || ++hw_open_failures_ >= kHwOpenFailuresBeforeCpu)) {
         const std::string reason = std::string(BackendName(adapter.backend)) + " would not open: " +
                                    encoder->FaultReason();
@@ -484,9 +487,10 @@ bool PipelineSupervisor::OpenEncodeStage(ICaptureSource& capture, bool fatal_ope
                                                       std::to_string(r.max_height));
         }
         if (limits) report.emplace_back("refit", "tried");
-        crash_upload::ReportError(crash_upload::ErrorKind::Encoder, "fallback:" + (code.empty() ? "unknown" : code),
-                                  BackendName(adapter.backend), "hardware encoder would not open, recording on the CPU",
-                                  std::nullopt, report);
+        if (!no_nvenc)
+            crash_upload::ReportError(crash_upload::ErrorKind::Encoder, "fallback:" + (code.empty() ? "unknown" : code),
+                                      BackendName(adapter.backend),
+                                      "hardware encoder would not open, recording on the CPU", std::nullopt, report);
         encoder = make_encoder(EncoderBackend::X264);
         const uint32_t x264_kbps = BitrateForOpenedCodec(bitrate_kbps_, opts.preset_bitrate_codec, VideoCodec::H264);
         opened  = fatal_open ? encoder->Open(capture.Device(), out.width, out.height, fps_, x264_kbps,

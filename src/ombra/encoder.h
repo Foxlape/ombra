@@ -128,6 +128,11 @@ public:
     // FaultCode() when the NVIDIA driver predates every NVENC API this build carries (11.1, nvenc.h):
     // a driver update fixes it, so the UI says so. The text is the Sentry issue's: keep it stable.
     static constexpr const char* kFaultDriverTooOld = "driver older than the vendored nvEncodeAPI.h";
+    // FaultCode() when nvEncodeAPI64.dll won't load: no NVIDIA driver, or a GPU without NVENC (Fermi
+    // and older, whose last driver doesn't ship it). Nothing to fix in Ombra: the CPU fallback it
+    // leads to isn't sent as an error report.
+    static constexpr const char* kFaultNoNvencLibrary =
+        "nvEncodeAPI64.dll not found (no NVIDIA driver, or a GPU without NVENC)";
     // FaultCode() when the size is outside what the encoder takes for the codec it opened (a
     // minimized window's 160x28, H.264 past 4096 wide); SizeLimits() then says what it takes.
     static constexpr const char* kFaultSizeOutOfRange = "size_out_of_range";
