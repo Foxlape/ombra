@@ -154,22 +154,35 @@ std::wstring EnvW(const wchar_t* name) {
 }
 
 // The module the "PO" resources live in: ombra-ui.exe, which is this process or sits beside it
-// (the engine, the tests); mapped as data only when it isn't this process.
-HMODULE TranslationsModule() {
-    static const HMODULE module = [] {
+// (the engine, the tests). Mapped as data only while a caller reads it: a resident engine holding
+// the image would lock ombra-ui.exe against an update or a rebuild.
+class TranslationsModule {
+public:
+    TranslationsModule() {
         wchar_t exe[MAX_PATH] = {};
         const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        if (n == 0 || n >= MAX_PATH) return HMODULE{};
+        if (n == 0 || n >= MAX_PATH) return;
         std::wstring path(exe, n);
         const size_t slash = path.find_last_of(L"\\/") + 1;
-        if (_wcsicmp(path.c_str() + slash, L"" OMBRA_UI_EXE) == 0) return GetModuleHandleW(nullptr);
+        if (_wcsicmp(path.c_str() + slash, L"" OMBRA_UI_EXE) == 0) {
+            module_ = GetModuleHandleW(nullptr);
+            return;
+        }
         path.resize(slash);
         path += L"" OMBRA_UI_EXE;
-        return LoadLibraryExW(path.c_str(), nullptr,
-                              LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
-    }();
-    return module;
-}
+        module_ = LoadLibraryExW(path.c_str(), nullptr,
+                                 LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+        owned_ = module_ != nullptr;
+    }
+    ~TranslationsModule() { if (owned_) FreeLibrary(module_); }
+    TranslationsModule(const TranslationsModule&) = delete;
+    TranslationsModule& operator=(const TranslationsModule&) = delete;
+    HMODULE get() const { return module_; }
+
+private:
+    HMODULE module_ = nullptr;
+    bool owned_ = false;
+};
 
 std::wstring ResourceName(std::string_view code) {
     std::wstring name;
@@ -191,7 +204,8 @@ bool PoText(std::string_view code, std::string& out) {
     if (const std::wstring dir = EnvW(L"OMBRA_LANG_DIR"); !dir.empty()) {
         if (ReadFileBytes(dir + L"\\" + WideFromUtf8(std::string(code)) + L".po", out)) return true;
     }
-    const HMODULE module = TranslationsModule();
+    const TranslationsModule holder;  // `out` is a copy: the mapping goes when this returns
+    const HMODULE module = holder.get();
     if (!module) return false;
     HRSRC res = FindResourceW(module, ResourceName(code).c_str(), L"PO");
     HGLOBAL h = res ? LoadResource(module, res) : nullptr;
@@ -352,7 +366,8 @@ std::string ResolveLanguage(std::string_view setting, const std::vector<std::str
 std::vector<std::string> AvailableLanguages() {
     std::vector<std::string> out{"en"};
     const std::wstring dir = EnvW(L"OMBRA_LANG_DIR");
-    const HMODULE module = TranslationsModule();
+    const TranslationsModule holder;
+    const HMODULE module = holder.get();
     for (const Language& l : kLanguages) {
         if (std::string_view(l.code) == "en") continue;
         const bool file = !dir.empty() &&

@@ -136,7 +136,7 @@ def literal(arg, defs):
 
 
 def extract():
-    """{(ctx, id): {"plural": str|None, "refs": [path:line]}} in order of first use."""
+    """{(ctx, id): {"plural": str|None, "refs": [path]}} in order of first use."""
     defs, found = macros(), {}
     for top in SOURCES:
         for dirpath, _, files in os.walk(os.path.join(ROOT, top)):
@@ -168,7 +168,8 @@ def extract():
                     e = found.setdefault(key, {"plural": vals.get("plural"), "refs": []})
                     if e["plural"] != vals.get("plural"):
                         sys.exit(f"{rel}:{line}: {key[1]!r} is used both with and without a plural")
-                    e["refs"].append(f"{rel}:{line}")
+                    if rel not in e["refs"]:
+                        e["refs"].append(rel)  # file only: a line number would stale on every edit above it
     return found
 
 
@@ -327,7 +328,11 @@ def rc_entries():
 
 def cmd_check():
     problems = []
-    if not os.path.exists(POT) or read(POT) != render_pot(extract()):
+    def shape(entries):  # what translators see; order and refs may drift without failing
+        return sorted((e.get("ctx") or "", e["id"], e.get("plural") or "") for e in entries)
+    found = extract()
+    if not os.path.exists(POT) or shape(pot_entries()) != shape(
+            {"ctx": c, "id": i, "plural": v["plural"]} for (c, i), v in found.items()):
         problems.append("lang/ombra.pot is stale: run `py -I scripts/i18n.py extract`")
     reg = registry()
     rc = rc_entries()

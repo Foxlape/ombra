@@ -104,6 +104,20 @@ TEST_CASE("i18n: a .po keeps translated entries and drops fuzzy, empty and obsol
     CHECK(c->size() == 6);
 }
 
+TEST_CASE("i18n: a .po checked out with CRLF line ends parses the same") {
+    std::string crlf;
+    for (const char* p = kRussianPo; *p; ++p) {
+        if (*p == '\n') crlf += '\r';
+        crlf += *p;
+    }
+    std::string error;
+    auto c = Catalog::Parse(crlf, 3, &error);
+    REQUIRE_MESSAGE(c, error);
+    CHECK(c->size() == 6);
+    CHECK(std::wstring(c->Find(L"", L"Clip saved")) == L"Клип сохранён");
+    CHECK(std::wstring(c->Find(L"", L"Two lines")) == L"Две\nстроки");
+}
+
 TEST_CASE("i18n: a .po is refused when its plural count isn't the language's, or it's malformed") {
     std::string error;
     CHECK_FALSE(Catalog::Parse(kRussianPo, 2, &error));
