@@ -108,6 +108,7 @@ add_library(ombra_core STATIC
     src/ombra/zip_writer.cpp
     src/ombra/version.cpp
     src/ombra/util.cpp
+    src/ombra/i18n.cpp
     src/ombra/telemetry.cpp
     src/ombra/json.cpp
     src/ombra/pipe.cpp
@@ -267,6 +268,7 @@ add_executable(ombra-tests
     tests/instance_tests.cpp
     tests/events_tests.cpp
     tests/log_tests.cpp
+    tests/i18n_tests.cpp
     tests/crash_tests.cpp
     tests/cli_tests.cpp
     tests/flight_recorder_tests.cpp
@@ -358,6 +360,7 @@ add_executable(ombra-ui WIN32
     src/ombra/sent_records.cpp
     src/ombra/zip_writer.cpp
     src/ombra/util.cpp
+    src/ombra/i18n.cpp
     src/ombra/version.cpp
     src/ombra/json.cpp
     src/ombra/config.cpp
@@ -373,7 +376,13 @@ add_executable(ombra-ui WIN32
     src/ombra/hevc.cpp
     src/ombra-ui/ombra-ui.rc
     src/ombra-ui/fonts.rc
-    src/ombra-ui/sounds.rc)
+    src/ombra-ui/sounds.rc
+    src/ombra-ui/lang.rc)
+# The translations (lang/*.po, ombra/i18n.h): found from the repo root like fonts.rc's fonts.
+file(GLOB OMBRA_PO_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lang/*.po")
+set_source_files_properties(src/ombra-ui/lang.rc PROPERTIES
+    INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}"
+    OBJECT_DEPENDS "${OMBRA_PO_FILES}")
 # The toast sounds (scripts/toast-sounds.py): found from the repo root like fonts.rc's fonts.
 set_source_files_properties(src/ombra-ui/sounds.rc PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}"

@@ -48,6 +48,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # The translation template matches the source; every lang/*.po is current and well-formed.
+      - name: Check translations
+        run: python -I scripts/i18n.py check
+
       - name: Build Release
         run: powershell -ExecutionPolicy Bypass -File build.ps1
 

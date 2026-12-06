@@ -36,6 +36,27 @@ build\Release\ombra-tests.exe --gpu                  # adds the encoders and rea
   the top of `src/ombra-ui/driver.cpp`.
 - Copied or ported code keeps a header comment naming its source and licence, and gets an entry in
   `THIRD-PARTY-NOTICES.txt`.
+- **Text the user reads goes through `Tr`** (`src/ombra/i18n.h`): `Tr(L"Clip saved")`, `TrF` for
+  `{0}` placeholders, `TrNF` for counts, `TrC` when the same English means two things. Write whole
+  sentences with placeholders, never English glued from parts. After changing such text, run
+  `py -I scripts/i18n.py extract` and commit `lang/ombra.pot`. CI runs `check`. The CLI, logs and
+  the pipe API stay English.
+
+## Translating
+
+A translation is one gettext file, `lang/<code>.po`; any string it lacks shows in English.
+
+1. `py -I scripts/i18n.py update <code>` creates or refreshes the file from `lang/ombra.pot`. The
+   language needs a plural rule in `kLanguages` (`src/ombra/i18n.cpp`); ask in an issue if yours
+   is missing. A new file also needs its line in `src/ombra-ui/lang.rc`; the script prints it.
+2. Translate with [Poedit](https://poedit.net) or any text editor. Keep `{0}`, `{1}`... (their
+   order may change). A plural entry needs every form.
+3. Preview it without building: run Ombra with `OMBRA_LANG_DIR` set to your `lang` folder and
+   `OMBRA_UI_LANG=<code>`. `OMBRA_UI_LANG=qps-ploc` shows the pseudo-locale, which marks every
+   translatable string and lengthens it by a third, so text that isn't translatable or gets cut
+   off stands out.
+4. `py -I scripts/i18n.py check` must pass. Open a pull request with only the `.po` file (and the
+   `lang.rc` line for a new language), with `--drive` screenshots of a few screens.
 
 ## Licence
 
