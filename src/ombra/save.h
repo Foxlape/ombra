@@ -129,8 +129,8 @@ void PlaceClipSavedMarker(const std::vector<SaveContext*>& contexts, int64_t qpc
 
 // The user's bookmark (hotkeys.bookmark) at `qpc`: a "Bookmark" marker under kUserMarkerKey, so
 // every file covering the moment gets it as a chapter: the next clip, an open recording, any app's
-// file. kNoFootage when nothing covers the moment (Instant Replay off and nothing recording): no
-// file could ever show it.
+// file. kNoFootage when nothing covers the moment (Instant Replay off or in standby, the buffer not
+// holding it yet, and nothing recording): no file could ever show it.
 enum class BookmarkResult { kAdded, kNoFootage, kFull };
 inline constexpr const char* kBookmarkLabel = "Bookmark";
 BookmarkResult PlaceBookmark(const std::vector<SaveContext*>& contexts, int64_t qpc);

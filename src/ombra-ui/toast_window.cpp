@@ -158,8 +158,9 @@ const ToastEntry* ToastEntries(size_t* count) {
         {L"record_recovered", I::Record, L"Recording recovered", L"", T::Success, false},
         {L"record_failed", I::Alert, L"Recording not saved", L"See the log", T::Danger, false},
         // The bookmark hotkey (save.h PlaceBookmark).
-        {L"bookmark_added", I::Check, L"Bookmark added", L"A chapter in the clip that covers it", T::Success, false},
-        {L"bookmark_nothing", I::Alert, L"Nothing to mark", L"Instant Replay is off", T::Warning, false},
+        {L"bookmark_added", I::Check, L"Bookmark added", L"Shows as a chapter when you save", T::Success, false},
+        // kNoFootage: Instant Replay off, in standby, or not holding this moment yet.
+        {L"bookmark_nothing", I::Alert, L"Nothing to mark", L"Nothing is being recorded", T::Warning, false},
         {L"bookmark_full", I::Alert, L"Bookmark not added", L"Too many markers in the buffer", T::Warning, false},
         // The engine fell back to x264 because no GPU encoder would open (supervisor.h).
         {L"cpu_encoder", I::Alert, L"Recording on the CPU", L"The GPU encoder failed", T::Warning, false},
