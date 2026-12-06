@@ -9,6 +9,7 @@
 #include <fstream>
 #include <string>
 
+#include "ombra/config.h"
 #include "ombra/i18n.h"
 #include "support/test_env.h"
 
@@ -216,6 +217,17 @@ TEST_CASE("i18n: OMBRA_UI_LANG overrides the setting; the pseudo-locale marks ev
     REQUIRE(UiLanguage() == "qps-ploc");
     CHECK(std::wstring(Tr(L"Save {0}")) == L"[Šåvé {0}~~]");
     CHECK(std::wstring(TrN(2, L"{0} clip", L"{0} clips")) == Pseudo(L"{0} clips"));
+}
+
+TEST_CASE("i18n: ui.language allows Auto and exactly the languages Ombra has plural rules for") {
+    std::string want = "auto";
+    for (const Language& l : KnownLanguages()) want += std::string("|") + l.code;
+    const auto& all = AllSettings();
+    const auto it = std::find_if(all.begin(), all.end(),
+                                 [](const SettingMeta& m) { return std::string(m.key) == "ui.language"; });
+    REQUIRE(it != all.end());
+    CHECK(std::string(it->allowed) == want);
+    CHECK(std::string(it->presets) == want);  // config.h spells the list twice
 }
 
 }  // namespace ombra::test

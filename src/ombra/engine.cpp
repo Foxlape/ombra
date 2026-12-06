@@ -22,6 +22,7 @@
 #include "ombra/encoder.h"
 #include "ombra/gputopo.h"
 #include "ombra/hotkeys.h"
+#include "ombra/i18n.h"
 #include "ombra/json.h"
 #include "ombra/log.h"
 #include "ombra/mux.h"
@@ -1596,6 +1597,7 @@ int RunEngine(int argc, wchar_t** argv) {
     // startup tooltip can report the real initial armed state rather than a guess.
     std::unique_ptr<Tray> tray;
     if (resident) {
+        SetUiLanguage(cfg.ui_language);  // the tooltip below; the menu follows changes on each open
         tray = std::make_unique<Tray>(hwnd, kTrayCallbackMessage, [] { PostQuitMessage(0); },
                                       cfg.ui_accent, cfg.ui_theme);
         g_tray_for_wndproc = tray.get();
@@ -1676,8 +1678,9 @@ int RunEngine(int argc, wchar_t** argv) {
     };
     if (tray) {
         TrayMenuActions menu;
-        menu.state = [&] {
+        menu.state = [&, menu_language = cfg.ui_language]() mutable {
             TrayMenuState s;
+            std::string language;
             s.replay_on = controller.UserEnabled();
             s.recording = supervisor.Armed();
             s.game      = s.recording ? controller.CurrentGameFolder() : std::wstring();
@@ -1691,8 +1694,15 @@ int RunEngine(int argc, wchar_t** argv) {
                 s.save_hotkey    = WideFromUtf8(c.hotkeys_save_replay);
                 s.toggle_hotkey  = WideFromUtf8(c.hotkeys_toggle_buffer);
                 s.overlay_hotkey = WideFromUtf8(c.hotkeys_overlay);
+                language         = c.ui_language;
                 return 0;
             });
+            // The menu is built right after, in this language. Loaded only when the setting
+            // changed: a switch maps ombra-ui.exe for a moment and parses one file.
+            if (language != menu_language) {
+                SetUiLanguage(language);
+                menu_language = language;
+            }
             return s;
         };
         menu.install_update = [] {

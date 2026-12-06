@@ -21,6 +21,7 @@
 #include "ombra/config.h"
 #include "ombra/json.h"
 #include "ombra/crash.h"
+#include "ombra/i18n.h"
 #include "ombra/log.h"
 #include "ombra/version.h"
 #include "ombra/paths.h"
@@ -1093,6 +1094,9 @@ int RunUi() {
     // Toasts start one process per save; their lines carry the pid already, a header each is noise.
     if (!toast) Log::Info("ombra-ui %s (%s) starting", ombra::AppVersion(), ombra::BuildCommit());
     ombra::crash::Install("ombra-ui");
+    // Before any text is built: the overlay's screens and a toast's lines are made once, in the
+    // language of this moment (a change applies to the next overlay or toast).
+    ombra::SetUiLanguage(ombra::LoadConfig().config.ui_language);
     // Overlay and toasts share the name; whichever starts next reports it (the engine has telemetry
     // and prunes the dumps; the UI only logs).
     if (const auto prev = ombra::crash::TakePreviousCrash("ombra-ui"))

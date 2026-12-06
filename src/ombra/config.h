@@ -373,7 +373,14 @@ struct SettingMeta {
     X(ui_font, "ui.font", "inter", "inter|system|geist", Tier::Common, "Appearance", \
       "inter|system|geist", "", ApplyTier::Free, true, \
       "Font", "The typeface of every label. Inter and Geist ship with Ombra; System is Windows' own.", "") \
-    X(ui_density, "ui.density", "default", "compact|default|comfortable", Tier::Common, "Appearance", \
+    /* Every language in i18n.cpp's kLanguages; the picker lists only those with a translation. */ \
+    X(ui_language, "ui.language", "auto", \
+      "auto|en|bg|ca|cs|da|de|el|es|et|fi|fr|hr|hu|id|it|lt|lv|nb|nl|pl|pt-BR|pt-PT|ro|ru|sk|sl|sv|tr|uk|vi", \
+      Tier::Common, "Appearance", \
+      "auto|en|bg|ca|cs|da|de|el|es|et|fi|fr|hr|hu|id|it|lt|lv|nb|nl|pl|pt-BR|pt-PT|ro|ru|sk|sl|sv|tr|uk|vi", \
+      "", ApplyTier::Free, true, \
+      "Language", "The overlay, notifications and tray menu. Auto follows Windows' display language.", "") \
+    X(ui_density, "ui.density", "default","compact|default|comfortable", Tier::Common, "Appearance", \
       "compact|default|comfortable", "", ApplyTier::Free, true, \
       "Density", "Spacing and control heights. Text size never changes.", "") \
     X(ui_toast_position, "ui.toast_position", "top_right", \

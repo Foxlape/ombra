@@ -74,6 +74,8 @@ void SetUiLanguage(const std::string& setting);
 std::string UiLanguage();
 // "en" and every code a translation ships for (or OMBRA_LANG_DIR holds), in KnownLanguages order.
 std::vector<std::string> AvailableLanguages();
+// What "auto" picks on this PC from `available` (AvailableLanguages' list).
+std::string AutoLanguage(const std::vector<std::string>& available);
 
 const wchar_t* Tr(const wchar_t* en);
 const wchar_t* TrC(const wchar_t* context, const wchar_t* en);

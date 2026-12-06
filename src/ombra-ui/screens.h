@@ -770,6 +770,7 @@ private:
     // framerate or preset change re-derives the bitrate); `label` names each value.
     using ChoiceLabel = std::function<std::wstring(const std::string& value)>;
     std::shared_ptr<SelectControl> MakeSelect(const FieldSpec& spec, const ChoiceLabel& label);
+    std::shared_ptr<SelectControl> MakeLanguageSelect();
     std::shared_ptr<SegmentedControl> MakeSegmented(const FieldSpec& spec, const ChoiceLabel& label);
     std::shared_ptr<SwitchControl> MakeSwitch(const FieldSpec& spec);
     std::shared_ptr<Widget> MakeToastEventTable();  // Notifications: Popup/Sound per event

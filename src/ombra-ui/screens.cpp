@@ -12,6 +12,7 @@
 #include "ombra/diagnostics.h"
 #include "ombra/version.h"
 #include "ombra/hotkey_spec.h"
+#include "ombra/i18n.h"
 #include "ombra/paths.h"
 
 #include <windows.h>
@@ -259,6 +260,7 @@ const FieldFormEntry kFieldForms[] = {
     { "ui.themes",                 FieldForm::Custom },
     { "ui.corners",                FieldForm::Custom },
     { "ui.font",                   FieldForm::Custom },
+    { "ui.language",               FieldForm::Custom },
     { "ui.density",                FieldForm::Custom },
     { "ui.card_borders",           FieldForm::Custom },
     { "ui.panel_position",         FieldForm::Custom },     // PanelPositionControl (Appearance > Layout)
@@ -1795,6 +1797,27 @@ std::shared_ptr<SelectControl> SettingsScreen::MakeSelect(const FieldSpec& spec,
     return sel;
 }
 
+// ui.language: Auto (naming what it picks here), then only the languages this build has a
+// translation for, each in its own name, never translated.
+std::shared_ptr<SelectControl> SettingsScreen::MakeLanguageSelect() {
+    const FieldSpec* spec = FindSpec("ui.language");
+    if (!spec) return nullptr;
+    const std::vector<std::string> available = ombra::AvailableLanguages();
+    auto name_of = [](const std::string& code) -> std::wstring {
+        const ombra::Language* l = ombra::FindLanguage(code);
+        return l ? std::wstring(l->native_name) : Utf8ToWide(code);
+    };
+    FieldSpec shown = *spec;
+    shown.presets = {"auto"};
+    shown.presets.insert(shown.presets.end(), available.begin(), available.end());
+    auto sel = MakeSelect(shown, [name_of, auto_name = name_of(ombra::AutoLanguage(available))](
+                                     const std::string& v) -> std::wstring {
+        return v == "auto" ? L"Auto (" + auto_name + L")" : name_of(v);
+    });
+    sel->width_dip = 184.0f;
+    return sel;
+}
+
 std::shared_ptr<SegmentedControl> SettingsScreen::MakeSegmented(const FieldSpec& spec, const ChoiceLabel& label) {
     const Choices choices = ChoicesFor(spec);
     auto seg = std::make_shared<SegmentedControl>();
@@ -2149,6 +2172,8 @@ void SettingsScreen::BuildAppearanceLookPage() {
         row->align_top = true;
         card->rows.push_back(row);
     }
+    if (auto sel = MakeLanguageSelect())
+        AddRow(*card, AppearanceRow(L"Language", L"Auto follows Windows. Applies the next time the overlay opens.", sel));
     AddRow(*card, AppearanceRow(L"Font", L"Inter and Geist ship with Ombra; System is Windows' own.", seg("ui.font")));
     AddRow(*card, AppearanceRow(L"Corners", L"How round every card, button and menu is.", seg("ui.corners")));
     AddRow(*card, AppearanceRow(L"Density", L"How much space rows and controls get.", seg("ui.density")));

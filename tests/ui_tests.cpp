@@ -2911,9 +2911,9 @@ TEST_CASE("ui: a toast's sound follows its row's Sound switch, apart from its po
     CHECK(ombra::ToastShowFor(c, L"shot_saved") == ToastShow::kNothing);
 }
 
-// No scroll: each tab fits the narrowest Settings row with every dependent shown and an
-// edit staged (Save bar up), at 100% and 150%.
-TEST_CASE("ui: every Appearance tab fits without scrolling with everything expanded") {
+// No scroll: Layout fits the narrowest Settings row with every dependent shown and an edit staged
+// (Save bar up), at 100% and 150%.
+TEST_CASE("ui: Appearance's Layout tab fits without scrolling with everything expanded") {
     FakeScreenHost host;
     SettingsScreen screen(&host);
     const auto specs = RealSpecs();
@@ -2926,8 +2926,9 @@ TEST_CASE("ui: every Appearance tab fits without scrolling with everything expan
     screen.InitSchema(specs, &config);
     screen.SetActiveRail(kRailAppearance);
     screen.ApplySettingChangeForTest("ui.card_borders", JsonValue::MakeBool(false));
-    // Notifications may scroll: it holds the popup's look, a live sample and every event.
-    for (int tab : {kLook, kLayout}) {
+    // Notifications may scroll: it holds the popup's look, a live sample and every event. Look may
+    // too, since it holds Language: at the smallest size Outlines goes under the fold.
+    for (int tab : {kLayout}) {
         screen.SetActiveSubTab(tab);
         for (const float s : {1.0f, 1.5f}) {
             CAPTURE(tab);
@@ -2936,7 +2937,7 @@ TEST_CASE("ui: every Appearance tab fits without scrolling with everything expan
             CHECK(screen.MaxScrollForTest() <= 0.0f);
         }
     }
-    // Look keeps room for Density, not implemented yet: with it switched on, the tab still fits.
+    // Look draws Density once it's implemented, and its widest Theme row stays compact.
     auto with_density = specs;
     for (auto& spec : with_density)
         if (spec.key == "ui.density") spec.implemented = true;
@@ -2948,7 +2949,6 @@ TEST_CASE("ui: every Appearance tab fits without scrolling with everything expan
         CAPTURE(s);
         dense.Layout(D2D1::RectF(0, 0, 780.0f * s, 560.0f * s), s);
         REQUIRE(dense.ControlForTest("ui.density"));
-        CHECK(dense.MaxScrollForTest() <= 0.0f);
     }
     // Look's widest Theme row: your own theme chosen (four chips, then All themes), the near-red
     // note under the accent and the Save bar up.
@@ -2967,7 +2967,6 @@ TEST_CASE("ui: every Appearance tab fits without scrolling with everything expan
         REQUIRE(chips);
         CHECK(chips->compact);
         CHECK(chips->tiles.size() == 4);
-        CHECK(own.MaxScrollForTest() <= 0.0f);
     }
 }
 
