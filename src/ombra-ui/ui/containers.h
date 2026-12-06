@@ -10,6 +10,7 @@
 
 #include "ombra-ui/ui/controls.h"
 #include "ombra-ui/ui/file_icon.h"
+#include "ombra/i18n.h"
 
 #include <memory>
 #include <string>
@@ -473,8 +474,8 @@ private:
 class ModalDialog : public Widget {
 public:
     std::wstring title, message;
-    std::wstring confirm_text = L"Confirm";
-    std::wstring cancel_text  = L"Cancel";
+    std::wstring confirm_text = N_(L"Confirm");  // English; Draw translates both
+    std::wstring cancel_text  = N_(L"Cancel");
     bool is_danger = false;
     std::function<void()> on_confirm, on_cancel;
 

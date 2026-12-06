@@ -1,5 +1,6 @@
 #include "ombra/hotkey_spec.h"
 #include "ombra/brand.h"
+#include "ombra/i18n.h"
 
 #include <cctype>
 #include <cstdlib>
@@ -129,9 +130,9 @@ HotkeyProblem ValidateHotkeySpec(std::string_view spec) {
 const char* HotkeyProblemText(HotkeyProblem problem) {
     switch (problem) {
         case HotkeyProblem::None:          return "";
-        case HotkeyProblem::Unparseable:   return OMBRA_PRODUCT_NAME " can't bind that key.";
-        case HotkeyProblem::NeedsModifier: return "Add Ctrl, Alt or Win, or it fires while you type.";
-        case HotkeyProblem::Reserved:      return "Alt+F4 closes windows.";
+        case HotkeyProblem::Unparseable:   return N_(OMBRA_PRODUCT_NAME " can't bind that key.");
+        case HotkeyProblem::NeedsModifier: return N_("Add Ctrl, Alt or Win, or it fires while you type.");
+        case HotkeyProblem::Reserved:      return N_("Alt+F4 closes windows.");
     }
     return "";
 }

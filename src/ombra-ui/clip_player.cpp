@@ -1,5 +1,6 @@
 #include "ombra-ui/clip_player.h"
 
+#include "ombra/i18n.h"
 #include "ombra/log.h"
 
 #include <mfapi.h>
@@ -283,7 +284,7 @@ bool ClipPlayer::Tick(UINT max_w, UINT max_h) {
 
     if (source_error() != MF_MEDIA_ENGINE_ERR_NOERROR) {
         state_ = State::Failed;
-        error_ = L"Playback stopped with an error";
+        error_ = N_(L"Playback stopped with an error");  // translated where it's drawn (clips_screen.cpp)
         return true;
     }
     if (loop_end_ > loop_start_ && !engine_->IsPaused() && engine_->GetCurrentTime() >= loop_end_) {

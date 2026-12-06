@@ -1,5 +1,6 @@
 #include "ombra/marker.h"
 
+#include "ombra/i18n.h"
 #include "ombra/json.h"
 
 #include <algorithm>
@@ -18,13 +19,14 @@ struct TypeInfo {
     const char* title;
 };
 constexpr TypeInfo kTypes[] = {
-    {MarkerType::kGeneric, "generic", "Marker"},       {MarkerType::kKill, "kill", "Kill"},
-    {MarkerType::kDeath, "death", "Death"},            {MarkerType::kAssist, "assist", "Assist"},
-    {MarkerType::kWin, "win", "Win"},                  {MarkerType::kLoss, "loss", "Loss"},
-    {MarkerType::kObjective, "objective", "Objective"}, {MarkerType::kHighlight, "highlight", "Highlight"},
-    {MarkerType::kRoundStart, "round_start", "Round start"}, {MarkerType::kRoundEnd, "round_end", "Round end"},
-    {MarkerType::kClipSaved, "clip_saved", "Clip saved"},   {MarkerType::kGameStart, "game_start", "Game start"},
-    {MarkerType::kGameEnd, "game_end", "Game end"},
+    // Titles are English here (files, CLI); the UI translates them where it shows them.
+    {MarkerType::kGeneric, "generic", N_("Marker")},       {MarkerType::kKill, "kill", N_("Kill")},
+    {MarkerType::kDeath, "death", N_("Death")},            {MarkerType::kAssist, "assist", N_("Assist")},
+    {MarkerType::kWin, "win", N_("Win")},                  {MarkerType::kLoss, "loss", N_("Loss")},
+    {MarkerType::kObjective, "objective", N_("Objective")}, {MarkerType::kHighlight, "highlight", N_("Highlight")},
+    {MarkerType::kRoundStart, "round_start", N_("Round start")}, {MarkerType::kRoundEnd, "round_end", N_("Round end")},
+    {MarkerType::kClipSaved, "clip_saved", N_("Clip saved")},   {MarkerType::kGameStart, "game_start", N_("Game start")},
+    {MarkerType::kGameEnd, "game_end", N_("Game end")},
 };
 
 const TypeInfo& InfoOf(MarkerType type) {

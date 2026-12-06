@@ -13,6 +13,8 @@
 #include <string_view>
 #include <vector>
 
+#include "ombra/i18n.h"
+
 namespace ombra {
 
 // An API app name is 1-64 bytes of UTF-8 (app_name.h ValidAppName): at most 64 UTF-16 units.
@@ -83,14 +85,18 @@ inline std::wstring ToastAppNames(const std::vector<std::wstring>& apps) {
     std::wstring all = apps.front();
     for (size_t i = 1; i < apps.size(); ++i) all += L", " + apps[i];
     if (all.size() <= kToastAppUnits) return all;
-    const std::wstring more = L" and " + std::to_wstring(apps.size() - 1) + L" more";
+    const size_t others = apps.size() - 1;
+    const auto join = [&](const std::wstring& first) {
+        return TrNF(others, L"{0} and {1} more", L"{0} and {1} more", {first, std::to_wstring(others)});
+    };
     std::wstring first = apps.front();
-    if (first.size() + more.size() > kToastAppUnits) {
-        size_t n = kToastAppUnits > more.size() ? kToastAppUnits - more.size() : 0;
+    const size_t frame = join(L"").size();  // the translation's text around the name
+    if (first.size() + frame > kToastAppUnits) {
+        size_t n = kToastAppUnits > frame ? kToastAppUnits - frame : 0;
         if (n > 0 && first[n - 1] >= 0xD800 && first[n - 1] <= 0xDBFF) --n;  // a split pair
         first.resize(n);
     }
-    return first + more;
+    return join(first);
 }
 
 // The engine's one writer per mapping: the end and the name together, as a seqlock.
@@ -156,9 +162,9 @@ inline std::wstring JoinToastDetail(std::initializer_list<std::wstring_view> par
 // then "Saving clip…" while the file is finished.
 inline ToastText PendingSaveText(int64_t end_qpc, int64_t now_qpc, int64_t freq) {
     const int64_t left = ClipSecondsLeft(end_qpc, now_qpc, freq);
-    if (left <= 0) return {L"Saving clip…", {}, {}};
-    const std::wstring n = std::to_wstring(left) + L" s";
-    return {L"Recording clip", n + L" left", n};
+    if (left <= 0) return {Tr(L"Saving clip…"), {}, {}};
+    const std::wstring n = TrF(L"{0} s", {std::to_wstring(left)});
+    return {Tr(L"Recording clip"), TrF(L"{0} left", {n}), n};
 }
 
 // When that text next changes: the next whole second of the countdown, or the end; 0 for none.
@@ -175,9 +181,9 @@ inline int64_t PendingGiveUpQpc(int64_t start_qpc, int64_t end_qpc, int64_t freq
 // "30 s", "2 min", "1 min 30 s": rounded to the second.
 inline std::wstring FormatClipLength(double seconds) {
     const long long total = (std::max)(1LL, std::llround(seconds));
-    if (total < 60) return std::to_wstring(total) + L" s";
+    if (total < 60) return TrF(L"{0} s", {std::to_wstring(total)});
     const long long m = total / 60, s = total % 60;
-    return std::to_wstring(m) + L" min" + (s ? L" " + std::to_wstring(s) + L" s" : L"");
+    return s ? TrF(L"{0} min {1} s", {std::to_wstring(m), std::to_wstring(s)}) : TrF(L"{0} min", {std::to_wstring(m)});
 }
 
 // A recording's length: as a clip's under an hour, then "1 h 20 min".
@@ -185,31 +191,33 @@ inline std::wstring FormatRecordingLength(double seconds) {
     const long long total = std::llround(seconds);
     if (total < 3600) return FormatClipLength(seconds);
     const long long h = total / 3600, m = total % 3600 / 60;
-    return std::to_wstring(h) + L" h" + (m ? L" " + std::to_wstring(m) + L" min" : L"");
+    return m ? TrF(L"{0} h {1} min", {std::to_wstring(h), std::to_wstring(m)}) : TrF(L"{0} h", {std::to_wstring(h)});
 }
 
 // A saved recording: "Recording saved", "12 min 5 s"; no detail without a length.
 inline ToastText RecordingSavedText(double seconds) {
-    if (seconds <= 0) return {L"Recording saved", {}, {}};
+    if (seconds <= 0) return {Tr(L"Recording saved"), {}, {}};
     const std::wstring len = FormatRecordingLength(seconds);
-    return {L"Recording saved", len, len};
+    return {Tr(L"Recording saved"), len, len};
 }
 
 // Recordings a crash left fragmented, made plain at engine start: "Recording recovered" with its
 // length, or "3 recordings recovered".
 inline ToastText RecordingRecoveredText(double seconds, uint32_t count) {
-    if (count > 1) return {std::to_wstring(count) + L" recordings recovered", {}, {}};
+    if (count > 1)
+        return {TrNF(count, L"{0} recording recovered", L"{0} recordings recovered", {std::to_wstring(count)}), {}, {}};
     ToastText t = RecordingSavedText(seconds);
-    t.title = L"Recording recovered";
+    t.title = Tr(L"Recording recovered");
     return t;
 }
 
 // A saved clip: "Clip saved" (or "2 clips saved"), "Last 30 s · VALORANT".
 inline ToastText SavedToastText(const SaveToastInfo& info) {
     ToastText t;
-    t.title = info.clips > 1 ? std::to_wstring(info.clips) + L" clips saved" : L"Clip saved";
+    t.title = info.clips > 1 ? TrNF(info.clips, L"{0} clip saved", L"{0} clips saved", {std::to_wstring(info.clips)})
+                             : std::wstring(Tr(L"Clip saved"));
     if (info.seconds > 0) t.stat = FormatClipLength(info.seconds);
-    t.detail = JoinToastDetail({t.stat.empty() ? std::wstring{} : L"Last " + t.stat, ToastGame(info)});
+    t.detail = JoinToastDetail({t.stat.empty() ? std::wstring{} : TrF(L"Last {0}", {t.stat}), ToastGame(info)});
     return t;
 }
 

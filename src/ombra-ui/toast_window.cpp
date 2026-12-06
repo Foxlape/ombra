@@ -14,6 +14,7 @@
 #include "ombra-ui/ui/theme.h"
 
 #include "ombra/config.h"
+#include "ombra/i18n.h"
 #include "ombra/log.h"
 #include "ombra/resource.h"
 #include "ombra/save_toast.h"
@@ -128,45 +129,47 @@ const ToastEntry* ToastEntries(size_t* count) {
     using I = IconType;
     using T = ToastTone;
     static const ToastEntry kEntries[] = {
-        {L"save", I::None, L"Saving clip…", L"", T::Neutral, true},
+        {L"save", I::None, N_(L"Saving clip…"), L"", T::Neutral, true},
         // Gains its length and game once the engine says (save_toast.h SavedToastText).
-        {L"save_ok", I::None, L"Clip saved", L"", T::Success, true},
-        {L"save_failed", I::Alert, L"Clip not saved", L"See the log", T::Danger, false},
-        {L"save_nothing_new", I::Alert, L"Nothing new to save", L"Already in the last clip", T::Warning, false},
+        {L"save_ok", I::None, N_(L"Clip saved"), L"", T::Success, true},
+        {L"save_failed", I::Alert, N_(L"Clip not saved"), N_(L"See the log"), T::Danger, false},
+        {L"save_nothing_new", I::Alert, N_(L"Nothing new to save"), N_(L"Already in the last clip"), T::Warning, false},
         // The output folder couldn't take the clip (a removed drive, a full disk); save.cpp's fallback.
-        {L"save_elsewhere", I::Alert, L"Clip saved to Videos\\" OMBRA_PRODUCT_NAME, L"Output folder unavailable", T::Warning, false},
+        {L"save_elsewhere", I::Alert, N_(L"Clip saved to Videos\\" OMBRA_PRODUCT_NAME), N_(L"Output folder unavailable"),
+         T::Warning, false},
         // A frame-exact trim that ended after the overlay closed (engine.cpp RunExport): nobody saw it.
-        {L"trim_saved", I::None, L"Trim saved", L"", T::Success, true},
-        {L"trim_replaced", I::None, L"Trim saved", L"Replaced the original", T::Success, true},
-        {L"trim_kept", I::Alert, L"Trim saved", L"Original kept", T::Warning, false},
-        {L"trim_failed", I::Alert, L"Trim not saved", L"See the log", T::Danger, false},
+        {L"trim_saved", I::None, N_(L"Trim saved"), L"", T::Success, true},
+        {L"trim_replaced", I::None, N_(L"Trim saved"), N_(L"Replaced the original"), T::Success, true},
+        {L"trim_kept", I::Alert, N_(L"Trim saved"), N_(L"Original kept"), T::Warning, false},
+        {L"trim_failed", I::Alert, N_(L"Trim not saved"), N_(L"See the log"), T::Danger, false},
         // A screenshot saved, failed, or written to the fallback folder (ScreenshotWorkerLoop).
-        {L"shot_saved", I::Camera, L"Screenshot saved", L"", T::Success, false},
-        {L"shot_failed", I::Alert, L"Screenshot not saved", L"See the log", T::Danger, false},
-        {L"shot_elsewhere", I::Alert, L"Screenshot saved to Videos\\" OMBRA_PRODUCT_NAME, L"Output folder unavailable", T::Warning, false},
+        {L"shot_saved", I::Camera, N_(L"Screenshot saved"), L"", T::Success, false},
+        {L"shot_failed", I::Alert, N_(L"Screenshot not saved"), N_(L"See the log"), T::Danger, false},
+        {L"shot_elsewhere", I::Alert, N_(L"Screenshot saved to Videos\\" OMBRA_PRODUCT_NAME), N_(L"Output folder unavailable"),
+         T::Warning, false},
         // The buffer's file became unusable (Ring::TakeStorageLost).
-        {L"buffer_storage_lost", I::Alert, L"Buffering to RAM", L"Buffer drive unavailable", T::Warning, false},
-        {L"buffer_on", I::Replay, L"Buffer on", L"", T::Success, false},
-        {L"buffer_off", I::Replay, L"Buffer off", L"", T::Muted, false},
+        {L"buffer_storage_lost", I::Alert, N_(L"Buffering to RAM"), N_(L"Buffer drive unavailable"), T::Warning, false},
+        {L"buffer_on", I::Replay, N_(L"Buffer on"), L"", T::Success, false},
+        {L"buffer_off", I::Replay, N_(L"Buffer off"), L"", T::Muted, false},
         // A recording's start and end (recording.h RecordEndToast). Saved gains its length (save_toast.h).
-        {L"record_started", I::Record, L"Recording started", L"", T::Success, false},
-        {L"record_saved", I::Record, L"Recording saved", L"", T::Success, false},
-        {L"record_nothing", I::Alert, L"Nothing to record", L"", T::Warning, false},
-        {L"record_disk_low", I::Alert, L"Recording saved", L"Disk nearly full", T::Warning, false},
-        {L"record_write_failed", I::Alert, L"Recording cut short", L"See the log", T::Danger, false},
+        {L"record_started", I::Record, N_(L"Recording started"), L"", T::Success, false},
+        {L"record_saved", I::Record, N_(L"Recording saved"), L"", T::Success, false},
+        {L"record_nothing", I::Alert, N_(L"Nothing to record"), L"", T::Warning, false},
+        {L"record_disk_low", I::Alert, N_(L"Recording saved"), N_(L"Disk nearly full"), T::Warning, false},
+        {L"record_write_failed", I::Alert, N_(L"Recording cut short"), N_(L"See the log"), T::Danger, false},
         // Recordings a crash left fragmented, made plain at engine start (open_recording.h).
-        {L"record_recovered", I::Record, L"Recording recovered", L"", T::Success, false},
-        {L"record_failed", I::Alert, L"Recording not saved", L"See the log", T::Danger, false},
+        {L"record_recovered", I::Record, N_(L"Recording recovered"), L"", T::Success, false},
+        {L"record_failed", I::Alert, N_(L"Recording not saved"), N_(L"See the log"), T::Danger, false},
         // The bookmark hotkey (save.h PlaceBookmark).
-        {L"bookmark_added", I::Check, L"Bookmark added", L"Shows as a chapter when you save", T::Success, false},
+        {L"bookmark_added", I::Check, N_(L"Bookmark added"), N_(L"Shows as a chapter when you save"), T::Success, false},
         // kNoFootage: Instant Replay off, in standby, or not holding this moment yet.
-        {L"bookmark_nothing", I::Alert, L"Nothing to mark", L"Nothing is being recorded", T::Warning, false},
-        {L"bookmark_full", I::Alert, L"Bookmark not added", L"Too many markers in the buffer", T::Warning, false},
+        {L"bookmark_nothing", I::Alert, N_(L"Nothing to mark"), N_(L"Nothing is being recorded"), T::Warning, false},
+        {L"bookmark_full", I::Alert, N_(L"Bookmark not added"), N_(L"Too many markers in the buffer"), T::Warning, false},
         // The engine fell back to x264 because no GPU encoder would open (supervisor.h).
-        {L"cpu_encoder", I::Alert, L"Recording on the CPU", L"The GPU encoder failed", T::Warning, false},
-        {L"cpu_encoder_old_driver", I::Alert, L"Recording on the CPU", L"NVIDIA driver too old", T::Warning, false},
+        {L"cpu_encoder", I::Alert, N_(L"Recording on the CPU"), N_(L"The GPU encoder failed"), T::Warning, false},
+        {L"cpu_encoder_old_driver", I::Alert, N_(L"Recording on the CPU"), N_(L"NVIDIA driver too old"), T::Warning, false},
         // The engine restarted to free encoders a hung GPU left behind (supervisor.h): the buffer is gone.
-        {L"engine_restart_gpu_hang", I::Alert, L"Buffer restarted", L"The GPU stopped responding", T::Warning, false},
+        {L"engine_restart_gpu_hang", I::Alert, N_(L"Buffer restarted"), N_(L"The GPU stopped responding"), T::Warning, false},
     };
     *count = std::size(kEntries);
     return kEntries;
@@ -178,7 +181,7 @@ bool LookupToastInfo(const std::wstring& event, ToastInfo* out) {
     for (size_t i = 0; i < n; ++i) {
         const ToastEntry& e = entries[i];
         if (event != e.event) continue;
-        *out = {e.icon, {e.title, e.detail, {}}, e.tone, e.brand};
+        *out = {e.icon, {ombra::Tr(e.title), ombra::Tr(e.detail), {}}, e.tone, e.brand};
         return true;
     }
     return false;

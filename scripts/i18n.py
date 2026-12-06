@@ -42,7 +42,11 @@ PLURAL_FORMS = {
 
 CALLS = {"Tr": ("id",), "TrF": ("id",), "N_": ("id",), "TrC": ("ctx", "id"),
          "TrN": (None, "id", "plural"), "TrNF": (None, "id", "plural")}
-CALL_RE = re.compile(r"\b(TrNF|TrN|TrC|TrF|Tr|N_)\s*\(")
+# UI helpers that pass these arguments through Tr themselves (like xgettext's --keyword): their
+# literal arguments are template text without an N_ at each call. Keep in step with screens.cpp's
+# row_of lambdas and AppearanceRow, the Diagnostics card's button and the memory card's legend.
+KEYWORDS = {"row_of": (0, 1), "AppearanceRow": (0, 1), "button": (0,), "legend": (0,)}
+CALL_RE = re.compile(r"\b(TrNF|TrN|TrC|TrF|Tr|N_|" + "|".join(KEYWORDS) + r")\s*\(")
 PLACEHOLDER_RE = re.compile(r"\{\d+\}")
 
 
@@ -138,6 +142,41 @@ def literal(arg, defs):
     return "".join(out)
 
 
+def top_level_split(arg, seps):
+    """`arg` split at the characters in `seps` that sit outside quotes and brackets ("::" kept)."""
+    parts, depth, i, cur = [], 0, 0, 0
+    while i < len(arg):
+        c = arg[i]
+        if c in "\"'":
+            q, i = c, i + 1
+            while i < len(arg) and arg[i] != q:
+                i += 2 if arg[i] == "\\" else 1
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == ":" and (arg.startswith("::", i) or arg[i - 1:i] == ":"):
+            pass
+        elif c in seps and depth == 0:
+            parts.append(arg[cur:i])
+            cur = i + 1
+        i += 1
+    parts.append(arg[cur:])
+    return parts
+
+
+def literals(arg, defs):
+    """Every text `arg` can be: one literal, or each literal branch of `a ? L"x" : L"y"` (nested
+    too). A branch that isn't a literal is a variable, which its N_ marks."""
+    whole = literal(arg, defs)
+    if whole is not None:
+        return [whole]
+    parts = top_level_split(arg, "?:")
+    if len(parts) < 3:
+        return []
+    return [v for v in (literal(p, defs) for p in parts[1:]) if v is not None]
+
+
 def extract():
     """{(ctx, id): {"plural": str|None, "refs": [path]}} in order of first use."""
     defs, found = macros(), {}
@@ -156,6 +195,18 @@ def extract():
                     if before.endswith((".", "->")) or (before.endswith("::") and not before.endswith("ombra::")):
                         continue  # another class's Tr
                     args = split_args(text, m.end())
+                    line = text.count("\n", 0, m.start()) + 1
+                    if m.group(1) in KEYWORDS:
+                        if not args:
+                            continue
+                        for pos in KEYWORDS[m.group(1)]:
+                            for msgid in literals(args[pos], defs) if pos < len(args) else []:
+                                e = found.setdefault(("", msgid), {"plural": None, "refs": []})
+                                if e["plural"] is not None:
+                                    sys.exit(f"{rel}:{line}: {msgid!r} is used both with and without a plural")
+                                if rel not in e["refs"]:
+                                    e["refs"].append(rel)
+                        continue
                     roles = CALLS[m.group(1)]
                     if not args or len(args) < len(roles):
                         continue
@@ -163,16 +214,19 @@ def extract():
                     for role, arg in zip(roles, args):
                         if role:
                             vals[role] = literal(arg, defs)
-                    if vals.get("id") is None or ("ctx" in vals and vals["ctx"] is None) or \
-                            ("plural" in vals and vals["plural"] is None):
+                    if ("ctx" in vals and vals["ctx"] is None) or ("plural" in vals and vals["plural"] is None):
                         continue  # text from a variable: its N_ marks it
-                    key = (vals.get("ctx", ""), vals["id"])
-                    line = text.count("\n", 0, m.start()) + 1
-                    e = found.setdefault(key, {"plural": vals.get("plural"), "refs": []})
-                    if e["plural"] != vals.get("plural"):
-                        sys.exit(f"{rel}:{line}: {key[1]!r} is used both with and without a plural")
-                    if rel not in e["refs"]:
-                        e["refs"].append(rel)  # file only: a line number would stale on every edit above it
+                    # Tr(cond ? L"a" : L"b"): each branch. A plural keeps its pair of literals.
+                    ids = [vals["id"]] if "plural" in vals else literals(args[roles.index("id")], defs)
+                    for msgid in ids:
+                        if msgid is None:
+                            continue
+                        key = (vals.get("ctx", ""), msgid)
+                        e = found.setdefault(key, {"plural": vals.get("plural"), "refs": []})
+                        if e["plural"] != vals.get("plural"):
+                            sys.exit(f"{rel}:{line}: {key[1]!r} is used both with and without a plural")
+                        if rel not in e["refs"]:
+                            e["refs"].append(rel)  # file only: a line number would stale on every edit above it
     return found
 
 

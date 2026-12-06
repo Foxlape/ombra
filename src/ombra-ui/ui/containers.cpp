@@ -4,6 +4,7 @@
 #include "ombra-ui/ui/draw_probe.h"
 #include "ombra-ui/ui/paint.h"
 #include "ombra/brand_mark.h"
+#include "ombra/i18n.h"
 #include "ombra/save_toast.h"
 
 #include <algorithm>
@@ -1265,7 +1266,7 @@ void RecordTileControl::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
     const float foot_h = z.control_sm() * s + 2 * z.space_sm() * s, sp = z.space_sm() * s;
     const auto row = D2D1::RectF(r.left + pad, r.bottom - foot_h, r.right - pad, r.bottom);
     p.Line(row.left, row.top, row.right, row.top, c.line, 1.0f);
-    const std::wstring foot_label = recording ? L"Click to stop" : L"Start from";
+    const std::wstring foot_label = recording ? ombra::Tr(L"Click to stop") : ombra::Tr(L"Start from");
     float label_r = row.right;
     if (from.visible) {
         const LayoutContext ctx{s, &t};
@@ -1391,8 +1392,8 @@ void RecordingPillsControl::SetEntries(std::vector<Entry> entries) {
         Pill& pill = *pills_[i];
         const size_t slash = e.exe.find_last_of(L"\\/");
         pill.find.visible = !e.exe.empty();
-        pill.find.tooltip = L"Show " + (slash == std::wstring::npos ? e.exe : e.exe.substr(slash + 1)) + L" in Explorer";
-        pill.stop.tooltip = L"Stop " + e.name + L"'s recording";
+        pill.find.tooltip = ombra::TrF(L"Show {0} in Explorer", {slash == std::wstring::npos ? e.exe : e.exe.substr(slash + 1)});
+        pill.stop.tooltip = ombra::TrF(L"Stop {0}'s recording", {e.name});
         // A copy: the callback may replace the entries.
         pill.find.on_click = [this, i] { if (i < entries_.size() && on_find) { const Entry copy = entries_[i]; on_find(copy); } };
         pill.stop.on_click = [this, i] { if (i < entries_.size() && on_stop) { const Entry copy = entries_[i]; on_stop(copy); } };
@@ -2143,9 +2144,10 @@ void ModalDialog::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
         measured_scale_ = t.font_scale;
     }
     const LayoutContext ctx{s, &t};
-    confirm_.label = confirm_text;
+    // Translated here too: the defaults (and a caller's plain "OK") are English literals.
+    confirm_.label = ombra::Tr(confirm_text);
     confirm_.kind = is_danger ? ButtonControl::Kind::Danger : ButtonControl::Kind::Primary;
-    cancel_.label = cancel_text;
+    cancel_.label = ombra::Tr(cancel_text);
     cancel_.kind = ButtonControl::Kind::Secondary;
     cancel_.visible = !cancel_text.empty();
     const D2D1_SIZE_F cm = confirm_.Measure({}, ctx), xm = cancel_.Measure({}, ctx);
@@ -2233,14 +2235,14 @@ float MemoryCard::Flow(ID2D1DeviceContext* dc, const Theme& t, float s, bool dra
     };
     const D2D1_COLOR_F track = c.HoverLayer(2.0f);  // VolumeControl's track
 
-    text(L"Memory", TypeRole::Label, x0, label, c.text, trim);
+    text(ombra::Tr(L"Memory"), TypeRole::Label, x0, label, c.text, trim);
     y += label;
-    text(data.file_backed ? L"Video buffer is a file on disk" : L"Replay buffer + engine", TypeRole::Caption, x0,
+    text(ombra::Tr(data.file_backed ? L"Video buffer is a file on disk" : L"Replay buffer + engine"), TypeRole::Caption, x0,
          cap, c.text3, trim);
     y += cap + z.space_md() * s;
 
     if (!data.valid) {
-        text(L"Waiting for the engine\x2026", TypeRole::Caption, x0, cap, c.text3, trim);
+        text(ombra::Tr(L"Waiting for the engine\x2026"), TypeRole::Caption, x0, cap, c.text3, trim);
         return y + cap + pad;
     }
 
@@ -2248,17 +2250,16 @@ float MemoryCard::Flow(ID2D1DeviceContext* dc, const Theme& t, float s, bool dra
     const double total = data.TotalBytes();
     text(FormatMemory(total), TypeRole::Title, x0, title, c.text, trim);
     if (data.sys_total_bytes > 0.0) {
-        wchar_t pct[48];
-        swprintf(pct, std::size(pct), L"%.0f%% of %ls", 100.0 * total / data.sys_total_bytes,
-                 FormatMemory(data.sys_total_bytes).c_str());
-        text(pct, TypeRole::Caption, x0, title, c.text3, trail);
+        wchar_t pct[16];
+        swprintf(pct, std::size(pct), L"%.0f", 100.0 * total / data.sys_total_bytes);
+        text(ombra::TrF(L"{0}% of {1}", {pct, FormatMemory(data.sys_total_bytes)}), TypeRole::Caption, x0, title, c.text3, trail);
     }
     y += title;
     // Rings commit memory as footage arrives: say what the total grows to once the buffer is full,
     // or a fresh start reads as cheaper than it is.
     const double max_total = data.MaxBytes();
     if (max_total - total >= 1024.0 * 1024.0) {
-        text(L"Up to " + FormatMemory(max_total) + L" once the buffer is full", TypeRole::Caption, x0, cap, c.text3,
+        text(ombra::TrF(L"Up to {0} once the buffer is full", {FormatMemory(max_total)}), TypeRole::Caption, x0, cap, c.text3,
              trim);
         y += cap;
     }
@@ -2291,8 +2292,12 @@ float MemoryCard::Flow(ID2D1DeviceContext* dc, const Theme& t, float s, bool dra
     const float dot = 4 * s, indent = z.space_lg() * s;
     auto legend = [&](const wchar_t* name, const D2D1_COLOR_F& col, const std::wstring& value,
                       const std::wstring& cause, bool last) {
-        if (draw) p.Circle(x0 + dot, y + body * 0.5f, dot, col);
-        text(name, TypeRole::Body, x0 + indent, body, c.text, trim);
+        if (draw) {
+            p.Circle(x0 + dot, y + body * 0.5f, dot, col);
+            // The name ends before the size, so a long translation trims instead of running under it.
+            const float name_r = x1 - p.TextW(value, TypeRole::Label) - z.space_sm() * s;
+            p.Text(ombra::Tr(name), TypeRole::Body, D2D1::RectF(x0 + indent, y, name_r, y + body), c.text, trim);
+        }
         text(value, TypeRole::Label, x0, body, c.text, trail);
         y += body;
         // Several sources make a long cause; it wraps rather than losing the per-source size.
@@ -2304,22 +2309,22 @@ float MemoryCard::Flow(ID2D1DeviceContext* dc, const Theme& t, float s, bool dra
     };
     // A ring still filling shows what it holds and what it grows to.
     auto of_max = [](double held, double max, const std::wstring& cause) {
-        return max - held >= 1024.0 * 1024.0 ? L"of " + FormatMemory(max) + L" \x00b7 " + cause : cause;
+        return max - held >= 1024.0 * 1024.0 ? ombra::TrF(L"of {0} \x00b7 {1}", {FormatMemory(max), cause}) : cause;
     };
     if (data.file_backed) {
-        legend(L"Video buffer", c_video, L"disk " + FormatMemory(data.video_max_bytes), data.video_cause, false);
+        legend(L"Video buffer", c_video, ombra::TrF(L"disk {0}", {FormatMemory(data.video_max_bytes)}), data.video_cause, false);
     } else {
         legend(L"Video buffer", c_video, FormatMemory(data.video_bytes),
                of_max(data.video_bytes, data.video_max_bytes, data.video_cause), false);
     }
     legend(L"Audio buffer", c_audio, FormatMemory(data.audio_bytes),
            of_max(data.audio_bytes, data.audio_max_bytes, data.audio_cause), false);
-    legend(L"Engine", c_engine, FormatMemory(data.engine_bytes), L"Fixed overhead", true);
+    legend(L"Engine", c_engine, FormatMemory(data.engine_bytes), ombra::Tr(L"Fixed overhead"), true);
 
     // Staged edits: what Save would change the total to.
     if (data.has_projection) {
         divider();
-        text(L"After Save, once the buffer is full", TypeRole::Caption, x0, cap, c.text3, trim);
+        text(ombra::Tr(L"After Save, once the buffer is full"), TypeRole::Caption, x0, cap, c.text3, trim);
         y += cap;
         const double proj = data.ProjectedBytes();
         text(FormatMemory(proj), TypeRole::Title, x0, title, c.text, trim);
@@ -2334,10 +2339,10 @@ float MemoryCard::Flow(ID2D1DeviceContext* dc, const Theme& t, float s, bool dra
     // The machine's RAM, with Ombra's slice of it -- answers "can I afford 120 s?".
     if (data.sys_total_bytes > 0.0) {
         divider();
-        text(L"System RAM", TypeRole::Caption, x0, cap, c.text3, trim);
-        wchar_t used[32];
-        swprintf(used, std::size(used), L"%.0f%% used", data.sys_load_pct);
-        text(used, TypeRole::Caption, x0, cap, c.text3, trail);
+        text(ombra::Tr(L"System RAM"), TypeRole::Caption, x0, cap, c.text3, trim);
+        wchar_t used[16];
+        swprintf(used, std::size(used), L"%.0f", data.sys_load_pct);
+        text(ombra::TrF(L"{0}% used", {used}), TypeRole::Caption, x0, cap, c.text3, trail);
         y += cap + z.space_xs() * s;
         const float th = 6 * s;
         fill(D2D1::RectF(x0, y, x1, y + th), th * 0.5f, track);
@@ -2351,10 +2356,10 @@ float MemoryCard::Flow(ID2D1DeviceContext* dc, const Theme& t, float s, bool dra
     // VRAM is its own line, never a segment of the RAM bar: it's a different pool.
     if (data.vram_bytes >= 0.0) {
         divider();
-        text(L"GPU memory", TypeRole::Body, x0, body, c.text, trim);
+        text(ombra::Tr(L"GPU memory"), TypeRole::Body, x0, body, c.text, trim);
         text(FormatMemory(data.vram_bytes), TypeRole::Label, x0, body, c.text, trail);
         y += body;
-        text(L"Capture and encoder surfaces", TypeRole::Caption, x0, cap, c.text3, trim);
+        text(ombra::Tr(L"Capture and encoder surfaces"), TypeRole::Caption, x0, cap, c.text3, trim);
         y += cap;
     }
     return y + pad;

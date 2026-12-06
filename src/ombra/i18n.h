@@ -10,11 +10,15 @@
 //   N_(L"Clips")                               marks text kept in a table and translated where it
 //                                              is shown, so scripts/i18n.py finds it
 //
+// A few UI helpers translate their own arguments (screens.cpp's row_of and AppearanceRow, the
+// memory card's legend): scripts/i18n.py KEYWORDS lists them, so their literals need no N_.
+//
 // Every language ships inside ombra-ui.exe as a "PO" resource named by its code; the engine reads
 // them from there for the tray. Only the active language is parsed. OMBRA_LANG_DIR (a folder of
 // <code>.po files) overrides the built-in ones, so a translator sees a change without building.
 // OMBRA_UI_LANG overrides ui.language (tests, --drive); "qps-ploc" is the pseudo-locale, which
-// accents and lengthens every translated string so untranslated or clipped text shows up.
+// accents and lengthens every translated string so untranslated or clipped text shows up. With a
+// qps-ploc.po in OMBRA_LANG_DIR (scripts/i18n.py pseudo) it marks only the template's strings.
 //
 // Lookups are lock-free. SetUiLanguage may run on any thread; a language once loaded is kept for
 // the life of the process, so a pointer Tr returned stays valid after a switch.

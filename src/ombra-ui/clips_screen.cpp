@@ -6,6 +6,7 @@
 #include "ombra/brand.h"
 #include "ombra/clip_file.h"
 #include "ombra/clip_ops.h"
+#include "ombra/i18n.h"
 #include "ombra/log.h"
 #include "ombra/paths.h"
 #include "ombra/util.h"
@@ -22,6 +23,9 @@
 #include <filesystem>
 
 namespace ombra_ui {
+
+using ombra::Tr;
+using ombra::TrF;
 
 namespace {
 
@@ -55,10 +59,9 @@ std::wstring FormatPrecise(double seconds) {
 }
 
 std::wstring FormatBytes(uint64_t bytes) {
-    wchar_t buf[32];
-    if (bytes >= (uint64_t{1} << 30)) swprintf_s(buf, L"%.1f GB", double(bytes) / double(uint64_t{1} << 30));
-    else swprintf_s(buf, L"%.0f MB", (std::max)(1.0, double(bytes) / double(1 << 20)));
-    return buf;
+    if (bytes >= (uint64_t{1} << 30))
+        return TrF(L"{0} GB", {ombra::FormatDecimal(double(bytes) / double(uint64_t{1} << 30), 1)});
+    return TrF(L"{0} MB", {ombra::FormatDecimal((std::max)(1.0, double(bytes) / double(1 << 20)), 0)});
 }
 
 // The per-game folder a save went into, else the file name up to its date ("Desktop 2026-10-15
@@ -74,7 +77,7 @@ std::wstring GameOf(const std::filesystem::path& file, const std::filesystem::pa
             break;
         }
     }
-    return stem.empty() ? L"Clips" : stem;
+    return stem.empty() ? std::wstring(Tr(L"Clips")) : stem;
 }
 
 // Explorer's own thumbnail (its cache answers in a few ms per clip, measured 2026-10-19), as
@@ -187,7 +190,7 @@ struct ClipsScreen::Hit {
 };
 
 ClipsScreen::ClipsScreen(ScreenHost* host) : host_(host) {
-    open_folder_btn_.label = L"Open folder";
+    open_folder_btn_.label = Tr(L"Open folder");
     open_folder_btn_.icon = IconType::Folder;
     open_folder_btn_.on_click = [this] {
         if (root_.empty()) return;
@@ -198,7 +201,7 @@ ClipsScreen::ClipsScreen(ScreenHost* host) : host_(host) {
     };
     for (IconButtonControl* b : {&close_btn_, &play_btn_}) b->glyph = IconButtonControl::Glyph::Icon;
     close_btn_.icon = IconType::Close;
-    close_btn_.tooltip = L"Back to clips";
+    close_btn_.tooltip = Tr(L"Back to clips");
     close_btn_.on_click = [this] { CloseClip(); };
     play_btn_.icon = IconType::Play;
     play_btn_.on_click = [this] { TogglePlay(); };
@@ -207,14 +210,14 @@ ClipsScreen::ClipsScreen(ScreenHost* host) : host_(host) {
         player_->SetMuted(!player_->Muted());
         if (host_) host_->RequestRepaint();
     };
-    save_split_.label = L"Save trimmed";
+    save_split_.label = Tr(L"Save trimmed");
     save_split_.icon = IconType::Scissors;
     save_split_.on_click = [this] { SaveTrimmed(SaveMode::Copy); };
     save_split_.on_menu = [this] {
         if (!host_) return;
         save_split_.open = true;
         // A pick runs that action once; the main area stays Save trimmed.
-        host_->ShowDropdown(save_split_.bounds, {save_split_.label, L"Replace original"}, 0,
+        host_->ShowDropdown(save_split_.bounds, {save_split_.label, Tr(L"Replace original")}, 0,
                             [this](int i) {
                                 if (i == 0) SaveTrimmed(SaveMode::Copy);
                                 else ReplaceOriginal();
@@ -224,7 +227,7 @@ ClipsScreen::ClipsScreen(ScreenHost* host) : host_(host) {
                                 if (host_) host_->RequestRepaint();
                             });
     };
-    sort_select_.options = {L"Newest", L"Oldest", L"Largest", L"Longest", L"Game"};
+    sort_select_.options = {Tr(L"Newest"), Tr(L"Oldest"), Tr(L"Largest"), Tr(L"Longest"), Tr(L"Game")};
     sort_select_.width_dip = 130.0f;
     sort_select_.on_change = [this](int i) {
         sort_select_.selected = i;
@@ -253,10 +256,10 @@ ClipsScreen::ClipsScreen(ScreenHost* host) : host_(host) {
             });
         };
     }
-    cancel_export_btn_.label = L"Cancel";
+    cancel_export_btn_.label = Tr(L"Cancel");
     cancel_export_btn_.visible = false;
     cancel_export_btn_.on_click = [this] { CancelExport(); };
-    copy_btn_.label = L"Copy";
+    copy_btn_.label = Tr(L"Copy");
     copy_btn_.icon = IconType::Copy;
     copy_btn_.on_click = [this] {
         if (selected_ < 0) return;
@@ -268,10 +271,10 @@ ClipsScreen::ClipsScreen(ScreenHost* host) : host_(host) {
         else if (edited) SaveTrimmed(SaveMode::CopyThenClipboard);
         else CopyToClipboard(clips_[selected_].path);
     };
-    show_btn_.label = L"Show in folder";
+    show_btn_.label = Tr(L"Show in folder");
     show_btn_.icon = IconType::Folder;
     show_btn_.on_click = [this] { ShowInFolder(); };
-    delete_btn_.tooltip = L"Delete clip";
+    delete_btn_.tooltip = Tr(L"Delete clip");
     delete_btn_.icon = IconType::Trash;
     delete_btn_.kind = ButtonControl::Kind::Danger;
     delete_btn_.on_click = [this] { DeleteClip(); };
@@ -286,7 +289,7 @@ ClipsScreen::ClipsScreen(ScreenHost* host) : host_(host) {
         if (player_->Muted()) player_->SetMuted(false);
         if (host_) host_->RequestRepaint();
     };
-    store_btn_.label = L"Get the AV1 Video Extension";  // OpenClip relabels it for HEVC
+    store_btn_.label = Tr(L"Get the AV1 Video Extension");  // OpenClip relabels it for HEVC
     store_btn_.kind = ButtonControl::Kind::Primary;
     store_btn_.on_click = [this] {
         const bool hevc = needs_extension_ == ombra::VideoCodec::HEVC;
@@ -308,13 +311,13 @@ const std::vector<ClipsScreen::KeyRow>& ClipsScreen::KeyRows() {
         return std::wstring();
     };
     static const std::vector<KeyRow> rows = {
-        {{key(ClipAction::PlayPause)}, L"Play / pause", ClipAction::PlayPause, true, L"Playback"},
-        {{key(ClipAction::Back5), key(ClipAction::Forward5)}, L"Skip 5 s", ClipAction::Forward5, false, L""},
-        {{key(ClipAction::PrevFrame), key(ClipAction::NextFrame)}, L"Step a frame", ClipAction::NextFrame, false, L""},
-        {{key(ClipAction::PrevMarker), key(ClipAction::NextMarker)}, L"Jump to a marker", ClipAction::NextMarker, false, L""},
-        {{key(ClipAction::StartHere)}, L"Start here", ClipAction::StartHere, true, L"Trim"},
-        {{key(ClipAction::EndHere)}, L"End here", ClipAction::EndHere, false, L""},
-        {{key(ClipAction::Close)}, L"Back to clips", ClipAction::Close, true, L""},
+        {{key(ClipAction::PlayPause)}, Tr(L"Play / pause"), ClipAction::PlayPause, true, Tr(L"Playback")},
+        {{key(ClipAction::Back5), key(ClipAction::Forward5)}, Tr(L"Skip 5 s"), ClipAction::Forward5, false, L""},
+        {{key(ClipAction::PrevFrame), key(ClipAction::NextFrame)}, Tr(L"Step a frame"), ClipAction::NextFrame, false, L""},
+        {{key(ClipAction::PrevMarker), key(ClipAction::NextMarker)}, Tr(L"Jump to a marker"), ClipAction::NextMarker, false, L""},
+        {{key(ClipAction::StartHere)}, Tr(L"Start here"), ClipAction::StartHere, true, Tr(L"Trim")},
+        {{key(ClipAction::EndHere)}, Tr(L"End here"), ClipAction::EndHere, false, L""},
+        {{key(ClipAction::Close)}, Tr(L"Back to clips"), ClipAction::Close, true, L""},
     };
     return rows;
 }
@@ -330,9 +333,9 @@ float ClipsScreen::KeysCardFlow(ID2D1DeviceContext* dc, const Theme& t, float s,
     const float row_h = z.control_sm() * s;
     const float key_h = row_h - z.space_xs() * s;
     float y = keys_card_.top + pad;
-    if (draw) p.Text(L"Shortcuts", TypeRole::Label, D2D1::RectF(x0, y, x1, y + label), c.text);
+    if (draw) p.Text(Tr(L"Shortcuts"), TypeRole::Label, D2D1::RectF(x0, y, x1, y + label), c.text);
     y += label;
-    if (draw) p.Text(L"Click or press", TypeRole::Caption,
+    if (draw) p.Text(Tr(L"Click or press"), TypeRole::Caption,
                      D2D1::RectF(x0, y, x1, y + cap), c.text3);
     y += cap + z.space_sm() * s;
     key_row_rects_.clear();
@@ -569,8 +572,8 @@ void ClipsScreen::OpenClip(int index) {
     // An export started from an earlier overlay is still working on it: opening it would hold the
     // file the export may be about to replace.
     if (ombra::ClipBusy(clips_[index].path) && !(export_.active && export_.src == clips_[index].path)) {
-        if (host_) host_->ShowModal(L"This clip is being trimmed", L"It opens again when the trim is saved.", false,
-                                    nullptr, nullptr, ModalButtons{L"OK", L""});
+        if (host_) host_->ShowModal(Tr(L"This clip is being trimmed"), Tr(L"It opens again when the trim is saved."), false,
+                                    nullptr, nullptr, ModalButtons{N_(L"OK"), L""});
         return;
     }
     selected_ = index;
@@ -601,14 +604,14 @@ void ClipsScreen::OpenClip(int index) {
     for (const auto& n : info.audio_track_names) {  // hdlr names are UTF-8
         std::wstring w(n.size(), L'\0');
         w.resize(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, n.data(), static_cast<int>(n.size()), w.data(), static_cast<int>(w.size()))));
-        track_names_.push_back(w.empty() ? L"Audio" : w);
+        track_names_.push_back(w.empty() ? N_(L"Audio") : w);
     }
     track_on_.assign(track_names_.size(), true);
     if (player_) {
         const bool av1 = info.codec == ombra::VideoCodec::AV1, hevc = info.codec == ombra::VideoCodec::HEVC;
         if (info_ok && (av1 || hevc) && !ClipPlayer::HasDecoder(av1 ? MFVideoFormat_AV1 : MFVideoFormat_HEVC)) {
             needs_extension_ = info.codec;
-            store_btn_.label = hevc ? L"Get the HEVC Video Extensions" : L"Get the AV1 Video Extension";
+            store_btn_.label = Tr(hevc ? L"Get the HEVC Video Extensions" : L"Get the AV1 Video Extension");
             player_->Close();
         } else {
             player_->Open(c.path);
@@ -731,9 +734,9 @@ void ClipsScreen::SetEndHere() {
 void ClipsScreen::ReplaceOriginal() {
     if (selected_ < 0 || busy_ || !(Trimmed() || TracksOff()) || !host_) return;
     const std::wstring name = std::filesystem::path(clips_[selected_].path).filename().wstring();
-    host_->ShowModal(L"Replace the original?",
-                     L"The trimmed clip takes the name " + name + L". The original goes to the Recycle Bin.", true,
-                     [this] { SaveTrimmed(SaveMode::Replace); }, nullptr, ModalButtons{L"Replace", L"Cancel"});
+    host_->ShowModal(Tr(L"Replace the original?"),
+                     TrF(L"The trimmed clip takes the name {0}. The original goes to the Recycle Bin.", {name}), true,
+                     [this] { SaveTrimmed(SaveMode::Replace); }, nullptr, ModalButtons{N_(L"Replace"), N_(L"Cancel")});
 }
 
 // The kept range can only start on a keyframe: that is where a cut without re-encoding starts.
@@ -763,7 +766,7 @@ std::wstring ClipsScreen::OffTrackNames() const {
     for (size_t i = 0; i < track_on_.size() && i < track_names_.size(); ++i) {
         if (track_on_[i]) continue;
         if (!out.empty()) out += L", ";
-        out += track_names_[i];
+        out += Tr(track_names_[i]);  // "Desktop", "Mic", "Game" are Ombra's; an app's own name stays
     }
     return out;
 }
@@ -773,11 +776,11 @@ std::wstring ClipsScreen::OffTrackNames() const {
 void ClipsScreen::UpdateActionLabels() {
     size_t off = 0;
     for (bool on : track_on_) off += on ? 0 : 1;
-    if (Trimmed()) save_split_.label = L"Save trimmed";
-    else if (off == 1) save_split_.label = L"Save without " + OffTrackNames();
-    else if (off > 1) save_split_.label = L"Save without " + std::to_wstring(off) + L" tracks";
-    else save_split_.label = L"Save trimmed";
-    copy_btn_.label = Trimmed() || off ? L"Copy edited" : L"Copy";
+    if (Trimmed()) save_split_.label = Tr(L"Save trimmed");
+    else if (off == 1) save_split_.label = TrF(L"Save without {0}", {OffTrackNames()});
+    else if (off > 1) save_split_.label = ombra::TrNF(off, L"Save without {0} track", L"Save without {0} tracks", {std::to_wstring(off)});
+    else save_split_.label = Tr(L"Save trimmed");
+    copy_btn_.label = Tr(Trimmed() || off ? L"Copy edited" : L"Copy");
 }
 
 void ClipsScreen::SaveTrimmed(SaveMode mode) {
@@ -805,7 +808,7 @@ void ClipsScreen::SaveTrimmed(SaveMode mode) {
         return;
     }
     busy_ = true;
-    SetStatus(replace ? L"Replacing the original…" : L"Saving a copy…");
+    SetStatus(Tr(replace ? L"Replacing the original…" : L"Saving a copy…"));
     writes_->fetch_add(1);
     host_->RunAsync([this, d, b, post = host_->UiPoster(), writes = writes_]() mutable {
         d.r = ombra::TrimClip(d.src, d.dst, d.a, b, &d.tracks);
@@ -830,8 +833,8 @@ void ClipsScreen::SaveFinished(const SaveDone& d) {
     const ombra::TrimResult& r = d.r;
     if (!r.ok) {
         ombra::Log::Warn("clips: trim failed: %s", r.error.c_str());
-        if (r.error == "cancelled") SetStatus(L"Cancelled");
-        else SetStatus(d.replace ? L"Couldn't replace the original" : L"Couldn't save the copy");
+        if (r.error == "cancelled") SetStatus(Tr(L"Cancelled"));
+        else SetStatus(Tr(d.replace ? L"Couldn't replace the original" : L"Couldn't save the copy"));
         if (d.replace && d.gen == generation_ && selected_ >= 0 && clips_[selected_].path == d.src && player_)
             player_->Open(d.src);  // closed for the export
         return;
@@ -861,16 +864,16 @@ void ClipsScreen::SaveFinished(const SaveDone& d) {
                 LoadDetails(d.gen, {d.src});
                 OpenClip(selected_);
             }
-            SetStatus(L"Replaced the original (" + FormatDuration(r.end_s - r.start_s) + L"); the old one is in the Recycle Bin");
+            SetStatus(TrF(L"Replaced the original ({0}); the old one is in the Recycle Bin", {FormatDuration(r.end_s - r.start_s)}));
             return;
         }
         // Both files stay when the original couldn't go: the trim under its own name.
         if (player_ && on_src) player_->Open(d.src);
-        SetStatus(L"Saved as " + name + L": the original couldn't go to the Recycle Bin, so it's kept");
+        SetStatus(TrF(L"Saved as {0}: the original couldn't go to the Recycle Bin, so it's kept", {name}));
     } else {
         last_trim_ = {d.src, d.a, d.out_saved, d.tracks, d.dst};
         if (d.then_copy) CopyToClipboard(d.dst);
-        else SetStatus(L"Saved " + name + L" (" + FormatDuration(r.end_s - r.start_s) + L")");
+        else SetStatus(TrF(L"Saved {0} ({1})", {name, FormatDuration(r.end_s - r.start_s)}));
     }
     // List it, keeping the player on the clip it was cut from.
     if (d.gen == generation_ && selected_ >= 0) {
@@ -906,7 +909,7 @@ void ClipsScreen::StartExport(const SaveDone& d, double end_s) {
     if (!cancel || !self_proc || !CreatePipe(&rd, &wr, &sa, 0)) {
         if (cancel) CloseHandle(cancel);
         if (self_proc) CloseHandle(self_proc);
-        SetStatus(L"Couldn't start the trim");
+        SetStatus(Tr(L"Couldn't start the trim"));
         return;
     }
     SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
@@ -948,7 +951,7 @@ void ClipsScreen::StartExport(const SaveDone& d, double end_s) {
         CloseHandle(rd);
         CloseHandle(cancel);
         if (d.replace && player_) player_->Open(d.src);
-        SetStatus(L"Couldn't start the trim");
+        SetStatus(Tr(L"Couldn't start the trim"));
         return;
     }
     CloseHandle(pi.hThread);
@@ -1016,7 +1019,7 @@ void ClipsScreen::StartExport(const SaveDone& d, double end_s) {
             SaveFinished(d);
         });
     });
-    SetStatus(d.replace ? L"Replacing the original…" : L"Saving a copy…");
+    SetStatus(Tr(d.replace ? L"Replacing the original…" : L"Saving a copy…"));
 }
 
 void ClipsScreen::CancelExport() {
@@ -1052,7 +1055,7 @@ bool ClipsScreen::ReplaceWithTrim(const std::wstring& src, const std::wstring& t
 
 void ClipsScreen::CopyToClipboard(const std::wstring& path) {
     if (NativeWindowBlocked(L"clipboard: " + path)) {
-        SetStatus(L"Copied");
+        SetStatus(Tr(L"Copied"));
         return;
     }
     // CF_HDROP: the file itself, which Discord, Explorer and chat apps paste as an attachment.
@@ -1078,8 +1081,8 @@ void ClipsScreen::CopyToClipboard(const std::wstring& path) {
     }
     if (drop) GlobalFree(drop);
     if (effect) GlobalFree(effect);
-    SetStatus(ok ? L"Copied " + std::filesystem::path(path).filename().wstring() + L": paste it into Discord or a folder"
-                 : L"Couldn't copy to the clipboard");
+    SetStatus(ok ? TrF(L"Copied {0}: paste it into Discord or a folder", {std::filesystem::path(path).filename().wstring()})
+                 : std::wstring(Tr(L"Couldn't copy to the clipboard")));
 }
 
 void ClipsScreen::ShowInFolder() {
@@ -1092,20 +1095,20 @@ void ClipsScreen::DeleteClip() {
     if (selected_ < 0 || !host_) return;
     const std::wstring path = clips_[selected_].path;
     const std::wstring name = std::filesystem::path(path).filename().wstring();
-    host_->ShowModal(L"Delete this clip?", name + L" goes to the Recycle Bin.", true, [this, path] {
+    host_->ShowModal(Tr(L"Delete this clip?"), TrF(L"{0} goes to the Recycle Bin.", {name}), true, [this, path] {
         if (player_) player_->Close();  // the engine holds the file open
         NativeWindowBlocked(L"Recycle Bin: " + path);  // --drive reports it; an isolated instance deletes
         const bool ok = ombra::RecycleClip(path, host_->OwnerWindow());
         if (!ok) {
             if (player_ && selected_ >= 0) player_->Open(path);
-            SetStatus(L"Couldn't delete the clip");
+            SetStatus(Tr(L"Couldn't delete the clip"));
             return;
         }
         const int idx = selected_;
         CloseClip();
         if (idx >= 0 && idx < static_cast<int>(clips_.size()) && clips_[idx].path == path) clips_.erase(clips_.begin() + idx);
         host_->RequestRepaint();
-    }, nullptr, ModalButtons{L"Delete", L"Cancel"});
+    }, nullptr, ModalButtons{N_(L"Delete"), N_(L"Cancel")});
 }
 
 // ---- layout and drawing ------------------------------------------------------------------
@@ -1149,7 +1152,7 @@ void ClipsScreen::Layout(const D2D1_RECT_F& outer, float dpi_scale) {
         float y = bounds.top + HeaderDip(z) * s;
         filter_chips_.visible = games_.size() > 1;
         if (filter_chips_.visible) {
-            filter_chips_.options = {L"All"};
+            filter_chips_.options = {Tr(L"All")};
             filter_chips_.options.insert(filter_chips_.options.end(), games_.begin(), games_.end());
             filter_chips_.selected = filter_ + 1;
             const D2D1_SIZE_F m = filter_chips_.Measure(LayoutConstraints{}, ctx);
@@ -1244,7 +1247,7 @@ void ClipsScreen::Layout(const D2D1_RECT_F& outer, float dpi_scale) {
         bool fits = true;
         for (size_t i = 0; i < track_chips_.size(); ++i) {
             ToggleChipControl& chip = *track_chips_[i];
-            chip.label = track_names_[i];
+            chip.label = Tr(track_names_[i]);
             chip.icon = track_names_[i].find(L"Mic") != std::wstring::npos ? IconType::Mic : IconType::Volume;
             chip.on = track_on_[i];
             const float w = chip.Measure(LayoutConstraints{}, ctx).width;
@@ -1287,10 +1290,11 @@ void ClipsScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_sca
         for (const auto& clip : clips_) total += clip.bytes;
         const float text_r = (sort_select_.visible ? sort_select_.bounds.left : open_folder_btn_.bounds.left) - z.space_sm() * s;
         const float title_b = bounds_.top + LineHeight(TypeRole::Title) * s;
-        p.Text(L"Clips", TypeRole::Title, D2D1::RectF(bounds_.left, bounds_.top, text_r, title_b), c.text);
+        p.Text(Tr(L"Clips"), TypeRole::Title, D2D1::RectF(bounds_.left, bounds_.top, text_r, title_b), c.text);
         const std::wstring sub = loading_ && clips_.empty()
-                                     ? L"Looking for clips…"
-                                     : std::to_wstring(clips_.size()) + (clips_.size() == 1 ? L" clip · " : L" clips · ") + FormatBytes(total);
+                                     ? std::wstring(Tr(L"Looking for clips…"))
+                                     : ombra::TrNF(clips_.size(), L"{0} clip · {1}", L"{0} clips · {1}",
+                                                   {std::to_wstring(clips_.size()), FormatBytes(total)});
         p.Text(sub, TypeRole::Caption, D2D1::RectF(bounds_.left, title_b, text_r, title_b + LineHeight(TypeRole::Caption) * s), c.text3);
         open_folder_btn_.Draw(dc, theme, s);
         sort_select_.Draw(dc, theme, s);
@@ -1302,8 +1306,8 @@ void ClipsScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_sca
             const float icon = z.space_xxl() * s;
             DrawIcon(dc, theme, IconType::Film, (bounds_.left + bounds_.right) * 0.5f, cy - icon, icon, p.B(c.text3).Get());
             const float lb = LineHeight(TypeRole::Label) * s;
-            p.Text(L"No clips yet", TypeRole::Label, D2D1::RectF(bounds_.left, cy, bounds_.right, cy + lb), c.text, {TextAlign::Center});
-            p.Text(L"Saved replays show up here.", TypeRole::Caption,
+            p.Text(Tr(L"No clips yet"), TypeRole::Label, D2D1::RectF(bounds_.left, cy, bounds_.right, cy + lb), c.text, {TextAlign::Center});
+            p.Text(Tr(L"Saved replays show up here."), TypeRole::Caption,
                    D2D1::RectF(bounds_.left, cy + lb, bounds_.right, cy + lb + LineHeight(TypeRole::Caption) * s), c.text3,
                    {TextAlign::Center});
             bar_.Place(0, 0, 0, 0, 0, 0);  // no grid, no bar
@@ -1420,13 +1424,17 @@ void ClipsScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_sca
     } else {
         // On the black video box in either theme: light text, not a theme colour.
         std::wstring msg;
-        if (export_.active && export_.replace) msg = L"Replacing the original…";
+        if (export_.active && export_.replace) msg = Tr(L"Replacing the original…");
         else if (needs_extension_ == ombra::VideoCodec::HEVC)
-            msg = L"This clip is HEVC. Windows plays it with Microsoft's HEVC Video Extensions.";
-        else if (needs_extension_) msg = L"This clip is AV1. Windows plays it with Microsoft's free AV1 Video Extension.";
-        else if (!player_) msg = L"Preview isn't available on this graphics device.";
-        else if (st == ClipPlayer::State::Failed) msg = player_->Error();
-        else msg = L"Loading…";
+            msg = Tr(L"This clip is HEVC. Windows plays it with Microsoft's HEVC Video Extensions.");
+        else if (needs_extension_) msg = Tr(L"This clip is AV1. Windows plays it with Microsoft's free AV1 Video Extension.");
+        else if (!player_) msg = Tr(L"Preview isn't available on this graphics device.");
+        else if (st == ClipPlayer::State::Failed) {
+            // clip_player.cpp's two: "Playback stopped with an error", "This clip can't be played (error N, 0x...)".
+            const std::wstring& e = player_->Error();
+            const std::wstring head = N_(L"This clip can't be played");
+            msg = e.rfind(head, 0) == 0 ? Tr(head) + e.substr(head.size()) : Tr(e);
+        } else msg = Tr(L"Loading…");
         const float cy = paint::Cy(video_rect_), m = z.space_lg() * s;
         p.Text(msg, TypeRole::Body, D2D1::RectF(video_rect_.left + m, cy - LineHeight(TypeRole::Body) * s, video_rect_.right - m, cy),
                D2D1::ColorF(1, 1, 1, 0.75f), {TextAlign::Center});
@@ -1502,8 +1510,8 @@ void ClipsScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_sca
         p.Fill(bar, r, c.accent_soft);
         const float fill_x = bar.left + (bar.right - bar.left) * (export_.total ? static_cast<float>(export_.done) / export_.total : 0.0f);
         if (export_.total) p.Fill(D2D1::RectF(bar.left, bar.top, fill_x, bar.bottom), r, c.accent);
-        const std::wstring what = export_.finishing ? std::wstring(L"Finishing…")
-                                                    : (export_.replace ? L"Replacing " : L"Saving ") + std::to_wstring(pct) + L"%";
+        const std::wstring what = export_.finishing ? std::wstring(Tr(L"Finishing…"))
+                                                    : TrF(export_.replace ? L"Replacing {0}%" : L"Saving {0}%", {std::to_wstring(pct)});
         // The label in on_accent over the fill and in text over the rest, so it reads across the edge.
         dc->PushAxisAlignedClip(D2D1::RectF(bar.left, bar.top, fill_x, bar.bottom), D2D1_ANTIALIAS_MODE_ALIASED);
         p.Text(what, TypeRole::Label, bar, c.on_accent, {TextAlign::Center});
@@ -1520,11 +1528,11 @@ void ClipsScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_sca
     // What a save or copy will contain, then (right) the last action's result.
     const float y = play_btn_.bounds.bottom + z.space_sm() * s;
     const float cb = y + LineHeight(TypeRole::Caption) * s;
-    std::wstring range = Trimmed() ? L"Keeps " + FormatDuration(trim_in_) + L" – " + FormatDuration(trim_out_) + L"  (" +
-                                         FormatDuration(trim_out_ - trim_in_) + L")"
-                                   : L"Drag the ends of the timeline to trim";
+    std::wstring range = Trimmed() ? TrF(L"Keeps {0} – {1}  ({2})", {FormatDuration(trim_in_), FormatDuration(trim_out_),
+                                                                     FormatDuration(trim_out_ - trim_in_)})
+                                   : std::wstring(Tr(L"Drag the ends of the timeline to trim"));
     if (!exporting && NeedsReencode())
-        range += L"  ·  starts between keyframes: saving re-encodes";
+        range = TrF(L"{0}  ·  starts between keyframes: saving re-encodes", {range});
     p.Text(range, TypeRole::Caption, D2D1::RectF(bounds_.left, y, bounds_.right, cb), c.text3);
     {  // the card is as tall as its rows
         keys_card_.bottom = KeysCardFlow(dc, theme, s, false);
@@ -1535,7 +1543,7 @@ void ClipsScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_sca
     }
     if (TracksOff()) {
         const float x = bounds_.left + p.TextW(range, TypeRole::Caption) + z.space_lg() * s;
-        p.Text(L"Saves and copies leave out: " + OffTrackNames(), TypeRole::Caption, D2D1::RectF(x, y, bounds_.right, cb), c.warning);
+        p.Text(TrF(L"Saves and copies leave out: {0}", {OffTrackNames()}), TypeRole::Caption, D2D1::RectF(x, y, bounds_.right, cb), c.warning);
     }
     if (!status_.empty() && motion::NowMs() < status_until_) {
         const float tw = p.TextW(status_, TypeRole::Caption);
@@ -1632,11 +1640,13 @@ std::wstring ClipsScreen::MarkerTooltip(const MarkerGroup& g) const {
         if (g.members[k] >= static_cast<int>(ms.size())) return {};  // drawn from a list since replaced
         const ombra::FileMarker& m = ms[g.members[k]];
         if (!out.empty()) out += L"\n";
-        out += m.label.empty() ? ombra::WideFromUtf8(ombra::MarkerTypeTitle(m.type)) : ombra::WideFromUtf8(m.label);
+        // A type's title is Ombra's ("Clip saved", "Kill"); a label is the app's own and stays as written.
+        out += m.label.empty() ? Tr(ombra::WideFromUtf8(ombra::MarkerTypeTitle(m.type))) : ombra::WideFromUtf8(m.label);
         if (!m.app.empty()) out += L"  ·  " + ombra::WideFromUtf8(m.app);
         out += L"  " + FormatPrecise(m.at_s);
     }
-    if (g.members.size() > kMaxLines) out += L"\n+" + std::to_wstring(g.members.size() - kMaxLines) + L" more";
+    if (g.members.size() > kMaxLines) out += L"\n" + ombra::TrNF(g.members.size() - kMaxLines, L"+{0} more", L"+{0} more",
+                                                                          {std::to_wstring(g.members.size() - kMaxLines)});
     return out;
 }
 

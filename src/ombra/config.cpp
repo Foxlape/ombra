@@ -4,6 +4,7 @@
 #include "ombra/audio_tracks.h"
 #include "ombra/games.h"
 #include "ombra/hotkey_spec.h"
+#include "ombra/i18n.h"
 
 #include "ombra/json.h"
 #include "ombra/log.h"
@@ -283,17 +284,18 @@ bool UserThemeNameOk(const std::string& name, const std::vector<UserTheme>& them
         if (err) *err = why;
         return false;
     };
-    if (name.empty()) return fail("a theme needs a name");
-    if (Utf8Chars(name) > kMaxUserThemeName) return fail("a theme name is at most 32 characters");
-    if (name.front() == ' ' || name.back() == ' ') return fail("a theme name can't start or end with a space");
+    // English for the config file's errors; the UI's rename prompt translates them.
+    if (name.empty()) return fail(N_("a theme needs a name"));
+    if (Utf8Chars(name) > kMaxUserThemeName) return fail(N_("a theme name is at most 32 characters"));
+    if (name.front() == ' ' || name.back() == ' ') return fail(N_("a theme name can't start or end with a space"));
     for (unsigned char c : name)
-        if (c < 0x20 || c == 0x7F) return fail("a theme name can't hold control characters");
+        if (c < 0x20 || c == 0x7F) return fail(N_("a theme name can't hold control characters"));
     const std::string low = AsciiLower(name);
-    if (low == "system") return fail("a preset already has that name");
+    if (low == "system") return fail(N_("a preset already has that name"));
     for (const UiPalette& p : kUiPalettes)
         if (low == AsciiLower(NarrowUtf8(p.name))) return fail("a preset already has that name");
     for (const UserTheme& t : themes)
-        if (t.id != self_id && AsciiLower(t.name) == low) return fail("another theme has that name");
+        if (t.id != self_id && AsciiLower(t.name) == low) return fail(N_("another theme has that name"));
     return true;
 }
 
