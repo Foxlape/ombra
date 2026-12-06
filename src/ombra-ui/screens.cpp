@@ -1236,7 +1236,7 @@ void SettingsScreen::ApplyRecordingGpus(const ombra::JsonValue& status) {
     }
     recording_gpu_now_ = str(status, "encoder_adapter");
     recording_on_cpu_  = str(status, "encoder_backend") == "x264";
-    driver_too_old_    = str(status, "encoder_fallback") == "driver_too_old";
+    encoder_fallback_  = str(status, "encoder_fallback");
     display_owner_gpu_ = str(status, "gpu_display_owner");
     codec_now_         = str(status, "encoder_codec");
 }
@@ -1267,7 +1267,14 @@ void SettingsScreen::SeedRecordingGpusForSnapshot(bool cpu_fallback, bool panel,
     display_owner_gpu_ = owner;
     codec_now_         = "av1";
     recording_on_cpu_  = cpu_fallback;
-    driver_too_old_    = cpu_fallback && driver_too_old;
+    encoder_fallback_  = !cpu_fallback                               ? ""
+                         : driver_too_old                            ? "driver_too_old"
+                         : driver == SnapshotNvidiaDriver::NoEncoder ? "no_encoder"
+                                                                     : "";
+    if (driver == SnapshotNvidiaDriver::NoEncoder) {  // the probe leaves it out: a desktop with the CPU alone
+        recording_gpus_.erase(recording_gpus_.begin(), recording_gpus_.begin() + 2);
+        display_owner_gpu_ = "NVIDIA GeForce GT 1030";
+    }
     if (driver_too_old) {  // the probe lists it flagged, without codecs
         recording_gpus_[0].driver_too_old = true;
         recording_gpus_[0].hevc = recording_gpus_[0].av1 = false;
@@ -1282,7 +1289,10 @@ void SettingsScreen::SeedRecordingGpusForSnapshot(bool cpu_fallback, bool panel,
         codec_now_ = "h264";
     }
     if (cpu_fallback) {
-        recording_gpu_now_ = driver_too_old ? recording_gpus_[0].name : "AMD Radeon 780M Graphics";  // the adapter capture runs on
+        // The adapter capture runs on.
+        recording_gpu_now_ = driver_too_old                              ? recording_gpus_[0].name
+                             : driver == SnapshotNvidiaDriver::NoEncoder ? display_owner_gpu_
+                                                                         : "AMD Radeon 780M Graphics";
         codec_now_         = "h264";
     }
 }
@@ -3560,7 +3570,11 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
 
         if (recording_gpus_.empty()) {
             card->help = ombra::Tr(L"Waiting for the engine to report its GPUs.");
-        } else if (recording_on_cpu_ && pref != "cpu" && driver_too_old_) {
+        } else if (recording_on_cpu_ && pref != "cpu" && encoder_fallback_ == "no_encoder") {
+            card->help = ombra::Tr(L"Your GPU has no video encoder, so " OMBRA_PRODUCT_NAME " records on the CPU. That takes "
+                                   L"several cores and can lower your game's FPS. A driver update won't change it; a lower "
+                                   L"resolution or frame rate under Capture eases the load.");
+        } else if (recording_on_cpu_ && pref != "cpu" && encoder_fallback_ == "driver_too_old") {
             card->help = ombra::Tr(L"Your NVIDIA driver is too old for " OMBRA_PRODUCT_NAME "'s GPU encoder, so it records on the CPU. "
                                    L"That takes several cores and can lower your game's FPS. Update the driver from NVIDIA's "
                                    L"website or the NVIDIA app, then restart " OMBRA_PRODUCT_NAME ".");

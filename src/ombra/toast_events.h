@@ -49,6 +49,7 @@ inline constexpr ToastEventRow kToastEventRows[] = {
     {L"buffer_storage_lost", ToastRow::kProblems, ToastSound::kProblem},
     {L"cpu_encoder", ToastRow::kProblems, ToastSound::kProblem},
     {L"cpu_encoder_old_driver", ToastRow::kProblems, ToastSound::kProblem},
+    {L"cpu_encoder_no_encoder", ToastRow::kProblems, ToastSound::kProblem},
     {L"engine_restart_gpu_hang", ToastRow::kProblems, ToastSound::kProblem},
     {L"bookmark_full", ToastRow::kProblems, ToastSound::kProblem},
 };

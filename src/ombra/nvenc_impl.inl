@@ -187,7 +187,14 @@ bool NvencEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t f
     open.deviceType = NV_ENC_DEVICE_TYPE_DIRECTX;
     open.device     = device;
     open.apiVersion = NVENCAPI_VERSION;
-    OMBRA_NVC_OPEN(fn_.nvEncOpenEncodeSessionEx(&open, &enc_));
+    if (const NVENCSTATUS s = fn_.nvEncOpenEncodeSessionEx(&open, &enc_); s != NV_ENC_SUCCESS) {
+        if (s == NV_ENC_ERR_NO_ENCODE_DEVICE || s == NV_ENC_ERR_UNSUPPORTED_DEVICE) OMBRA_OPEN_FAIL(kFaultNoEncoderOnGpu);
+        // Spelled as OMBRA_NVC_OPEN would: the fault code is an existing error report's.
+        static constexpr const char* kCall = "fn_.nvEncOpenEncodeSessionEx(&open, &enc_)";
+        if (!nonfatal_open_) DieNv(kCall, s);
+        ReportFault(kCall, s);
+        return false;
+    }
 
     codec_ = options.codec;
     // HEVC is on every NVENC GPU but first-generation Maxwell.

@@ -168,6 +168,7 @@ const ToastEntry* ToastEntries(size_t* count) {
         // The engine fell back to x264 because no GPU encoder would open (supervisor.h).
         {L"cpu_encoder", I::Alert, N_(L"Recording on the CPU"), N_(L"The GPU encoder failed"), T::Warning, false},
         {L"cpu_encoder_old_driver", I::Alert, N_(L"Recording on the CPU"), N_(L"NVIDIA driver too old"), T::Warning, false},
+        {L"cpu_encoder_no_encoder", I::Alert, N_(L"Recording on the CPU"), N_(L"This GPU has no video encoder"), T::Warning, false},
         // The engine restarted to free encoders a hung GPU left behind (supervisor.h): the buffer is gone.
         {L"engine_restart_gpu_hang", I::Alert, N_(L"Buffer restarted"), N_(L"The GPU stopped responding"), T::Warning, false},
     };

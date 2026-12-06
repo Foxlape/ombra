@@ -479,8 +479,9 @@ public:
     // --snapshots only: this laptop's two GPUs, the RTX driving the display and recording (`panel`: the
     // 780M does both, the laptop's own screen; `game_on_rtx`: and a game on the RTX records there).
     // `driver`: the RTX's driver is current, older than any NVENC API this build carries (records on
-    // the CPU), or stops below the API with AV1 (records H.264 through the 11.1 copy).
-    enum class SnapshotNvidiaDriver { Current, TooOld, NoAv1 };
+    // the CPU), or stops below the API with AV1 (records H.264 through the 11.1 copy). NoEncoder: an
+    // NVIDIA GPU without an encoder (the probe leaves it out) on a desktop, recording on the CPU.
+    enum class SnapshotNvidiaDriver { Current, TooOld, NoAv1, NoEncoder };
     void SeedRecordingGpusForSnapshot(bool cpu_fallback = false, bool panel = false, bool game_on_rtx = false,
                                       SnapshotNvidiaDriver driver = SnapshotNvidiaDriver::Current);
     // --snapshots only: a list_games reply like this laptop's (17 entries, some not games, two
@@ -988,7 +989,7 @@ private:
     };
     std::vector<RecordingGpu> recording_gpus_;
     bool                      recording_on_cpu_ = false;  // get_status.encoder_backend == "x264"
-    bool                      driver_too_old_   = false;  // get_status.encoder_fallback == "driver_too_old"
+    std::string               encoder_fallback_;  // get_status.encoder_fallback: "driver_too_old", "no_encoder" or ""
     std::string               recording_gpu_now_;  // the adapter the engine records on right now
     std::string               codec_now_;          // get_status encoder_codec: "av1"/"hevc"/"h264", "" before a pipeline runs
     std::string               display_owner_gpu_;

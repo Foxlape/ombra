@@ -3906,6 +3906,28 @@ TEST_CASE("ui: an NVIDIA driver too old dims its tile and names the cause") {
     CHECK(tiles[0]->note_tone == SettingRow::Tone::Neutral);
 }
 
+// An NVIDIA GPU without an encoder: the card names the GPU as the cause, not the driver.
+TEST_CASE("ui: a GPU without an encoder says a driver update won't help") {
+    FakeScreenHost host;
+    SettingsScreen screen(&host);
+    const auto specs = RealSpecs();
+    const auto config = DefaultConfigJson();
+    screen.InitSchema(specs, &config);
+    screen.SeedRecordingGpusForSnapshot(/*cpu_fallback=*/true, false, false,
+                                        SettingsScreen::SnapshotNvidiaDriver::NoEncoder);
+    screen.SetActiveRail(kRailAdvanced);
+    screen.SetActiveSubTab(0);
+    screen.Layout(D2D1::RectF(0, 0, 1280, 800), 1.0f);
+
+    auto card = ContainerTitled(screen, L"Recording GPU");
+    REQUIRE(card);
+    CHECK(card->help.rfind(L"Your GPU has no video encoder", 0) == 0);
+    auto tiles = CardTiles(card);
+    REQUIRE(tiles.size() == 2);  // Auto and the CPU: the probe leaves the GPU out
+    CHECK(tiles[0]->note == L"Fell back to the CPU");
+    CHECK(tiles[1]->note == L"Recording now");
+}
+
 // A driver between NVENC API 11.1 and 13.0 records on the RTX through the 11.1 copy, H.264 only:
 // the tile is a normal one without AV1, and the AV1 row names the driver instead of the GPU.
 TEST_CASE("ui: a driver too old for AV1 says the driver, not the GPU, lacks it") {

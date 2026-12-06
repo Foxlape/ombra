@@ -1341,9 +1341,13 @@ JsonValue PipeRequest::OnGetStatus() {
                  ? JsonValue{} : JsonValue::MakeStr(NarrowUtf8(gpu_summary.display_owner_description)));
     resp.Set("encoder_backend", JsonValue::MakeStr(BackendName(encode_adapter.backend)));
     // Why it is on the CPU when that wasn't the pick: only a reason the user can act on.
-    if (encode_adapter.backend == EncoderBackend::X264 &&
-        supervisor.CpuFallbackCode() == IVideoEncoder::kFaultDriverTooOld)
-        resp.Set("encoder_fallback", JsonValue::MakeStr("driver_too_old"));
+    if (encode_adapter.backend == EncoderBackend::X264) {
+        const std::string code = supervisor.CpuFallbackCode();
+        if (code == IVideoEncoder::kFaultDriverTooOld)
+            resp.Set("encoder_fallback", JsonValue::MakeStr("driver_too_old"));
+        else if (IVideoEncoder::NoHardwareEncoder(code))
+            resp.Set("encoder_fallback", JsonValue::MakeStr("no_encoder"));
+    }
     // What the running pipeline opened (AV1 falls back to H.264 inside the encoder); absent
     // before the first pipeline build.
     if (const auto params = supervisor.CurrentParams(); params.width > 0)

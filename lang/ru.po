@@ -1745,6 +1745,10 @@ msgid "Waiting for the engine to report its GPUs."
 msgstr "Движок ещё не сообщил, какие есть GPU."
 
 #: src/ombra-ui/screens.cpp
+msgid "Your GPU has no video encoder, so Ombra records on the CPU. That takes several cores and can lower your game's FPS. A driver update won't change it; a lower resolution or frame rate under Capture eases the load."
+msgstr "В вашем GPU нет видеокодировщика, поэтому Ombra записывает на процессоре. Это занимает несколько ядер и может снизить FPS в игре. Обновление драйвера этого не изменит; нагрузку снизит меньшее разрешение или частота кадров в разделе «Захват»."
+
+#: src/ombra-ui/screens.cpp
 msgid "Your NVIDIA driver is too old for Ombra's GPU encoder, so it records on the CPU. That takes several cores and can lower your game's FPS. Update the driver from NVIDIA's website or the NVIDIA app, then restart Ombra."
 msgstr "Драйвер NVIDIA слишком старый для GPU-кодировщика Ombra, поэтому запись идёт на процессоре. Это занимает несколько ядер и может снизить FPS в игре. Драйвер можно обновить на сайте NVIDIA или в приложении NVIDIA, затем перезапустить Ombra."
 
@@ -3115,6 +3119,10 @@ msgstr "Кодировщик GPU не запустился"
 #: src/ombra-ui/toast_window.cpp
 msgid "NVIDIA driver too old"
 msgstr "Драйвер NVIDIA устарел"
+
+#: src/ombra-ui/toast_window.cpp
+msgid "This GPU has no video encoder"
+msgstr "В этом GPU нет видеокодировщика"
 
 #: src/ombra-ui/toast_window.cpp
 msgid "Buffer restarted"

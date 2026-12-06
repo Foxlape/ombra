@@ -620,6 +620,36 @@ TEST_CASE("gpu: a hardware encoder that won't open falls back to x264, once per 
     CheckCleanH264(rig.SavedPath(), 320, 180);
 }
 
+// A GPU whose driver refuses it a session has no encoder: the notice says so, and a rebuild goes
+// straight back to the CPU instead of retrying through the backoff.
+TEST_CASE("gpu: a GPU without an encoder falls back to x264 at once and says why" * doctest::test_suite("gpu")) {
+    EncoderOptions opts;
+    opts.adapter = "nvidia";
+    PipelineRig      rig(L"x264-no-encoder", opts);
+    std::atomic<int> fallbacks{0};
+    std::string      code_seen;
+    rig.supervisor.SetEncoderFactory([](EncoderBackend b) -> std::unique_ptr<IVideoEncoder> {
+        if (b == EncoderBackend::X264) return CreateVideoEncoder(b);
+        return std::make_unique<UnopenableEncoder>(IVideoEncoder::kFaultNoEncoderOnGpu);
+    });
+    rig.supervisor.SetEncoderFallbackCallback([&](const std::string& code) {
+        code_seen = code;
+        ++fallbacks;
+    });
+    rig.Start();
+    CHECK(rig.supervisor.CurrentEncodeAdapter().backend == EncoderBackend::X264);
+    CHECK(IVideoEncoder::NoHardwareEncoder(code_seen));
+    CHECK(rig.supervisor.CpuFallbackCode() == IVideoEncoder::kFaultNoEncoderOnGpu);
+
+    const auto rebuilds = rig.supervisor.RebuildCount();
+    const auto t0       = std::chrono::steady_clock::now();
+    rig.supervisor.TestInjectDeviceRemoved();
+    REQUIRE(WaitFor([&] { return rig.supervisor.RebuildCount() > rebuilds; }, 15000ms));
+    CHECK(std::chrono::steady_clock::now() - t0 < 2500ms);  // one build, not 1 + 2 + 4 s of backoff
+    CHECK(rig.supervisor.CurrentEncodeAdapter().backend == EncoderBackend::X264);
+    CHECK(fallbacks.load() == 1);
+}
+
 namespace {
 // A real encoder that notes the bitrate it was opened with.
 class BitrateSpyEncoder final : public IVideoEncoder {

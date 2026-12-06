@@ -133,6 +133,15 @@ public:
     // leads to isn't sent as an error report.
     static constexpr const char* kFaultNoNvencLibrary =
         "nvEncodeAPI64.dll not found (no NVIDIA driver, or a GPU without NVENC)";
+    // FaultCode() when the driver loads but refuses the session for this GPU (NV_ENC_ERR_NO_ENCODE_DEVICE
+    // or NV_ENC_ERR_UNSUPPORTED_DEVICE: a GT 1030, some MX chips), which OBS also reports as an
+    // unsupported device. Won't change in this run, and nothing to report either.
+    static constexpr const char* kFaultNoEncoderOnGpu = "the GPU has no NVENC";
+    // A fallback with this code means the GPU itself can't encode: the UI says so instead of
+    // suggesting a driver update.
+    static bool NoHardwareEncoder(const std::string& code) {
+        return code == kFaultNoNvencLibrary || code == kFaultNoEncoderOnGpu;
+    }
     // FaultCode() when the size is outside what the encoder takes for the codec it opened (a
     // minimized window's 160x28, H.264 past 4096 wide); SizeLimits() then says what it takes.
     static constexpr const char* kFaultSizeOutOfRange = "size_out_of_range";

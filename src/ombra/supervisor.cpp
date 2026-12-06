@@ -452,12 +452,15 @@ bool PipelineSupervisor::OpenEncodeStage(ICaptureSource& capture, bool fatal_ope
     }
     // A driver too old for every NVENC API this build carries won't change until it's updated: no
     // retries, and auto never picks that GPU again in this run (ResolveAdapter).
-    const bool driver_too_old = hardware && !opened && encoder->FaultCode() == IVideoEncoder::kFaultDriverTooOld;
-    if (driver_too_old) unusable_gpu_ = adapter.luid;
+    // The same for a GPU whose driver refuses it a session: it has no encoder.
+    const std::string fault = hardware && !opened ? encoder->FaultCode() : std::string();
+    const bool driver_too_old = fault == IVideoEncoder::kFaultDriverTooOld;
+    const bool permanent      = driver_too_old || fault == IVideoEncoder::kFaultNoEncoderOnGpu;
+    if (permanent) unusable_gpu_ = adapter.luid;
     // No NVENC library: no driver, or a GPU without NVENC. Retried like any failure (mid driver
     // update the DLL is briefly missing), but the fallback isn't a bug to report.
-    const bool no_nvenc = hardware && !opened && encoder->FaultCode() == IVideoEncoder::kFaultNoNvencLibrary;
-    if (hardware && !opened && (fatal_open || driver_too_old || ++hw_open_failures_ >= kHwOpenFailuresBeforeCpu)) {
+    const bool no_encoder = IVideoEncoder::NoHardwareEncoder(fault);
+    if (hardware && !opened && (fatal_open || permanent || ++hw_open_failures_ >= kHwOpenFailuresBeforeCpu)) {
         const std::string reason = std::string(BackendName(adapter.backend)) + " would not open: " +
                                    encoder->FaultReason();
         // Auto picked the display's GPU over another with a hardware encoder: that one comes before
@@ -487,7 +490,7 @@ bool PipelineSupervisor::OpenEncodeStage(ICaptureSource& capture, bool fatal_ope
                                                       std::to_string(r.max_height));
         }
         if (limits) report.emplace_back("refit", "tried");
-        if (!no_nvenc)
+        if (!no_encoder)
             crash_upload::ReportError(crash_upload::ErrorKind::Encoder, "fallback:" + (code.empty() ? "unknown" : code),
                                       BackendName(adapter.backend),
                                       "hardware encoder would not open, recording on the CPU", std::nullopt, report);

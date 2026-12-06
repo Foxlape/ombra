@@ -1241,7 +1241,9 @@ int RunEngine(int argc, wchar_t** argv) {
                 SpawnToast(event, ReadLiveConfig(cfg, [](const Config& c) { return ToastShowFor(c, ToastRow::kProblems); }));
             };
             mp->supervisor->SetEncoderFallbackCallback([problem](const std::string& code) {
-                problem(code == IVideoEncoder::kFaultDriverTooOld ? L"cpu_encoder_old_driver" : L"cpu_encoder");
+                problem(code == IVideoEncoder::kFaultDriverTooOld   ? L"cpu_encoder_old_driver"
+                        : IVideoEncoder::NoHardwareEncoder(code) ? L"cpu_encoder_no_encoder"
+                                                                 : L"cpu_encoder");
             });
             mp->supervisor->SetRingStorageLostCallback([problem] { problem(L"buffer_storage_lost"); });
             // Quick and non-blocking (spawn, then WM_QUIT to the pump), so the watchdog can call it.
