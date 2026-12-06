@@ -83,6 +83,9 @@ struct SettingMeta {
     X(ui_toast_on_screenshot, "ui.toast_on_screenshot", true, Tier::Common, "Notifications", \
       "", "", ApplyTier::Free, true, \
       "Screenshot popup", "A popup when a screenshot is saved.", "") \
+    X(ui_toast_on_bookmark, "ui.toast_on_bookmark", true, Tier::Common, "Notifications", \
+      "", "", ApplyTier::Free, true, \
+      "Bookmark popup", "A popup when the bookmark hotkey marks a moment, or there was nothing to mark.", "") \
     X(ui_toast_on_buffer_toggle, "ui.toast_on_buffer_toggle", true, Tier::Common, "Notifications", \
       "", "", ApplyTier::Free, true, \
       "Buffer on/off popup", "A popup when the instant-replay buffer is turned on or off.", "") \
@@ -99,6 +102,9 @@ struct SettingMeta {
     X(ui_toast_sound_on_screenshot, "ui.toast_sound_on_screenshot", false, Tier::Common, "Notifications", \
       "", "", ApplyTier::Free, true, \
       "Screenshot sound", "A sound when a screenshot is saved.", "") \
+    X(ui_toast_sound_on_bookmark, "ui.toast_sound_on_bookmark", true, Tier::Common, "Notifications", \
+      "", "", ApplyTier::Free, true, \
+      "Bookmark sound", "A sound when the bookmark hotkey marks a moment, or there was nothing to mark.", "") \
     X(ui_toast_sound_on_buffer_toggle, "ui.toast_sound_on_buffer_toggle", false, Tier::Common, "Notifications", \
       "", "", ApplyTier::Free, true, \
       "Buffer on/off sound", "A sound when the instant-replay buffer is turned on or off.", "") \

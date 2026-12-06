@@ -10,7 +10,7 @@
 
 namespace ombra {
 
-enum class ToastRow { kClipSaved, kRecording, kScreenshots, kBuffer, kProblems };
+enum class ToastRow { kClipSaved, kRecording, kScreenshots, kBookmarks, kBuffer, kProblems };
 
 // The three sounds (src/ombra-ui/sounds, scripts/toast-sounds.py). kNone: the pending "save",
 // whose result makes the sound.
@@ -31,9 +31,9 @@ inline constexpr ToastEventRow kToastEventRows[] = {
     {L"record_saved", ToastRow::kRecording, ToastSound::kSuccess},
     {L"record_nothing", ToastRow::kRecording, ToastSound::kNeutral},
     {L"record_recovered", ToastRow::kRecording, ToastSound::kSuccess},
-    // The bookmark hotkey (save.h PlaceBookmark): on the clips row, where the chapter ends up.
-    {L"bookmark_added", ToastRow::kClipSaved, ToastSound::kSuccess},
-    {L"bookmark_nothing", ToastRow::kClipSaved, ToastSound::kNeutral},
+    // The bookmark hotkey (save.h PlaceBookmark): its own row, so quieting clips keeps its answer.
+    {L"bookmark_added", ToastRow::kBookmarks, ToastSound::kSuccess},
+    {L"bookmark_nothing", ToastRow::kBookmarks, ToastSound::kNeutral},
     {L"shot_saved", ToastRow::kScreenshots, ToastSound::kSuccess},
     {L"buffer_on", ToastRow::kBuffer, ToastSound::kNeutral},
     {L"buffer_off", ToastRow::kBuffer, ToastSound::kNeutral},
@@ -74,6 +74,7 @@ inline bool ToastPopupOn(const Config& c, ToastRow row) {
     case ToastRow::kClipSaved:   return c.ui_toast_on_save;
     case ToastRow::kRecording:   return c.ui_toast_on_record;
     case ToastRow::kScreenshots: return c.ui_toast_on_screenshot;
+    case ToastRow::kBookmarks:   return c.ui_toast_on_bookmark;
     case ToastRow::kBuffer:      return c.ui_toast_on_buffer_toggle;
     case ToastRow::kProblems:    return c.ui_toast_on_problem;
     }
@@ -89,6 +90,7 @@ inline bool ToastSoundOn(const Config& c, ToastRow row) {
     case ToastRow::kClipSaved:   return c.ui_toast_sound_on_save;
     case ToastRow::kRecording:   return c.ui_toast_sound_on_record;
     case ToastRow::kScreenshots: return c.ui_toast_sound_on_screenshot;
+    case ToastRow::kBookmarks:   return c.ui_toast_sound_on_bookmark;
     case ToastRow::kBuffer:      return c.ui_toast_sound_on_buffer_toggle;
     case ToastRow::kProblems:    return c.ui_toast_sound_on_problem;
     }

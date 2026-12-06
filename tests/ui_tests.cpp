@@ -2821,9 +2821,10 @@ TEST_CASE("ui: Appearance shows a setting's dependents only while they apply") {
 
     screen.SetActiveSubTab(kNotifications);
     screen.Layout(D2D1::RectF(0, 0, 1280, 800), 1.0f);
-    for (const char* key : {"ui.toast_on_save", "ui.toast_on_record", "ui.toast_on_screenshot", "ui.toast_on_buffer_toggle",
-                            "ui.toast_on_problem", "ui.toast_sound_on_save", "ui.toast_sound_on_record",
-                            "ui.toast_sound_on_screenshot", "ui.toast_sound_on_buffer_toggle", "ui.toast_sound_on_problem"}) {
+    for (const char* key : {"ui.toast_on_save", "ui.toast_on_record", "ui.toast_on_screenshot", "ui.toast_on_bookmark",
+                            "ui.toast_on_buffer_toggle", "ui.toast_on_problem", "ui.toast_sound_on_save",
+                            "ui.toast_sound_on_record", "ui.toast_sound_on_screenshot", "ui.toast_sound_on_bookmark",
+                            "ui.toast_sound_on_buffer_toggle", "ui.toast_sound_on_problem"}) {
         CAPTURE(key);
         CHECK(screen.ControlForTest(key));  // the event table's Popup and Sound columns
     }
@@ -2896,6 +2897,13 @@ TEST_CASE("ui: a toast's sound follows its row's Sound switch, apart from its po
     c.ui_toast_sound_on_screenshot = true;
     CHECK(ombra::ToastShowFor(c, L"shot_saved") == ToastShow::kSoundOnly);
     CHECK(ombra::ToastShowFor(c, L"shot_failed") == ToastShow::kPopup);  // a problem is on its own row
+    // Bookmarks have their own row: clips off (above) still answers the bookmark hotkey.
+    CHECK(ombra::ToastShowFor(c, L"bookmark_added") == ToastShow::kPopup);
+    CHECK(ombra::ToastShowFor(c, L"bookmark_nothing") == ToastShow::kPopup);
+    c.ui_toast_on_bookmark = false;
+    c.ui_toast_sound_on_bookmark = false;
+    CHECK(ombra::ToastShowFor(c, L"bookmark_added") == ToastShow::kNothing);
+    CHECK(ombra::ToastShowFor(c, L"bookmark_full") == ToastShow::kPopup);  // a problem, on Problems
 
     c.ui_toast_enabled = false;  // the master switch silences sounds too, an app's included
     CHECK_FALSE(ombra::ToastSoundOn(c, L"record_started"));
