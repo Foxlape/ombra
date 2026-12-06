@@ -2233,6 +2233,16 @@ float MemoryCard::Flow(ID2D1DeviceContext* dc, const Theme& t, float s, bool dra
         fill(D2D1::RectF(x0, y, x1, y + 1 * s), 0, c.line);
         y += 1 * s + z.space_md() * s;
     };
+    // A name sharing its line with a trailing value ends before it, so a long translation trims
+    // instead of running under the value.
+    auto name_value = [&](const std::wstring& name, TypeRole name_role, float x, const D2D1_COLOR_F& name_col,
+                          const std::wstring& value, TypeRole value_role, const D2D1_COLOR_F& value_col, float h) {
+        if (draw) {
+            const float name_r = x1 - p.TextW(value, value_role) - z.space_sm() * s;
+            p.Text(name, name_role, D2D1::RectF(x, y, name_r, y + h), name_col, trim);
+        }
+        text(value, value_role, x0, h, value_col, trail);
+    };
     const D2D1_COLOR_F track = c.HoverLayer(2.0f);  // VolumeControl's track
 
     text(ombra::Tr(L"Memory"), TypeRole::Label, x0, label, c.text, trim);
@@ -2292,13 +2302,8 @@ float MemoryCard::Flow(ID2D1DeviceContext* dc, const Theme& t, float s, bool dra
     const float dot = 4 * s, indent = z.space_lg() * s;
     auto legend = [&](const wchar_t* name, const D2D1_COLOR_F& col, const std::wstring& value,
                       const std::wstring& cause, bool last) {
-        if (draw) {
-            p.Circle(x0 + dot, y + body * 0.5f, dot, col);
-            // The name ends before the size, so a long translation trims instead of running under it.
-            const float name_r = x1 - p.TextW(value, TypeRole::Label) - z.space_sm() * s;
-            p.Text(ombra::Tr(name), TypeRole::Body, D2D1::RectF(x0 + indent, y, name_r, y + body), c.text, trim);
-        }
-        text(value, TypeRole::Label, x0, body, c.text, trail);
+        if (draw) p.Circle(x0 + dot, y + body * 0.5f, dot, col);
+        name_value(ombra::Tr(name), TypeRole::Body, x0 + indent, c.text, value, TypeRole::Label, c.text, body);
         y += body;
         // Several sources make a long cause; it wraps rather than losing the per-source size.
         const TextOpts wrap{TextAlign::Leading, true, false, false};
@@ -2339,10 +2344,10 @@ float MemoryCard::Flow(ID2D1DeviceContext* dc, const Theme& t, float s, bool dra
     // The machine's RAM, with Ombra's slice of it -- answers "can I afford 120 s?".
     if (data.sys_total_bytes > 0.0) {
         divider();
-        text(ombra::Tr(L"System RAM"), TypeRole::Caption, x0, cap, c.text3, trim);
         wchar_t used[16];
         swprintf(used, std::size(used), L"%.0f", data.sys_load_pct);
-        text(ombra::TrF(L"{0}% used", {used}), TypeRole::Caption, x0, cap, c.text3, trail);
+        name_value(ombra::Tr(L"System RAM"), TypeRole::Caption, x0, c.text3, ombra::TrF(L"{0}% used", {used}),
+                   TypeRole::Caption, c.text3, cap);
         y += cap + z.space_xs() * s;
         const float th = 6 * s;
         fill(D2D1::RectF(x0, y, x1, y + th), th * 0.5f, track);
@@ -2356,8 +2361,8 @@ float MemoryCard::Flow(ID2D1DeviceContext* dc, const Theme& t, float s, bool dra
     // VRAM is its own line, never a segment of the RAM bar: it's a different pool.
     if (data.vram_bytes >= 0.0) {
         divider();
-        text(ombra::Tr(L"GPU memory"), TypeRole::Body, x0, body, c.text, trim);
-        text(FormatMemory(data.vram_bytes), TypeRole::Label, x0, body, c.text, trail);
+        name_value(ombra::Tr(L"GPU memory"), TypeRole::Body, x0, c.text, FormatMemory(data.vram_bytes),
+                   TypeRole::Label, c.text, body);
         y += body;
         text(ombra::Tr(L"Capture and encoder surfaces"), TypeRole::Caption, x0, cap, c.text3, trim);
         y += cap;
