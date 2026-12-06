@@ -576,6 +576,21 @@ void PlaceClipSavedMarker(const std::vector<SaveContext*>& contexts, int64_t qpc
         Log::Info("markers: no room for Ombra's clip-saved marker");
 }
 
+BookmarkResult PlaceBookmark(const std::vector<SaveContext*>& contexts, int64_t qpc) {
+    if (contexts.empty() || !contexts.front()->markers) return BookmarkResult::kNoFootage;
+    const MarkerReach reach = MarkerReachAt(contexts, qpc);
+    if (!reach.covered) return BookmarkResult::kNoFootage;
+    Marker m;
+    m.qpc   = qpc;
+    m.type  = MarkerType::kGeneric;
+    m.label = kBookmarkLabel;  // the chapter's name: the user's own, so no owner after it
+    if (contexts.front()->markers->Add(m, kUserMarkerKey, reach.oldest_qpc) != MarkerTimeline::AddResult::kAdded) {
+        Log::Info("markers: no room for the user's bookmark");
+        return BookmarkResult::kFull;
+    }
+    return BookmarkResult::kAdded;
+}
+
 void PublishClipSaved(const std::vector<SaveContext*>& contexts, const ReplaySaveResults& results,
                       const std::string& app, uint64_t clip_id) {
     if (contexts.empty() || !contexts.front()->events) return;

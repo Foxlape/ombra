@@ -3958,6 +3958,9 @@ TEST_CASE("ui: General page has one shortcut row per action and the method in it
         CHECK(v.capture->spec == v.default_spec);
         CHECK_FALSE(v.reset->visible);  // only off the default
     }
+    // Bookmark has a row with no shortcut until one is set, as the buffer toggle.
+    REQUIRE(p.screen.ShortcutRowForTest("hotkeys.bookmark").row);
+    CHECK(p.screen.ShortcutRowForTest("hotkeys.bookmark").capture->spec.empty());
     CHECK(p.screen.ShortcutRowForTest("hotkeys.save_replay").row->help.rfind(L"Saves the last ", 0) == 0);
     // NVIDIA's defaults are ours too; no row says so.
     CHECK(p.screen.ShortcutRowForTest("hotkeys.overlay").row->tag.empty());

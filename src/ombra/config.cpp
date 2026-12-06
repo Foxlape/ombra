@@ -1014,6 +1014,7 @@ constexpr HotkeyField kHotkeyFields[] = {
     {"hotkeys.save_replay", &Config::hotkeys_save_replay, false},
     {"hotkeys.toggle_buffer", &Config::hotkeys_toggle_buffer, true},
     {"hotkeys.toggle_record", &Config::hotkeys_toggle_record, true},
+    {"hotkeys.bookmark", &Config::hotkeys_bookmark, true},
     {"hotkeys.screenshot", &Config::hotkeys_screenshot, false},
     {"hotkeys.overlay", &Config::hotkeys_overlay, false},
 };

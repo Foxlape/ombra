@@ -31,6 +31,9 @@ inline constexpr ToastEventRow kToastEventRows[] = {
     {L"record_saved", ToastRow::kRecording, ToastSound::kSuccess},
     {L"record_nothing", ToastRow::kRecording, ToastSound::kNeutral},
     {L"record_recovered", ToastRow::kRecording, ToastSound::kSuccess},
+    // The bookmark hotkey (save.h PlaceBookmark): on the clips row, where the chapter ends up.
+    {L"bookmark_added", ToastRow::kClipSaved, ToastSound::kSuccess},
+    {L"bookmark_nothing", ToastRow::kClipSaved, ToastSound::kNeutral},
     {L"shot_saved", ToastRow::kScreenshots, ToastSound::kSuccess},
     {L"buffer_on", ToastRow::kBuffer, ToastSound::kNeutral},
     {L"buffer_off", ToastRow::kBuffer, ToastSound::kNeutral},
@@ -47,6 +50,7 @@ inline constexpr ToastEventRow kToastEventRows[] = {
     {L"cpu_encoder", ToastRow::kProblems, ToastSound::kProblem},
     {L"cpu_encoder_old_driver", ToastRow::kProblems, ToastSound::kProblem},
     {L"engine_restart_gpu_hang", ToastRow::kProblems, ToastSound::kProblem},
+    {L"bookmark_full", ToastRow::kProblems, ToastSound::kProblem},
 };
 
 // An event missing from the table is a Problem: it shows rather than going silently ungated.

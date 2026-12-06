@@ -248,7 +248,7 @@ inline constexpr const char* kUsageSettingsSent[] = {
     "ui.toast_details", "ui.toast_time_bar", "ui.toast_duration", "ui.toast_in_captures"};
 // Sent only as whether they differ from the default (`<key>.changed`): typed or picked by the user.
 inline constexpr const char* kUsageSettingsChangedOnly[] = {"output.filename", "hotkeys.save_replay",
-                                                            "hotkeys.toggle_buffer", "hotkeys.toggle_record",
+                                                            "hotkeys.toggle_buffer", "hotkeys.toggle_record", "hotkeys.bookmark",
                                                             "hotkeys.screenshot",
                                                             "hotkeys.overlay"};
 // Never sent: paths, window titles, device and app names, user lists; diagnostics.sharing is always

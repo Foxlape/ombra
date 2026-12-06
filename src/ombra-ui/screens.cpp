@@ -229,6 +229,7 @@ const FieldFormEntry kFieldForms[] = {
     { "hotkeys.save_replay",       FieldForm::Custom },    // KeyCaptureControl rows (BuildShortcutsPage)
     { "hotkeys.toggle_buffer",     FieldForm::Custom },
     { "hotkeys.toggle_record",     FieldForm::Custom },
+    { "hotkeys.bookmark",          FieldForm::Custom },
     { "hotkeys.screenshot",        FieldForm::Custom },
     { "hotkeys.overlay",           FieldForm::Custom },
     { "hotkeys.backend",           FieldForm::Custom },    // Troubleshooting card (BuildShortcutsPage)
@@ -4221,6 +4222,7 @@ constexpr ShortcutDef kShortcutDefs[] = {
     {"hotkeys.toggle_buffer", &ombra::Config::hotkeys_toggle_buffer, L"Buffer on/off",
      L"Pauses or resumes the replay buffer"},
     {"hotkeys.toggle_record", &ombra::Config::hotkeys_toggle_record, L"Record", L"Starts or stops your own recording"},
+    {"hotkeys.bookmark", &ombra::Config::hotkeys_bookmark, L"Bookmark", L"Marks this moment in your clips and recording"},
     {"hotkeys.overlay", &ombra::Config::hotkeys_overlay, L"Open overlay", L"Opens and closes this overlay"},
 };
 
