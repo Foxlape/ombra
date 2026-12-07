@@ -4,17 +4,22 @@
 
 #include "support/test_env.h"
 
+#include "ombra/addon_host.h"
 #include "ombra/addon_launch.h"
 #include "ombra/addon_manifest.h"
 #include "ombra/paths.h"
+#include "ombra/pipe.h"
 #include "ombra/util.h"
 
 #include <windows.h>
 #include <sddl.h>
+#include <tlhelp32.h>
 
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
+#include <vector>
 
 namespace ombra::test {
 
@@ -180,7 +185,8 @@ namespace {
 
 // Installs ombra-addon-stub.exe as add-on `id` under this run's add-ons root, doing `instructions`
 // (addon_stub.cpp's stub.txt).
-InstalledAddon InstallStub(const std::string& id, const std::string& instructions, bool full_access = false) {
+InstalledAddon InstallStub(const std::string& id, const std::string& instructions, bool full_access = false,
+                           const std::string& triggers = R"("triggers":["clip_saved"])") {
     wchar_t self[MAX_PATH]{};
     GetModuleFileNameW(nullptr, self, MAX_PATH);
     const fs::path stub = fs::path(self).parent_path() / L"ombra-addon-stub.exe";
@@ -190,7 +196,7 @@ InstalledAddon InstallStub(const std::string& id, const std::string& instruction
     fs::copy_file(stub, dir / L"stub.exe");
     WriteText(dir / "stub.txt", instructions);
     WriteText(dir / "addon.json", R"({"id":")" + id + R"(","name":"Stub","version":"1.0.0","author":"Tests","api":1,)"
-                                  R"("entry":"stub.exe","triggers":["clip_saved"])" +
+                                  R"("entry":"stub.exe",)" + triggers +
                                   (full_access ? R"(,"access":"full")" : "") + "}");
     for (InstalledAddon& a : ScanAddons(AddonsRoot(), 1))
         if (a.manifest.id == id) return a;
@@ -268,7 +274,7 @@ TEST_CASE("addons: a confined add-on talks only over the connection it was hande
         const InstalledAddon   addon = InstallStub(
             id, "probe\n" + NarrowUtf8(ombra_pipe.name) + "\n" + NarrowUtf8(user_file) + "\n", full_access);
         std::string                 error;
-        std::optional<AddonProcess> process = LaunchAddon(addon, error);
+        std::optional<AddonProcess> process = LaunchAddon(addon, "", error);
         REQUIRE_MESSAGE(process, error);
         const HANDLE pipe = process->TakePipe();
         REQUIRE(pipe);
@@ -286,7 +292,7 @@ TEST_CASE("addons: closing an add-on ends its process, and an exit reaches its c
     const ContainerCleanup cleanup{"stub-wait"};
     const InstalledAddon   addon = InstallStub("stub-wait", "wait\n");
     std::string                 error;
-    std::optional<AddonProcess> process = LaunchAddon(addon, error);
+    std::optional<AddonProcess> process = LaunchAddon(addon, "", error);
     REQUIRE_MESSAGE(process, error);
     HANDLE watch = nullptr;
     REQUIRE(DuplicateHandle(GetCurrentProcess(), process->process(), GetCurrentProcess(), &watch, SYNCHRONIZE, FALSE, 0));
@@ -297,14 +303,17 @@ TEST_CASE("addons: closing an add-on ends its process, and an exit reaches its c
 
     const ContainerCleanup crash_cleanup{"stub-crash"};
     const InstalledAddon   crashing = InstallStub("stub-crash", "crash\n");
-    process = LaunchAddon(crashing, error);
+    process = LaunchAddon(crashing, "", error);
     REQUIRE_MESSAGE(process, error);
     const HANDLE pipe = process->TakePipe();
     REQUIRE(WaitForSingleObject(process->process(), 10000) == WAIT_OBJECT_0);
     DWORD code = 0;
     CHECK(GetExitCodeProcess(process->process(), &code));
     CHECK(code == 0xC0000005);
-    CHECK(ReadLineFrom(pipe, 2000).empty());  // broken pipe, not a hang
+    // A broken pipe at once, not the read's timeout: a server thread on this connection must end.
+    const ULONGLONG before = GetTickCount64();
+    CHECK(ReadLineFrom(pipe, 5000).empty());
+    CHECK(GetTickCount64() - before < 1000);
     CloseHandle(pipe);
 }
 
@@ -313,8 +322,239 @@ TEST_CASE("addons: a missing entry fails to start and leaves nothing behind") {
     InstalledAddon addon = InstallStub("stub-missing", "exit\n");
     fs::remove(fs::path(addon.entry_path));
     std::string error;
-    CHECK_FALSE(LaunchAddon(addon, error));
+    CHECK_FALSE(LaunchAddon(addon, "", error));
     CHECK(error == "couldn't start the add-on");
+}
+
+namespace {
+
+constexpr char kClipActionTriggers[] =
+    R"("triggers":["clip_action"],"clip_actions":[{"id":"blur","title":"Blur"}],"scopes":["observe"])";
+
+// A real pipe server serving the host's add-ons, and every run's end.
+struct HostRig {
+    PipeServer server{[](const JsonValue&) { return JsonValue::MakeObject(); },
+                      [](const JsonValue&, const PipeCaller&) { return JsonValue::MakeObject(); }};
+    std::mutex               mutex;
+    std::vector<std::string> ended_ids;
+    std::vector<AddonRunEnd> ends;
+    AddonHost                host{[this](HANDLE pipe, PipeCaller caller) { return server.ServeAddon(pipe, std::move(caller)); },
+                   [this](const std::string& id, const AddonRunEnd& end) {
+                       std::lock_guard<std::mutex> lock(mutex);
+                       ended_ids.push_back(id);
+                       ends.push_back(end);
+                   }};
+    HostRig() {
+        REQUIRE(server.Start());
+        fs::remove(AddonApprovalsPath());
+    }
+    ~HostRig() {
+        host.Stop();
+        fs::remove(AddonApprovalsPath());
+    }
+    // The n-th run's end, once it came (10 s at most).
+    std::optional<AddonRunEnd> End(size_t n) {
+        for (int i = 0; i < 1000; ++i) {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (ends.size() > n) return ends[n];
+            }
+            Sleep(10);
+        }
+        return std::nullopt;
+    }
+};
+
+std::wstring AClip() {
+    const std::wstring clip = TestOutputPath(L"addons-clip.mp4");
+    WriteText(clip, "not really a clip");
+    return clip;
+}
+
+std::string RewriteManifest(const InstalledAddon& addon, const std::string& from, const std::string& to) {
+    const fs::path path = fs::path(addon.dir) / "addon.json";
+    std::ifstream  in(path, std::ios::binary);
+    std::string    text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    const size_t at = text.find(from);
+    REQUIRE(at != std::string::npos);
+    text.replace(at, from.size(), to);
+    WriteText(path, text);
+    return text;
+}
+
+size_t ThreadsOfThisProcess() {
+    size_t       n    = 0;
+    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    THREADENTRY32 te{sizeof(te)};
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+        if (te.th32OwnerProcessID == GetCurrentProcessId()) ++n;
+    CloseHandle(snap);
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("addons host: an allowed clip action starts confined and hears its clip in the hello") {
+    const ContainerCleanup cleanup{"stub-hello"};
+    const std::wstring     clip  = AClip();
+    const InstalledAddon   addon = InstallStub("stub-hello", "hello\nblur\n" + NarrowUtf8(clip) + "\n", false,
+                                               kClipActionTriggers);
+    HostRig rig;
+    rig.host.Scan();
+    std::string error;
+    CHECK_FALSE(rig.host.RunClipAction("stub-hello", "blur", clip, error));
+    CHECK(error == "this add-on hasn't been allowed yet");
+
+    REQUIRE(ApproveAddon(addon, error));
+    REQUIRE_MESSAGE(rig.host.RunClipAction("stub-hello", "blur", clip, error), error);
+    const std::optional<AddonRunEnd> end = rig.End(0);
+    REQUIRE(end);
+    CHECK(end->exit_code == 0);  // 3: another run, 4: no good hello reply
+    CHECK_FALSE(end->crashed);
+    CHECK(rig.host.Running() == 0);
+
+    CHECK_FALSE(rig.host.RunClipAction("stub-hello", "sharpen", clip, error));
+    CHECK(error == "that add-on has no such clip action");
+    CHECK_FALSE(rig.host.RunClipAction("stub-hello", "blur", clip + L".missing", error));
+    CHECK(error == "that clip can't be found");
+    CHECK_FALSE(rig.host.RunClipAction("not-installed", "blur", clip, error));
+    CHECK(error == "that add-on isn't installed");
+}
+
+TEST_CASE("addons host: a changed entry, a new scope or full access needs allowing again") {
+    const ContainerCleanup cleanup{"stub-changed"};
+    const std::wstring     clip  = AClip();
+    InstalledAddon         addon = InstallStub("stub-changed", "exit\n", false, kClipActionTriggers);
+    HostRig rig;
+    std::string error;
+    REQUIRE(ApproveAddon(addon, error));
+
+    SUBCASE("entry") {
+        std::ofstream(fs::path(addon.entry_path), std::ios::binary | std::ios::app) << "tampered";
+        rig.host.Scan();
+        CHECK_FALSE(rig.host.RunClipAction("stub-changed", "blur", clip, error));
+        CHECK(error == "the add-on changed since it was allowed");
+    }
+    SUBCASE("scope") {
+        RewriteManifest(addon, R"("scopes":["observe"])", R"("scopes":["observe","control"])");
+        rig.host.Scan();
+        CHECK_FALSE(rig.host.RunClipAction("stub-changed", "blur", clip, error));
+        CHECK(error == "this add-on asks for access it wasn't allowed");
+    }
+    SUBCASE("access") {
+        RewriteManifest(addon, R"("scopes":["observe"])", R"("scopes":["observe"],"access":"full")");
+        rig.host.Scan();
+        CHECK_FALSE(rig.host.RunClipAction("stub-changed", "blur", clip, error));
+        CHECK(error == "this add-on asks for access it wasn't allowed");
+    }
+    SUBCASE("fewer scopes still run") {
+        RewriteManifest(addon, R"("scopes":["observe"])", R"("scopes":[])");
+        rig.host.Scan();
+        CHECK_MESSAGE(rig.host.RunClipAction("stub-changed", "blur", clip, error), error);
+        REQUIRE(rig.End(0));
+    }
+    CHECK(rig.host.Running() == 0);
+}
+
+TEST_CASE("addons host: three crashes turn an add-on off, and it stays off for a new host") {
+    const ContainerCleanup cleanup{"stub-crashy"};
+    const std::wstring     clip  = AClip();
+    const InstalledAddon   addon = InstallStub("stub-crashy", "crash\n", false, kClipActionTriggers);
+    std::string error;
+    {
+        HostRig rig;
+        REQUIRE(ApproveAddon(addon, error));
+        rig.host.Scan();
+        for (size_t i = 0; i < static_cast<size_t>(kAddonStrikes); ++i) {
+            CAPTURE(i);
+            REQUIRE_MESSAGE(rig.host.RunClipAction("stub-crashy", "blur", clip, error), error);
+            const std::optional<AddonRunEnd> end = rig.End(i);
+            REQUIRE(end);
+            CHECK(end->crashed);
+            CHECK(end->exit_code == 0xC0000005);
+            CHECK(end->disabled == (i + 1 == static_cast<size_t>(kAddonStrikes)));
+        }
+        CHECK_FALSE(rig.host.RunClipAction("stub-crashy", "blur", clip, error));
+        CHECK(error == "this add-on was turned off after it crashed repeatedly");
+
+        // The approvals file outlives the host (HostRig's start would clear it).
+        AddonHost fresh([](HANDLE pipe, PipeCaller) { CloseHandle(pipe); return false; });
+        fresh.Scan();
+        CHECK_FALSE(fresh.RunClipAction("stub-crashy", "blur", clip, error));
+        CHECK(error == "this add-on was turned off after it crashed repeatedly");
+
+        REQUIRE(ApproveAddon(addon, error));  // allowing it again turns it back on
+        CHECK_MESSAGE(rig.host.RunClipAction("stub-crashy", "blur", clip, error), error);
+        REQUIRE(rig.End(kAddonStrikes));
+    }
+}
+
+TEST_CASE("addons host: a crash is an exception's exit, not a negative return") {
+    CHECK(AddonExitIsCrash(0xC0000005));  // access violation
+    CHECK(AddonExitIsCrash(0xC0000409));  // fast fail
+    CHECK(AddonExitIsCrash(0xC00000FD));  // stack overflow
+    CHECK_FALSE(AddonExitIsCrash(0));
+    CHECK_FALSE(AddonExitIsCrash(1));
+    CHECK_FALSE(AddonExitIsCrash(3));                          // abort()
+    CHECK_FALSE(AddonExitIsCrash(static_cast<DWORD>(-1)));
+    CHECK_FALSE(AddonExitIsCrash(static_cast<DWORD>(-100)));
+}
+
+TEST_CASE("addons host: an approval grants only the scopes it names") {
+    fs::remove(AddonApprovalsPath());
+    WriteText(AddonApprovalsPath(),
+              R"({"approved":[{"id":"named","entry_sha256":")" + std::string(64, 'a') +
+                  R"(","scopes":["observe","?","no-such-scope"],"access":"confined","disabled":false}]})");
+    const std::vector<AddonApproval> approvals = LoadAddonApprovals();
+    REQUIRE(approvals.size() == 1);
+    CHECK(approvals[0].scopes == static_cast<AddonScopes>(AddonScope::kObserve));
+    REQUIRE(SaveAddonApprovals(approvals));
+    CHECK(LoadAddonApprovals()[0].scopes == approvals[0].scopes);
+    fs::remove(AddonApprovalsPath());
+}
+
+TEST_CASE("addons host: one run per add-on, and Stop ends a running one without a strike") {
+    const ContainerCleanup cleanup{"stub-long"};
+    const std::wstring     clip  = AClip();
+    const InstalledAddon   addon = InstallStub("stub-long", "wait\n", false, kClipActionTriggers);
+    HostRig rig;
+    std::string error;
+    REQUIRE(ApproveAddon(addon, error));
+    rig.host.Scan();
+    REQUIRE_MESSAGE(rig.host.RunClipAction("stub-long", "blur", clip, error), error);
+    CHECK_FALSE(rig.host.RunClipAction("stub-long", "blur", clip, error));
+    CHECK(error == "this add-on is already running");
+    CHECK(rig.host.Running() == 1);
+    rig.host.Stop();
+    CHECK(rig.host.Running() == 0);
+    Sleep(200);  // a report would have come by now: Stop's runs have none
+    {
+        std::lock_guard<std::mutex> lock(rig.mutex);
+        CHECK(rig.ends.empty());
+    }
+    CHECK_FALSE(rig.host.RunClipAction("stub-long", "blur", clip, error));
+    CHECK(error == "Ombra is closing");
+}
+
+TEST_CASE("addons host: installed add-ons cost no thread and no handle until one runs") {
+    const InstalledAddon addon = InstallStub("stub-idle", "exit\n", false, kClipActionTriggers);
+    const ContainerCleanup cleanup{"stub-idle"};
+    std::string error;
+    REQUIRE(ApproveAddon(addon, error));
+    DWORD handles_before = 0;
+    GetProcessHandleCount(GetCurrentProcess(), &handles_before);
+    const size_t threads_before = ThreadsOfThisProcess();
+    {
+        AddonHost host([](HANDLE pipe, PipeCaller) { CloseHandle(pipe); return false; });
+        host.Scan();
+        REQUIRE(host.Installed().size() >= 1);
+        DWORD handles = 0;
+        GetProcessHandleCount(GetCurrentProcess(), &handles);
+        CHECK(handles == handles_before);
+        CHECK(ThreadsOfThisProcess() == threads_before);
+    }
+    fs::remove(AddonApprovalsPath());
 }
 
 }  // namespace ombra::test

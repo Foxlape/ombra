@@ -159,6 +159,7 @@ add_library(ombra_core STATIC
     src/ombra/update.cpp
     src/ombra/cli.cpp
     src/ombra/addon_manifest.cpp
+    src/ombra/addon_host.cpp
     src/ombra/addon_launch.cpp
     src/ombra/engine_pipe.cpp)
 target_include_directories(ombra_core PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -328,7 +329,7 @@ target_compile_definitions(ombra-tests PRIVATE
     OMBRA_TEST_FIXTURE_DIR=L"${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
 target_link_libraries(ombra-tests PRIVATE ombra_core ombra_ui_core dbghelp)  # dbghelp: crash_tests reads the dumps
 # The add-on the tests install (addon_tests.cpp); built beside ombra-tests.exe, never shipped.
-add_executable(ombra-addon-stub WIN32 tests/support/addon_stub.cpp)
+add_executable(ombra-addon-stub WIN32 tests/support/addon_stub.cpp src/ombra/json.cpp)
 target_link_libraries(ombra-addon-stub PRIVATE ombra_common)
 add_dependencies(ombra-tests ombra-addon-stub)
 # shell32 supplies SHGetKnownFolderPath (log.cpp: %LOCALAPPDATA%\Ombra\logs).

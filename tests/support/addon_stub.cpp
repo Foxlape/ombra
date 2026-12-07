@@ -9,7 +9,11 @@
 //   crash                          exits at once with an access-violation exit code (no real
 //                                   fault: a fault would raise a crash dialog on a test machine)
 //   wait                            reads until the connection closes, then exits 0
+//   hello <action> <clip path>      says hello and exits 0 if the reply's "run" is that clip
+//                                   action on that clip, 3 if it names another, 4 if no good reply
 // Windows subsystem, so it never opens a console window.
+
+#include "ombra/json.h"
 
 #include <windows.h>
 
@@ -104,6 +108,31 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdline, int) {
     if (mode == L"exit") return 0;
 
     std::string pending, line;
+    if (mode == L"hello") {
+        if (!WriteLine(R"({"type":"hello","api":1,"id":1})") || !ReadLine(pending, line)) return 4;
+        ombra::JsonValue reply;
+        try {
+            reply = ombra::ParseJson(line);
+        } catch (const std::string&) {
+            return 4;
+        }
+        const ombra::JsonValue* ok  = reply.Find("ok");
+        const ombra::JsonValue* run = reply.Find("run");
+        if (!ok || !ok->b || !run) return 4;
+        auto str = [&](const char* key) {
+            const ombra::JsonValue* v = run->Find(key);
+            return v && v->type == ombra::JsonValue::Type::String ? v->str : std::string();
+        };
+        auto narrow = [](const std::wstring& w) {
+            std::string s(WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, s.data(), static_cast<int>(s.size()), nullptr, nullptr);
+            s.pop_back();
+            return s;
+        };
+        return str("trigger") == "clip_action" && str("action") == narrow(lines[1]) && str("path") == narrow(lines[2])
+                   ? 0
+                   : 3;
+    }
     while (ReadLine(pending, line)) {
     }
     return 0;

@@ -262,20 +262,21 @@ std::string Sha256File(const std::wstring& path) {
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                            FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (f == INVALID_HANDLE_VALUE) return {};
+    std::string hash = Sha256OfFile(f);
+    CloseHandle(f);
+    return hash;
+}
+
+std::string Sha256OfFile(HANDLE file) {
     Sha256               h;
     std::vector<uint8_t> buf(1 << 16);
     DWORD                got = 0;
-    bool                 ok  = true;
     for (;;) {
-        if (!ReadFile(f, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr)) {
-            ok = false;
-            break;
-        }
+        if (!ReadFile(file, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr)) return {};
         if (got == 0) break;
         h.Update(buf.data(), got);
     }
-    CloseHandle(f);
-    return ok ? h.Finish() : std::string();
+    return h.Finish();
 }
 
 namespace {

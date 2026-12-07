@@ -113,6 +113,8 @@ int RunUpdateCheckChild(int argc, wchar_t** argv);
 
 // Lowercase hex SHA-256 of a file, empty on any read error.
 std::string Sha256File(const std::wstring& path);
+// The same of an open file (read access) from its current position to the end.
+std::string Sha256OfFile(HANDLE file);
 
 // Startup only, before any download or handoff: remove recognized installers no newer than
 // this build. Busy files (including a setup still running) and reparse points are left alone.

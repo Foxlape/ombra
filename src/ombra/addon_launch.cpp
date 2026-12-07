@@ -2,6 +2,7 @@
 
 #include "ombra/log.h"
 #include "ombra/paths.h"
+#include "ombra/update.h"
 #include "ombra/util.h"
 
 #include <windows.h>
@@ -216,9 +217,24 @@ std::wstring AddonContainerName(const std::string& id) {
     return name;
 }
 
-std::optional<AddonProcess> LaunchAddon(const InstalledAddon& addon, std::string& error) {
+std::optional<AddonProcess> LaunchAddon(const InstalledAddon& addon, const std::string& entry_sha256,
+                                        std::string& error) {
     const AddonManifest& m = addon.manifest;
     const bool confined    = m.access == AddonAccess::kConfined;
+
+    // Hashed through a handle that shares read only and stays open until the process exists, so
+    // the file that starts is the one hashed (the image section opens under that sharing). The
+    // DLLs beside it aren't covered: approval is keyed by the entry alone.
+    Handle entry;
+    if (!entry_sha256.empty()) {
+        entry.reset(CreateFileW(addon.entry_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+        if (!entry.h || Sha256OfFile(entry.h) != entry_sha256) {
+            error = "the add-on changed since it was allowed";
+            Log::Warn("addons: %s: the entry %ls isn't the one approved", m.id.c_str(), addon.entry_path.c_str());
+            return std::nullopt;
+        }
+    }
 
     LocalSid sid;
     if (confined && (!ContainerSid(m.id, m.name, sid, error) || !GrantFolder(addon.dir, sid.sid, error)))

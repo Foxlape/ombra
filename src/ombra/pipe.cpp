@@ -435,6 +435,7 @@ std::optional<PipeSurface> PipeServer::Hello(const JsonValue& req, HANDLE pipe, 
             resp.Set("ok", JsonValue::MakeBool(true));
             resp.Set("api", JsonValue::MakeNum(api));
             resp.Set("engine", JsonValue::MakeStr(AppVersion()));
+            if (caller.addon_run.type != JsonValue::Type::Null) resp.Set("run", caller.addon_run);
             return PipeSurface::kApi;
         }
         caller.app = StringField(req, "app");

@@ -61,8 +61,11 @@ private:
 std::wstring AddonContainerName(const std::string& id);
 
 // Starts the add-on's entry. On failure `error` says why in one sentence and nothing is left
-// running. Creates the AppContainer profile on first use.
-std::optional<AddonProcess> LaunchAddon(const InstalledAddon& addon, std::string& error);
+// running. Creates the AppContainer profile on first use. With `entry_sha256` (lowercase hex), it
+// starts only an entry with that hash, held unwritable from the hash to the start; empty skips
+// the check (tests).
+std::optional<AddonProcess> LaunchAddon(const InstalledAddon& addon, const std::string& entry_sha256,
+                                        std::string& error);
 
 // Removes add-on `id`'s AppContainer profile (uninstall, test cleanup). True if it is gone.
 bool DeleteAddonContainer(const std::string& id);

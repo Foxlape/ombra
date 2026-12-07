@@ -67,6 +67,8 @@ struct PipeCaller {
     // anything the client says.
     std::string addon;
     uint32_t    addon_scopes = 0;
+    // What Ombra started it for (addon_host.h), sent as the hello reply's "run"; Null sends none.
+    JsonValue addon_run;
 };
 
 // True when `exe` is the file `name` beside this process's own image (compared by file identity).
