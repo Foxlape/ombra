@@ -817,10 +817,17 @@ TEST_CASE("gpu: an add-on's frame pass writes the frames it hands back, at its r
 TEST_CASE("gpu: a frame pass that holds back its first frames starts the clip at the first one it hands back" *
           doctest::test_suite("gpu")) {
     const ContainerCleanup cleanup{"stub-frames-late"};
-    const std::wstring     clip  = AClip(L"addons-frames-late.mp4");
-    const H264Fixture&     fx    = StandardFixture();
-    constexpr size_t       kLate = 30;  // half a second at the fixture's 60 fps
-    const InstalledAddon   addon =
+    // 4 s at 60 fps, silent but for a 1 kHz tone from 1.0 s.
+    const std::wstring clip = TestOutputPath(L"addons-frames-late.mp4");
+    {
+        const std::wstring cmd = L"\"" + FfmpegPath() + L"\" -v error -y -f lavfi -i testsrc2=size=320x180:rate=60 "
+                                 L"-f lavfi -i \"aevalsrc=if(gte(t\\,1)\\,0.5*sin(2*PI*1000*t)\\,0):s=48000\" -t 4 "
+                                 L"-c:v libx264 -preset veryfast -g 60 -bf 0 -pix_fmt yuv420p -c:a aac \"" + clip + L"\"";
+        REQUIRE(_wsystem((L"\"" + cmd + L"\"").c_str()) == 0);
+    }
+    constexpr double kFps  = 60;
+    constexpr size_t kLate = 30;  // half a second
+    const InstalledAddon addon =
         InstallStub("stub-frames-late", "frames-late\n" + std::to_string(kLate) + "\n", false, kClipTools);
     HostRig rig;
     UseBuiltExporter(rig);
@@ -829,13 +836,23 @@ TEST_CASE("gpu: a frame pass that holds back its first frames starts the clip at
     CHECK(end->exit_code == 0);
     REQUIRE(!end->written.empty());
 
-    ClipInfo info;
-    REQUIRE(ReadClipInfo(end->written, info));
-    CHECK(std::fabs(info.duration_s - double(fx.aus.size() - kLate) / fx.fps) < 1.5 / fx.fps);
     const VideoBgra src = DecodeVideoBgra(clip);
     const VideoBgra out = DecodeVideoBgra(end->written);
-    REQUIRE(src.FrameCount() == fx.aus.size());
-    REQUIRE(out.FrameCount() == fx.aus.size() - kLate);
+    REQUIRE(src.FrameCount() == 240);
+    REQUIRE(out.FrameCount() == src.FrameCount() - kLate);
+    ClipInfo info;
+    REQUIRE(ReadClipInfo(end->written, info));
+    CHECK(std::fabs(info.duration_s - double(out.FrameCount()) / kFps) < 1.5 / kFps);
+
+    // The audio moved with the video: the tone now starts half a second in, not at 1.0 s.
+    const Pcm pcm = DecodeAudio(end->written, 0);
+    REQUIRE(pcm.Seconds() > 1.0);
+    const size_t window = pcm.sample_rate / 100;  // 10 ms
+    double       onset  = -1;
+    for (size_t f = 0; f + window <= pcm.Frames() && onset < 0; f += window / 2)
+        if (ToneAmplitude(pcm, 1000, f, window) > 0.2) onset = double(f) / pcm.sample_rate;
+    CHECK(std::fabs(onset - (1.0 - kLate / kFps)) < 0.03);
+    CHECK(std::fabs(pcm.Seconds() - info.duration_s) < 0.05);
     // The new clip's first frame is source frame kLate (testsrc2 moves every frame), not frame 0.
     const auto difference = [&](size_t s) {
         const size_t bytes = size_t(src.width) * src.height * 4;
