@@ -10,6 +10,7 @@
 #include "ombra/cli.h"
 #include "ombra/clip_ops.h"
 #include "ombra/clip_reencode.h"
+#include "ombra/frame_pass.h"
 #include "ombra/config.h"
 #include "ombra/controller.h"
 #include "ombra/crash.h"
@@ -548,7 +549,7 @@ std::vector<ProcessEntry> SnapshotProcesses() {
 // so a toast says it (an isolated instance shows none, SpawnToastProcess).
 int RunExport(const Config& cfg, int argc, wchar_t** argv) {
     if (argc < 6) {
-        std::printf("error usage: export SRC DST START END [--tracks 1,0,...] [--replace] [--cancel HANDLE] [--overlay HANDLE]\n");
+        std::printf("error usage: export SRC DST START END [--tracks 1,0,...] [--replace] [--cancel HANDLE] [--overlay HANDLE] [--frame-pass HANDLE --frame-addon HANDLE --frame-fps N --output HANDLE]\n");
         return 2;
     }
     const std::wstring src = argv[2], dst = argv[3];
@@ -557,11 +558,26 @@ int RunExport(const Config& cfg, int argc, wchar_t** argv) {
     bool replace = false;
     HANDLE cancel = nullptr;  // an inherited event: set means stop (closing the overlay doesn't)
     HANDLE overlay = nullptr;
+    // An add-on's frame pass (AddonHost::FramePass starts this): inherited handles to the pipe to
+    // the add-on, the add-on's process and the file to write; the rate the add-on asked for.
+    HANDLE   frame_pipe = nullptr, frame_addon = nullptr, output = nullptr;
+    uint32_t frame_fps  = 0;
+    const auto handle_arg = [](const wchar_t* text) {
+        return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(_wcstoui64(text, nullptr, 10)));
+    };
     for (int i = 6; i < argc; ++i) {
         const std::wstring arg = argv[i];
         if (arg == L"--replace") replace = true;
         if (i + 1 >= argc) continue;
-        if (arg == L"--tracks") {
+        if (arg == L"--frame-pass") {
+            frame_pipe = handle_arg(argv[i + 1]);
+        } else if (arg == L"--frame-addon") {
+            frame_addon = handle_arg(argv[i + 1]);
+        } else if (arg == L"--frame-fps") {
+            frame_fps = static_cast<uint32_t>(_wtoi(argv[i + 1]));
+        } else if (arg == L"--output") {
+            output = handle_arg(argv[i + 1]);
+        } else if (arg == L"--tracks") {
             for (const wchar_t* p = argv[i + 1]; *p; ++p)
                 if (*p == L'0' || *p == L'1') tracks.push_back(*p == L'1');
         } else if (arg == L"--cancel") {
@@ -591,7 +607,18 @@ int RunExport(const Config& cfg, int argc, wchar_t** argv) {
     options.encoder = EncoderOptionsFor(cfg);
     options.keyframe_sec = static_cast<uint32_t>(cfg.encode_keyframe_sec);
     options.av1_unaligned = cfg.encode_amf_av1_unaligned;
-    Log::Info("export: %ls %.3f-%.3f s -> %ls", src.c_str(), start_s, end_s, dst.c_str());
+    std::optional<AddonFramePass> pass;
+    if (frame_pipe || frame_addon || frame_fps) {
+        if (!frame_pipe || !frame_addon || !frame_fps || !output) {
+            std::printf("error a frame pass needs --frame-pass, --frame-addon, --frame-fps and --output\n");
+            return 2;
+        }
+        pass.emplace(frame_pipe, frame_addon, frame_fps);
+        options.pass = &*pass;
+    }
+    options.output = output;
+    Log::Info("export: %ls %.3f-%.3f s -> %ls%s", src.c_str(), start_s, end_s, dst.c_str(),
+              pass ? " through an add-on's frame pass" : "");
     // A progress line every ~2% is plenty for a bar; the reader may be gone (overlay closed), so
     // write failures are ignored.
     uint32_t last_pct = 101;
@@ -603,13 +630,16 @@ int RunExport(const Config& cfg, int argc, wchar_t** argv) {
                                               std::printf("progress %u %u\n", done, total);
                                               std::fflush(stdout);
                                           }
-                                          if (done == total) {
+                                          // A frame pass may still hand frames back after the
+                                          // last one (no overlay reads this then).
+                                          if (done == total && !pass) {
                                               // The mux and the replace follow: too late to cancel.
                                               std::printf("phase finish\n");
                                               std::fflush(stdout);
                                           }
                                           return !cancel || WaitForSingleObject(cancel, 0) != WAIT_OBJECT_0;
                                       });
+    if (pass) pass->Done(r.ok, r.error);
     if (!r.ok) {
         Log::Warn("export failed: %s", r.error.c_str());
         std::printf("error %s\n", r.error.c_str());

@@ -19,6 +19,8 @@
 
 namespace ombra {
 
+class FramePass;
+
 struct ReencodeOptions {
     std::string    adapter = "auto";  // encode.adapter
     // encode.preset and friends. `codec` is ignored: the output keeps the source's codec when the
@@ -29,6 +31,11 @@ struct ReencodeOptions {
     // False makes the decoder return system-memory frames, as one without DXVA for the clip does
     // (tests).
     bool           gpu_decode = true;
+    // Changes the frames between decode and encode (frame_pass.h); the output runs at its rate.
+    FramePass*     pass = nullptr;
+    // A file already open for writing (a Win32 HANDLE, the caller's) that gets the clip instead of
+    // `dst`; `dst` then only names the scratch file beside it.
+    void*          output = nullptr;
 };
 
 // Called after every encoded frame. Returning false cancels: the partial output is deleted and

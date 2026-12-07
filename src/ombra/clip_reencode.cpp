@@ -3,6 +3,7 @@
 #include "ombra/av1.h"
 #include "ombra/config.h"
 #include "ombra/encode_target.h"
+#include "ombra/frame_pass.h"
 #include "ombra/log.h"
 #include "ombra/marker.h"
 #include "ombra/mux.h"
@@ -292,6 +293,10 @@ TrimResult ReencodeClip(const std::wstring& src, const std::wstring& dst, double
     end_s = (std::min)(end_s, clip_end);
     const double eps = 0.5 / fps;
     if (end_s <= start_s + eps) { r.error = "nothing to keep"; return r; }
+    // A frame pass hands back 0 or 1 frames per frame, so its rate is at most the source's.
+    FramePass* const pass    = options.pass;
+    const uint32_t   out_fps = pass ? pass->OutFps() : fps;
+    if (out_fps == 0 || out_fps > fps) { r.error = "the frame rate asked for is above the clip's"; return r; }
 
     // The GPU that encodes decodes too, so frames never cross adapters.
     std::optional<EncodeAdapter> adapter = ResolveEncodeAdapter(options.adapter);
@@ -331,7 +336,7 @@ TrimResult ReencodeClip(const std::wstring& src, const std::wstring& dst, double
     EncoderBackend used = adapter->backend;
     std::unique_ptr<IVideoEncoder> encoder = CreateVideoEncoder(used);
     uint32_t kbps = BitrateForOpenedCodec(source_kbps, info.codec, plan.codec);
-    bool opened = encoder->TryOpen(device.get(), out_w, out_h, fps, kbps, options.keyframe_sec, opts) &&
+    bool opened = encoder->TryOpen(device.get(), out_w, out_h, out_fps, kbps, options.keyframe_sec, opts) &&
                   encoder->RegisterSlot(slot.get(), out_w, out_h);
     if (!opened && hardware) {
         Log::Warn("reencode: %s would not open (%s); encoding on the CPU", BackendName(adapter->backend),
@@ -340,13 +345,15 @@ TrimResult ReencodeClip(const std::wstring& src, const std::wstring& dst, double
         encoder = CreateVideoEncoder(used);
         opts.codec = VideoCodec::H264;
         kbps = BitrateForOpenedCodec(source_kbps, info.codec, VideoCodec::H264);
-        opened = encoder->TryOpen(device.get(), out_w, out_h, fps, kbps, options.keyframe_sec, opts) &&
+        opened = encoder->TryOpen(device.get(), out_w, out_h, out_fps, kbps, options.keyframe_sec, opts) &&
                  encoder->RegisterSlot(slot.get(), out_w, out_h);
     }
     if (!opened) { r.error = "the encoder would not open: " + encoder->FaultReason(); return r; }
 
     Nv12ToBgra convert;
     if (!convert.Open(device.get(), context.get(), slot.get(), out_w, out_h, r.error)) return r;
+    const uint32_t total = static_cast<uint32_t>((std::max)(1LL, std::llround((end_s - start_s) * fps)));
+    if (pass && !pass->Open(device.get(), out_w, out_h, fps, total, r.error)) return r;
 
     MfSession mf;
     if (!mf.ok) { r.error = "Media Foundation would not start"; return r; }
@@ -403,10 +410,27 @@ TrimResult ReencodeClip(const std::wstring& src, const std::wstring& dst, double
         return r;
     }
     std::vector<MuxVideoSample> samples;
-    const uint32_t total = static_cast<uint32_t>((std::max)(1LL, std::llround((end_s - start_s) * fps)));
     double first_s = -1.0, last_s = 0.0;
+    double pass_first_s = 0.0;  // with a pass: the time of the frame its first output answered
     bool hit_end = false;
     uint64_t last_tick = 0;
+    uint32_t decoded = 0;
+    // Encodes what the slot holds as the sample at `tick`.
+    const auto encode = [&](uint64_t tick) {
+        const IVideoEncoder::AccessUnit au = encoder->EncodeSlot(0, out_w, out_h, tick);
+        if (!au.ok) { r.error = "encoding failed: " + encoder->FaultReason(); return false; }
+        if (samples.empty() && !au.is_keyframe) {
+            encoder->UnlockLast();
+            r.error = "the encoder's first frame isn't a keyframe";
+            return false;
+        }
+        const bool appended = spill.Append(au.data, au.size);
+        encoder->UnlockLast();
+        if (!appended) { r.error = "could not write the scratch file (disk full?)"; return false; }
+        samples.push_back({au.is_keyframe, tick});
+        last_tick = tick;
+        return true;
+    };
     for (;;) {
         DWORD flags = 0;
         LONGLONG ts = 0;
@@ -445,30 +469,35 @@ TrimResult ReencodeClip(const std::wstring& src, const std::wstring& dst, double
         if (converted) converted = convert.Convert(tex.get(), sub, info.picture_width, info.picture_height, r.error);
         mt->Leave();
         if (!converted) return r;
-        const IVideoEncoder::AccessUnit au = encoder->EncodeSlot(0, out_w, out_h, tick);
-        if (!au.ok) { r.error = "encoding failed: " + encoder->FaultReason(); return r; }
-        if (samples.empty() && !au.is_keyframe) {
-            encoder->UnlockLast();
-            r.error = "the encoder's first frame isn't a keyframe";
-            return r;
-        }
-        const bool appended = spill.Append(au.data, au.size);
-        encoder->UnlockLast();
-        if (!appended) { r.error = "could not write the scratch file (disk full?)"; return r; }
-        samples.push_back({au.is_keyframe, tick});
-        last_tick = tick;
+        // A pass's frames are its own: one tick each at its rate, in the order it hands them back,
+        // from the time of the frame its first one answered (one that holds frames back starts
+        // later, and the audio and markers with it).
+        bool out = true;
+        if (pass && !pass->Frame(slot.get(), decoded, t, out, r.error)) return r;
+        if (pass) tick = samples.size();
+        if (pass && out && samples.empty()) pass_first_s = t;
+        if (out && !encode(tick)) return r;
+        ++decoded;
         last_s = t;
-        if (progress && !progress(static_cast<uint32_t>(samples.size()), (std::max)(total, static_cast<uint32_t>(samples.size())))) {
+        if (progress && !progress(decoded, (std::max)(total, decoded))) {
             r.error = "cancelled";
             return r;
         }
     }
-    if (samples.empty()) { r.error = "no frames decoded in the range"; return r; }
+    for (bool out = pass != nullptr; out;) {
+        if (!pass->Flush(slot.get(), out, r.error)) return r;
+        if (out && samples.empty()) pass_first_s = last_s;
+        if (out && !encode(samples.size())) return r;
+    }
+    if (samples.empty()) { r.error = decoded ? "the frame pass handed no frames back" : "no frames decoded in the range"; return r; }
+    if (pass) first_s = pass_first_s;
     // The last frame holds until the first frame past the range, or the clip's end.
-    const double out_end = hit_end ? last_s : clip_end;
+    double out_end = hit_end ? last_s : clip_end;
+    // A pass's frames last 1 / its rate each: the audio follows them.
+    if (pass) out_end = (std::min)(out_end, first_s + static_cast<double>(samples.size()) / out_fps);
     r.start_s = first_s;
     r.end_s = out_end;
-    const uint64_t end_tick = static_cast<uint64_t>((std::max)(0LL, std::llround((out_end - first_s) * fps)));
+    const uint64_t end_tick = static_cast<uint64_t>((std::max)(0LL, std::llround((out_end - first_s) * out_fps)));
     const uint32_t last_ticks = static_cast<uint32_t>((std::max)(uint64_t{1}, end_tick > last_tick ? end_tick - last_tick : 1));
 
     std::vector<MuxAudioTrack> audio;
@@ -481,14 +510,16 @@ TrimResult ReencodeClip(const std::wstring& src, const std::wstring& dst, double
     const std::wstring part = dst + L".part";
     // A marker's `ms` counts from the source's first frame, not its presentation time.
     const MuxMarkers markers = CutFileMarkers(info.markers_json, r.start_s - info.video_offset_s,
-                                              r.end_s - info.video_offset_s, fps);
-    if (!MuxWriteMp4(part, header, coded_w, coded_h, fps, samples, read, audio, encoder->Codec(), last_ticks,
+                                              r.end_s - info.video_offset_s, out_fps);
+    const MuxFile target = options.output ? MuxFile::Open(options.output) : MuxFile(part);
+    if (!MuxWriteMp4(target, header, coded_w, coded_h, out_fps, samples, read, audio, encoder->Codec(), last_ticks,
                      MuxPicture{out_w, out_h}, markers)) {
-        DeleteFileW(part.c_str());
+        if (!options.output) DeleteFileW(part.c_str());
         r.error = "writing the trimmed clip failed (see the log)";
         return r;
     }
-    if (!MoveFileExW(part.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (!options.output &&
+        !MoveFileExW(part.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(part.c_str());
         r.error = "could not rename the trimmed clip into place";
         return r;
