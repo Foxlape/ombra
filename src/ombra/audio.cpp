@@ -141,7 +141,7 @@ bool OpenStream(IMMDeviceEnumerator* enumerator, bool is_mic, const std::wstring
     WAVEFORMATEX* mix_format = nullptr;
     if (FAILED(client->GetMixFormat(&mix_format))) return false;
     FormatConverter converter;
-    if (!converter.Configure(mix_format)) {
+    if (!converter.Configure(mix_format, /*loopback=*/!is_mic)) {
         // Run() retries every 500 ms, so say this once rather than per retry.
         static std::atomic<bool> logged{false};
         if (!logged.exchange(true))
@@ -544,7 +544,7 @@ void AudioCapture::RunProcessLoopback(PcmCallback cb, ProcessLoopbackTarget targ
     fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * fmt.nBlockAlign;
 
     FormatConverter converter;
-    (void)converter.Configure(&fmt);  // the fixed format above always reads
+    (void)converter.Configure(&fmt, /*loopback=*/true);  // the fixed format above always reads
     negotiated_.sample_rate_hz  = converter.NegotiatedSampleRate();
     negotiated_.channels        = converter.NegotiatedChannels();
     negotiated_.bits_per_sample = converter.NegotiatedBits();
