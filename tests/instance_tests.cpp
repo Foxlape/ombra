@@ -7,6 +7,7 @@
 
 #include "support/test_env.h"
 
+#include "ombra/addon_manifest.h"
 #include "ombra/app_name.h"
 #include "ombra/json.h"
 #include "ombra/paths.h"
@@ -60,6 +61,8 @@ public:
             else Sleep(10);
         }
     }
+    // Takes a client end someone else opened (a handed-over add-on connection).
+    explicit RawPipeClient(HANDLE adopt) : h_(adopt) {}
     ~RawPipeClient() { Close(); }
     RawPipeClient(const RawPipeClient&) = delete;
     RawPipeClient& operator=(const RawPipeClient&) = delete;
@@ -997,6 +1000,168 @@ TEST_CASE("overlay events: subscribes, hears batched events, and reconnects afte
     events.Stop();
     CHECK(GetTickCount64() - before < 1000);
     CHECK(!events.Running());
+}
+
+namespace {
+
+// A connected private pair like an add-on's (addon_launch.cpp): the overlapped server end for
+// ServeAddon, the client end for the test, which plays the add-on.
+struct HandedOver {
+    HANDLE server = INVALID_HANDLE_VALUE;
+    HANDLE client = INVALID_HANDLE_VALUE;
+    HandedOver() {
+        static int         seq  = 0;
+        const std::wstring name = L"\\\\.\\pipe\\OmbraHandedOverTest-" + std::to_wstring(GetCurrentProcessId()) +
+                                  L"-" + std::to_wstring(++seq);
+        server = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                  PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1, 4096, 4096, 0, nullptr);
+        if (server == INVALID_HANDLE_VALUE) return;
+        client = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    }
+};
+
+PipeCaller AddonRecord(AddonScopes scopes) {
+    PipeCaller caller;
+    caller.addon        = "motion-blur";
+    caller.app          = "Motion Blur";
+    caller.pid          = 4242;
+    caller.exe          = L"C:\\addons\\motion-blur\\1.0.0\\blur.exe";
+    caller.addon_scopes = scopes;
+    caller.command_line = true;  // ServeAddon must clear it whatever the record says
+    return caller;
+}
+
+// Answers API requests with who the transport says is calling.
+class AddonServer {
+public:
+    AddonServer()
+        : server_([](const JsonValue&) { return JsonValue::MakeObject(); },
+                  [this](const JsonValue&, const PipeCaller& caller) {
+                      api.fetch_add(1);
+                      JsonValue resp = JsonValue::MakeObject();
+                      resp.Set("app", JsonValue::MakeStr(caller.app));
+                      resp.Set("addon", JsonValue::MakeStr(caller.addon));
+                      resp.Set("pid", JsonValue::MakeNum(caller.pid));
+                      resp.Set("command_line", JsonValue::MakeBool(caller.command_line));
+                      return resp;
+                  },
+                  nullptr, &hub) {}
+
+    EventHub         hub;
+    std::atomic<int> api{0};
+    PipeServer       server_;
+};
+
+}  // namespace
+
+TEST_CASE("pipe addons: a handed-over connection is the add-on its launch record says, never the command line") {
+    AddonServer s;
+    REQUIRE(s.server_.Start());
+    HandedOver pair;
+    REQUIRE(pair.client != INVALID_HANDLE_VALUE);
+    REQUIRE(s.server_.ServeAddon(pair.server, AddonRecord(AddonScopes(AddonScope::kObserve))));
+    RawPipeClient client(pair.client);
+
+    // The kernel sees this process as the client, which the command-line gate admits: the record
+    // wins, and the hello's "app" is ignored.
+    REQUIRE(client.Send(ApiHello(kApiVersionMax, "Ombra Command Line")));
+    REQUIRE(OkIs(client.Receive(), true));
+    REQUIRE(client.Send(Request("status", 2)));
+    const JsonValue status = client.Receive();
+    CHECK(OkIs(status, true));
+    CHECK(StrOf(status, "app") == "Motion Blur");
+    CHECK(StrOf(status, "addon") == "motion-blur");
+    CHECK(NumOf(status, "pid") == 4242);
+    const JsonValue* command_line = status.Find("command_line");
+    REQUIRE(command_line);
+    CHECK_FALSE(command_line->b);
+
+    // Acting commands are the command line's alone: the transport refuses them before the handler.
+    for (const char* type : {"clip", "marker", "record_start", "exit", "made_up"}) {
+        CAPTURE(type);
+        REQUIRE(client.Send(Request(type, 3)));
+        const JsonValue reply = client.Receive();
+        CHECK(OkIs(reply, false));
+        CHECK(StrOf(reply, "error") == "not_allowed");
+    }
+    CHECK(s.api.load() == 1);
+
+    REQUIRE(client.Send(Subscribe({"replay"})));
+    CHECK(OkIs(client.Receive(), true));
+}
+
+TEST_CASE("pipe addons: without the observe scope, status and events are refused") {
+    AddonServer s;
+    REQUIRE(s.server_.Start());
+    HandedOver pair;
+    REQUIRE(pair.client != INVALID_HANDLE_VALUE);
+    REQUIRE(s.server_.ServeAddon(pair.server, AddonRecord(AddonScopes(AddonScope::kClips))));
+    RawPipeClient client(pair.client);
+    REQUIRE(client.Send(ApiHello()));
+    REQUIRE(OkIs(client.Receive(), true));
+    for (const JsonValue& request : {Request("status", 2), Subscribe({"replay"})}) {
+        REQUIRE(client.Send(request));
+        const JsonValue reply = client.Receive();
+        CHECK(OkIs(reply, false));
+        CHECK(StrOf(reply, "error") == "not_allowed");
+    }
+    CHECK(s.api.load() == 0);
+    CHECK_FALSE(s.hub.Active());
+}
+
+TEST_CASE("pipe addons: the internal surface is refused, and app places aren't used") {
+    AddonServer s;
+    s.server_.SetCommandLineGate([](DWORD, const std::wstring&) { return false; });  // this test is an app
+    REQUIRE(s.server_.Start());
+    {
+        HandedOver pair;
+        REQUIRE(pair.client != INVALID_HANDLE_VALUE);
+        REQUIRE(s.server_.ServeAddon(pair.server, AddonRecord(AddonScopes(AddonScope::kObserve))));
+        RawPipeClient client(pair.client);
+        REQUIRE(client.Send(Hello()));
+        const JsonValue reply = client.Receive();
+        CHECK(OkIs(reply, false));
+        CHECK(StrOf(reply, "error") == "not_allowed");
+        CHECK(client.ServerClosed());
+    }
+
+    // Every app place taken: an add-on still connects.
+    std::vector<std::unique_ptr<RawPipeClient>> apps;
+    for (int i = 0; i < kMaxApiClients; ++i) {
+        apps.push_back(std::make_unique<RawPipeClient>());
+        REQUIRE(apps.back()->Connected());
+        REQUIRE(apps.back()->Send(ApiHello()));
+        REQUIRE(OkIs(apps.back()->Receive(), true));
+    }
+    HandedOver pair;
+    REQUIRE(pair.client != INVALID_HANDLE_VALUE);
+    REQUIRE(s.server_.ServeAddon(pair.server, AddonRecord(AddonScopes(AddonScope::kObserve))));
+    RawPipeClient addon(pair.client);
+    REQUIRE(addon.Send(ApiHello()));
+    CHECK(OkIs(addon.Receive(), true));
+}
+
+TEST_CASE("pipe addons: a stopped server takes no add-on and closes its connection") {
+    AddonServer s;
+    REQUIRE(s.server_.Start());
+    s.server_.Stop();
+    HandedOver pair;
+    REQUIRE(pair.client != INVALID_HANDLE_VALUE);
+    CHECK_FALSE(s.server_.ServeAddon(pair.server, AddonRecord(0)));
+    RawPipeClient client(pair.client);
+    CHECK(client.ServerClosed());
+}
+
+TEST_CASE("pipe addons: a launch record without an id is refused, not served as this process") {
+    AddonServer s;
+    REQUIRE(s.server_.Start());
+    HandedOver pair;
+    REQUIRE(pair.client != INVALID_HANDLE_VALUE);
+    PipeCaller record = AddonRecord(static_cast<AddonScopes>(AddonScope::kObserve));
+    record.addon.clear();
+    CHECK_FALSE(s.server_.ServeAddon(pair.server, record));
+    RawPipeClient client(pair.client);
+    CHECK(client.ServerClosed());
 }
 
 }  // namespace ombra::test

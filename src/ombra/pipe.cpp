@@ -1,4 +1,5 @@
 #include "ombra/pipe.h"
+#include "ombra/addon_manifest.h"
 #include "ombra/app_name.h"
 #include "ombra/brand.h"
 
@@ -158,6 +159,16 @@ JsonValue ErrorReply(const std::string& type, const char* code, const std::strin
     resp.Set("error", JsonValue::MakeStr(code));
     resp.Set("message", JsonValue::MakeStr(message));
     return resp;
+}
+
+// Why an add-on may not send API request `type` with the scopes the user approved, or null when it
+// may. A list of what add-ons may do, so a command added to the API stays closed to them until it
+// is given a scope here. Acting commands stay Ombra's command line's (engine_pipe.cpp) until
+// consent and scopes for them exist.
+const char* AddonRefusal(const std::string& type, AddonScopes scopes) {
+    if (type == "status" || type == "subscribe")
+        return HasScope(scopes, AddonScope::kObserve) ? nullptr : "this add-on wasn't allowed to observe Ombra";
+    return "add-ons can't do that yet";
 }
 
 std::string StringField(const JsonValue& obj, const char* key) {
@@ -337,28 +348,47 @@ void PipeServer::AcceptLoop(HANDLE first) {
             continue;
         }
 
-        std::lock_guard<std::mutex> lock(client_threads_mutex_);
-        // Reap threads for clients that have already disconnected before adding a new one —
-        // otherwise an always-resident engine accumulates one dead thread
-        // handle per past connection for the life of the process. WaitForSingleObject with a 0
-        // timeout is non-blocking: it only removes threads that have already returned from
-        // ServeClient.
-        client_threads_.erase(
-            std::remove_if(client_threads_.begin(), client_threads_.end(),
-                            [](std::thread& t) {
-                                if (!t.joinable()) return false;
-                                if (WaitForSingleObject(t.native_handle(), 0) != WAIT_OBJECT_0)
-                                    return false;
-                                t.join();
-                                return true;
-                            }),
-            client_threads_.end());
-        client_threads_.emplace_back([this, pipe] {
-            Log::SetThreadName("pipe-client");
-            ServeClient(pipe);
-        });
+        if (!AddClientThread([this, pipe] { ServeClient(pipe); })) CloseHandle(pipe);
     }
     if (first) CloseHandle(first);  // Stop() before the loop ran once
+}
+
+bool PipeServer::AddClientThread(std::function<void()> serve) {
+    std::lock_guard<std::mutex> lock(client_threads_mutex_);
+    // Stop() clears running_ before it takes this mutex to join: a thread added after that would
+    // never be joined.
+    if (!running_.load()) return false;
+    // Reap threads for clients that have already disconnected before adding a new one —
+    // otherwise an always-resident engine accumulates one dead thread
+    // handle per past connection for the life of the process. WaitForSingleObject with a 0
+    // timeout is non-blocking: it only removes threads that have already returned from
+    // ServeClient.
+    client_threads_.erase(
+        std::remove_if(client_threads_.begin(), client_threads_.end(),
+                        [](std::thread& t) {
+                            if (!t.joinable()) return false;
+                            if (WaitForSingleObject(t.native_handle(), 0) != WAIT_OBJECT_0)
+                                return false;
+                            t.join();
+                            return true;
+                        }),
+        client_threads_.end());
+    client_threads_.emplace_back([serve = std::move(serve)] {
+        Log::SetThreadName("pipe-client");
+        serve();
+    });
+    return true;
+}
+
+bool PipeServer::ServeAddon(HANDLE pipe, PipeCaller caller) {
+    caller.command_line = false;
+    // Hello tells an add-on by its id: without one it would be gated as this process, which the
+    // command-line gate admits.
+    if (caller.addon.empty() || !AddClientThread([this, pipe, caller = std::move(caller)] { ServeClient(pipe, &caller); })) {
+        CloseHandle(pipe);
+        return false;
+    }
+    return true;
 }
 
 std::optional<PipeSurface> PipeServer::Hello(const JsonValue& req, HANDLE pipe, PipeCaller& caller,
@@ -381,7 +411,10 @@ std::optional<PipeSurface> PipeServer::Hello(const JsonValue& req, HANDLE pipe, 
         return refuse("bad_request", "the first message must be {\"type\":\"hello\",\"api\":" +
                                          std::to_string(kApiVersionMax) + ",\"app\":\"...\"}");
 
-    caller.exe = ClientImagePath(pipe, caller.pid);
+    // A handed-over connection's client is this process as far as the kernel knows: its pid, exe
+    // and name come from the launch record instead.
+    const bool addon = !caller.addon.empty();
+    if (!addon) caller.exe = ClientImagePath(pipe, caller.pid);
 
     if (req.Find("api")) {
         const int api = version_of("api");
@@ -396,11 +429,18 @@ std::optional<PipeSurface> PipeServer::Hello(const JsonValue& req, HANDLE pipe, 
         const JsonValue* id = req.Find("id");
         if (!id || (id->type != JsonValue::Type::Number && id->type != JsonValue::Type::String))
             return refuse("bad_request", "every request needs an \"id\" (number or string)");
+        if (!api_handler_) return refuse("not_allowed", "this engine takes no API connections");
+        if (addon) {
+            Log::Info("pipe: add-on %s connected (pid %lu)", caller.addon.c_str(), caller.pid);
+            resp.Set("ok", JsonValue::MakeBool(true));
+            resp.Set("api", JsonValue::MakeNum(api));
+            resp.Set("engine", JsonValue::MakeStr(AppVersion()));
+            return PipeSurface::kApi;
+        }
         caller.app = StringField(req, "app");
         if (!ValidAppName(caller.app))
             return refuse("bad_request", "\"app\" must name the caller: 1-64 bytes of UTF-8 with something "
                                           "visible, no spaces at the ends, control or format characters");
-        if (!api_handler_) return refuse("not_allowed", "this engine takes no API connections");
         // The user's own scripts (a few `ombra watch`es, say) have places of their own: apps
         // holding every one can't lock the command line out, nor it them.
         caller.command_line = command_line_gate_(caller.pid, caller.exe);
@@ -422,6 +462,7 @@ std::optional<PipeSurface> PipeServer::Hello(const JsonValue& req, HANDLE pipe, 
     }
 
     if (req.Find("v")) {
+        if (addon) return refuse("not_allowed", "the internal protocol is only for ombra-ui; add-ons say hello with \"api\"");
         if (!internal_gate_(caller.pid, caller.exe)) {
             Log::Warn("pipe: refused the internal protocol to pid %lu (%ls)", caller.pid,
                       caller.exe.empty() ? L"image unknown" : caller.exe.c_str());
@@ -460,11 +501,11 @@ JsonValue PipeServer::Subscribe(const JsonValue& req, bool privileged,
     return resp;
 }
 
-void PipeServer::ServeClient(HANDLE pipe) {
+void PipeServer::ServeClient(HANDLE pipe, const PipeCaller* addon) {
     // The hello is the transport's job (protocol.h), not the Handler's: it picks the surface, and
     // nothing reaches a Handler before it.
     std::optional<PipeSurface> surface;
-    PipeCaller  caller;
+    PipeCaller  caller = addon ? *addon : PipeCaller{};
     std::string pending;  // bytes read off the pipe past the last message's '\n' — see ReadLine
     // Apart, because events are written while a read is pending.
     PipeIo read_io, write_io;
@@ -542,6 +583,12 @@ void PipeServer::ServeClient(HANDLE pipe) {
                 break;
             continue;
         }
+        if (addon) {
+            if (const char* refusal = AddonRefusal(type, caller.addon_scopes)) {
+                if (!reply(ErrorReply(type, "not_allowed", refusal))) break;
+                continue;
+            }
+        }
         if (type == "subscribe" && events_) {
             if (!reply(Subscribe(request, caller.command_line, subscription))) break;
             continue;
@@ -549,7 +596,9 @@ void PipeServer::ServeClient(HANDLE pipe) {
         if (!reply(api_handler_(request, caller))) break;
     }
     subscription.reset();  // before the pipe closes: the hub stops queueing for it
-    if (surface == PipeSurface::kApi) (caller.command_line ? command_line_clients_ : api_clients_).fetch_sub(1);
+    // Add-ons take no app place: Ombra starts them, so the add-on host bounds how many there are.
+    if (surface == PipeSurface::kApi && !addon)
+        (caller.command_line ? command_line_clients_ : api_clients_).fetch_sub(1);
 
     // Each client has its own instance, so closing it is the disconnect, and what's written stays
     // readable until the client closes its end. DisconnectNamedPipe would discard that, and the

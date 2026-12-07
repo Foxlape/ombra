@@ -62,6 +62,11 @@ struct PipeCaller {
     // Ombra's own command line (IsCommandLineClient): the one app allowed to act until consent
     // exists. Decided by the image, never by the "app" name, which any caller can claim.
     bool command_line = false;
+    // An add-on Ombra started: its id and the scopes the user approved (AddonScope bits). Set only
+    // from the launch record on a handed-over connection (PipeServer::ServeAddon), never from
+    // anything the client says.
+    std::string addon;
+    uint32_t    addon_scopes = 0;
 };
 
 // True when `exe` is the file `name` beside this process's own image (compared by file identity).
@@ -112,9 +117,20 @@ public:
     // from any thread except a client worker thread itself (a Handler must never call Stop()).
     void Stop();
 
+    // Serves a connection Ombra handed to an add-on it started (addon_launch.h), on a client
+    // thread of its own, as the public API. `caller` is the launch record (`addon`, its scopes,
+    // pid, exe, and its name as `app`): the hello's "app" is ignored, the internal surface is
+    // refused, and no gate applies, because the kernel sees this process as the pipe's client,
+    // which every gate would admit. Takes `pipe` either way; false (and closed) when not running
+    // or when `caller.addon` is empty.
+    bool ServeAddon(HANDLE pipe, PipeCaller caller);
+
 private:
     void AcceptLoop(HANDLE first);  // `first`: the instance Start() created
-    void ServeClient(HANDLE pipe);
+    // `addon`: the launch record of a handed-over connection (ServeAddon), else null.
+    void ServeClient(HANDLE pipe, const PipeCaller* addon = nullptr);
+    // Runs `serve` on a new client thread Stop() joins; false (not run) once Stop() has begun.
+    bool AddClientThread(std::function<void()> serve);
     // Answers the connection's first message into `resp`; the surface it opened, or nullopt
     // (refused: the connection closes after `resp`).
     std::optional<PipeSurface> Hello(const JsonValue& req, HANDLE pipe, PipeCaller& caller, JsonValue& resp);
