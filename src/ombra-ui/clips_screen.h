@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -82,6 +83,13 @@ struct ClipEntry {
     ComPtr<ID2D1Bitmap1> thumb;
 };
 
+// An add-on running a clip action (the engine's addon_runs), as its clip's tile shows it.
+struct ClipAddonRun {
+    std::string  addon;          // its id: addon_cancel names it
+    std::wstring name, path, text;
+    double       fraction = -1;  // 0..1, -1 when it gave none
+};
+
 class ClipsScreen {
 public:
     explicit ClipsScreen(ScreenHost* host);
@@ -110,6 +118,8 @@ public:
     // The host's frame timer (SetFrameTimer): true when the screen needs a repaint.
     bool OnFrameTimer();
     bool QueryHoverTooltip(std::wstring* text, D2D1_POINT_2F* anchor);
+    // The overlay's 1 s status timer while Clips shows: asks the engine which add-ons are running.
+    void OnStatusTick();
 
     // Tests and --drive.
     // Clip file names in grid order, under sort `sort` (an index into the sort menu).
@@ -139,6 +149,14 @@ public:
     const std::wstring& StatusForTest() const { return status_; }
     // A frame-exact save shown as running at done/total on the open clip (no child process).
     void SetExportForTest(uint32_t done, uint32_t total);
+    const std::wstring& ClipPathForTest(int index) const { return clips_[index].path; }
+    // The middle of grid tile `i` (Visible() order) as Layout placed it, unscrolled.
+    D2D1_POINT_2F TileCenterForTest(int i) const {
+        const D2D1_RECT_F& r = tile_rects_[i];
+        return D2D1::Point2F((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f);
+    }
+    // As if addon_runs had answered `runs`.
+    void SetAddonRunsForTest(std::vector<ClipAddonRun> runs) { ApplyRuns(std::move(runs), runs_ended_); }
     // `--drive` record mode: every listed clip has its details and thumbnail, and an open clip has
     // loaded, so a filmed frame never shows a half-loaded grid.
     bool SettledForDriver() const {
@@ -155,6 +173,12 @@ private:
     void ApplyList(std::vector<ClipEntry> next);
     void LoadDetails(uint64_t generation, std::vector<std::wstring> paths);
     std::vector<int> Visible() const;  // clips_ indices under the current filter
+    // Add-on runs: the polled list replaces runs_; a run that ended relists (its clip may be new).
+    void RequestRuns();
+    void ApplyRuns(std::vector<ClipAddonRun> runs, std::optional<uint64_t> ended);
+    const ClipAddonRun* RunOn(const ClipEntry& clip) const;
+    void CancelRun(const std::string& addon);
+    void DrawRun(ID2D1DeviceContext* dc, const Theme& theme, const D2D1_RECT_F& thumb, const ClipAddonRun& run, size_t slot);
     void OpenClip(int index);
     void CloseClip();
     void SetStatus(const std::wstring& text);
@@ -226,6 +250,13 @@ private:
     ScrollBar    bar_;                 // the grid's, placed by Draw
     int          hover_tile_ = -1;
     ItemFade     tile_fade_;
+    std::vector<ClipAddonRun> runs_;
+    bool         runs_pending_ = false;
+    int          runs_missed_ = 0;              // unanswered polls in a row
+    std::optional<uint64_t> runs_ended_;        // the engine's count at the last answer
+    std::vector<std::string> cancelling_;       // add-on ids whose cancel was sent
+    // One ✕ per run (in runs_ order), placed on its tile by Draw; hidden when the tile isn't drawn.
+    std::vector<std::unique_ptr<IconButtonControl>> run_cancel_btns_;
 
     // Player view
     int          selected_ = -1;       // index into clips_, -1 = grid

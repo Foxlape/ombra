@@ -67,7 +67,7 @@ bool CanRetry(const JsonValue& req) {
     return name == "get_schema" || name == "get_config" || name == "get_status" ||
            name == "preview_config" || name == "list_monitors" || name == "list_windows" ||
            name == "list_processes" || name == "list_audio_sessions" || name == "list_audio_devices" ||
-           name == "audio_status" || name == "set_armed";
+           name == "audio_status" || name == "addon_runs" || name == "set_armed";
 }
 
 bool WriteLine(HANDLE h, const std::string& line) {

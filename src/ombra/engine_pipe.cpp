@@ -1623,6 +1623,7 @@ JsonValue PipeRequest::OnAddonRuns() {
     }
     resp.Set("ok", JsonValue::MakeBool(true));
     resp.Set("runs", std::move(runs));
+    resp.Set("ended", JsonValue::MakeNum(static_cast<double>(api && api->addons ? api->addons->EndedRuns() : 0)));
     return resp;
 }
 

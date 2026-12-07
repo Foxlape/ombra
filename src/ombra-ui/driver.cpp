@@ -46,6 +46,8 @@
 //     with LEFT s of space left, APPS (0-5) sample apps' recordings as header pills, KEYS the record hotkey
 //   fixture run GAME|"GAME"|- TARGET MODE [off]: the status Capture > Video reads (- = no game running)
 //   fixture export PCT: the open clip shows a frame-exact save at PCT%
+//   fixture addonrun N PCT|- ["TEXT"]: the grid's first N clips show add-on runs (the first at
+//                    PCT% with TEXT, the rest without progress)
 //   fixture markers [few]: the open clip gets a sample match's markers (few: two)
 //   fixture sent [empty]: nine made-up records of what was sent (every kind; failed, unconfirmed)
 //     in the sandbox's sent_reports, then Settings; `empty` leaves none
@@ -69,6 +71,7 @@
 #include "ombra/crash.h"
 #include "ombra/json.h"
 #include "ombra/paths.h"
+#include "ombra/util.h"
 
 #include <windows.h>
 #include <wincodec.h>
@@ -455,6 +458,23 @@ private:
                 ClipsScreen* cs = host_.GetClipsScreen();
                 if (!cs || !cs->PlayerOpen()) return Fail("fixture export: open a clip first");
                 cs->SetExportForTest(static_cast<uint32_t>(std::atoi(arg(2).c_str())), 100);
+                return Settle();
+            }
+            if (arg(1) == "addonrun") {  // fixture addonrun N PCT|- ["TEXT"]: clips N.. show add-on runs
+                ClipsScreen* cs = host_.GetClipsScreen();
+                const int n = std::atoi(arg(2).c_str());
+                if (!cs || n < 1 || static_cast<size_t>(n) > cs->ClipCount()) return Fail("fixture addonrun: clips first, N <= clip count");
+                std::vector<ClipAddonRun> runs;
+                for (int i = 0; i < n; ++i) {
+                    ClipAddonRun r;
+                    r.addon = "test.addon" + std::to_string(i);
+                    r.name = i == 0 ? L"Motion blur" : L"Upscale";
+                    r.path = cs->ClipPathForTest(i);
+                    r.text = i == 0 ? ombra::WideFromUtf8(Unquote(arg(4))) : L"";
+                    r.fraction = arg(3) == "-" || i > 0 ? -1.0 : std::atoi(arg(3).c_str()) / 100.0;
+                    runs.push_back(std::move(r));
+                }
+                cs->SetAddonRunsForTest(std::move(runs));
                 return Settle();
             }
             if (arg(1) == "markers") {  // fixture markers [few]: the open clip gets a sample match's markers

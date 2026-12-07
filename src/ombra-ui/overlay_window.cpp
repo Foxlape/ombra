@@ -2453,6 +2453,7 @@ LRESULT OverlayHost::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == kStatusTimerId) OnStatusTick();
             if (wp == kStatusTimerId && active_screen_ == ActiveScreen::Settings && settings_screen_)
                 settings_screen_->OnStatusTick();
+            if (wp == kStatusTimerId && active_screen_ == ActiveScreen::Clips && clips_screen_) clips_screen_->OnStatusTick();
             // Paints only when a meter lights or drops a block: silence costs no frames.
             if (wp == kMeterTimerId && active_screen_ == ActiveScreen::Settings && settings_screen_ &&
                 settings_screen_->OnMeterTick())

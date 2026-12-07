@@ -249,7 +249,8 @@
 //                      Starts an allowed add-on's clip action on a clip inside output.root.
 //   addon_runs      -> {}
 //                   <- {"ok":true, "runs":[{"addon", "name", "action", "path", "fraction":number|null,
-//                       "text":string}]}
+//                       "text":string}], "ended":number (runs ended since start: a change may
+//                       mean a new clip)}
 //   addon_cancel    -> {"addon":string}
 //                   <- {"ok":true} | {"ok":false, "error":string}
 //                      Ends that add-on's run at once; what it was writing is deleted.

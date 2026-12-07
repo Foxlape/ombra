@@ -718,9 +718,11 @@ TEST_CASE("addons host: a run shows its progress, holds its clip, and cancelling
     CHECK_FALSE(rig.host.RunClipAction("stub-other", "blur", clip, error));
     CHECK(error == "that clip is being edited");
 
+    CHECK(rig.host.EndedRuns() == 0);
     CHECK(rig.host.Cancel("stub-progress"));
     const std::optional<AddonRunEnd> end = rig.End(0);
     REQUIRE(end);
+    CHECK(rig.host.EndedRuns() == 1);  // counted before on_end: the overlay relists on it
     CHECK(end->name == addon.manifest.name);
     CHECK(end->cancelled);
     CHECK_FALSE(end->crashed);

@@ -5176,6 +5176,81 @@ TEST_CASE("clips: the grid sorts without moving the list underneath") {
     for (const std::wstring& p : made) DeleteFileW(p.c_str());
 }
 
+// An add-on run (addon_runs) holds its clip's tile: the tile doesn't open, the grid polls while
+// it shows, and the run's end relists, so the clip it made appears.
+TEST_CASE("clips: a clip an add-on is working on stays shut, and its end lists the new clip") {
+    const std::wstring sandbox = ombra::Instance().data_dir + L"\\clips";
+    CreateDirectoryW(sandbox.c_str(), nullptr);
+    const ombra::test::H264Fixture& fx = ombra::test::StandardFixture();
+    std::vector<ombra::MuxAu> aus;
+    for (size_t i = 0; i < fx.aus.size(); ++i) aus.push_back({fx.aus[i].annexb, fx.aus[i].idr, i});
+    const std::wstring src = sandbox + L"\\Run 2026-11-06 10-00-00.mp4";
+    const std::wstring made = sandbox + L"\\Run 2026-11-06 10-00-00 (Blur).mp4";
+    REQUIRE(ombra::MuxWriteMp4(src, fx.sps_pps, fx.width, fx.height, fx.fps, aus));
+
+    struct RunsHost : FakeScreenHost {
+        std::vector<std::string> asked;
+        std::wstring             running;  // the clip a run is on, empty: none
+        double                   ended = 0;
+        void RequestAsync(JsonValue req, DWORD, std::function<void(std::optional<JsonValue>)> cb) override {
+            asked.push_back(req.Find("type")->str);
+            JsonValue resp = JsonValue::MakeObject();
+            resp.Set("ok", JsonValue::MakeBool(true));
+            resp.Set("ended", JsonValue::MakeNum(ended));
+            JsonValue runs = JsonValue::MakeArray();
+            if (!running.empty()) {
+                JsonValue r = JsonValue::MakeObject();
+                r.Set("addon", JsonValue::MakeStr("test.blur"));
+                r.Set("name", JsonValue::MakeStr("Blur"));
+                r.Set("path", JsonValue::MakeStr(ombra::NarrowUtf8(running)));
+                r.Set("fraction", JsonValue::MakeNum(0.5));
+                runs.arr.push_back(std::move(r));
+            }
+            resp.Set("runs", std::move(runs));
+            if (cb) cb(resp);
+        }
+    } host;
+    ClipsScreen clips(&host);
+    int index = -1;
+    host.running = src;
+    clips.Open(L"");
+    for (int i = 0; i < static_cast<int>(clips.ClipCount()); ++i)
+        if (_wcsicmp(clips.ClipPathForTest(i).c_str(), src.c_str()) == 0) index = i;
+    REQUIRE(index >= 0);
+    CHECK(host.asked == std::vector<std::string>{"addon_runs"});  // asked on entering
+
+    // Its tile is the first (newest) or wherever it sorted: click every tile's middle until ours.
+    clips.Layout(D2D1::RectF(0, 0, 1600, 900), 1.0f);
+    const std::vector<std::wstring> grid = clips.GridNamesForTest(0);
+    const auto pos = std::find(grid.begin(), grid.end(), std::filesystem::path(src).filename().wstring());
+    REQUIRE(pos != grid.end());
+    clips.OnMouseDown(clips.TileCenterForTest(static_cast<int>(pos - grid.begin())));
+    CHECK_FALSE(clips.PlayerOpen());
+
+    // The run ends having written a clip: the next poll sees it gone and lists the new file.
+    const size_t before = clips.ClipCount();
+    REQUIRE(CopyFileW(src.c_str(), made.c_str(), FALSE));
+    host.running.clear();
+    host.ended = 1;
+    clips.OnStatusTick();
+    CHECK(host.asked.size() == 2);
+    CHECK(clips.ClipCount() == before + 1);
+    // A run too short for any poll to list still counts as ended: its clip shows up too.
+    const std::wstring quick = sandbox + L"\\Run 2026-11-06 10-00-00 (Quick).mp4";
+    REQUIRE(CopyFileW(src.c_str(), quick.c_str(), FALSE));
+    host.ended = 2;
+    clips.OnStatusTick();
+    CHECK(clips.ClipCount() == before + 2);
+    clips.OnMouseDown(clips.TileCenterForTest(0));
+    CHECK(clips.PlayerOpen());  // nothing holds a tile now
+    clips.OnStatusTick();
+    CHECK(host.asked.size() == 3);  // not polled behind an open clip
+    clips.Leave();
+    DeleteFileW(quick.c_str());
+    DeleteFileW(made.c_str());
+    DeleteFileW(src.c_str());
+}
+
 TEST_CASE("clips: Replace original swaps in the trim under the original's name and times") {
     const std::wstring sandbox = ombra::Instance().data_dir + L"\\clips";
     CreateDirectoryW(sandbox.c_str(), nullptr);

@@ -177,6 +177,7 @@ struct AddonHost::RunState {
     std::atomic<bool>           ended = false;  // set under `mutex`
     std::string                 id, name, action;
     std::wstring                clip;  // ClipInsideRoot's path
+    std::wstring                asked;  // the path the run was started with (Runs reports it)
     ClipInfo                    info;
     std::optional<ClipBusyLock> busy;              // the overlay leaves the clip alone meanwhile
     HANDLE                      process = nullptr;  // PROCESS_DUP_HANDLE: handles go into it
@@ -254,7 +255,7 @@ std::vector<AddonRunInfo> AddonHost::Runs() const {
     for (const std::shared_ptr<RunState>& s : states) {
         std::lock_guard<std::mutex> lock(s->progress_mutex);
         if (s->ended) continue;
-        out.push_back({s->id, s->name, s->action, s->clip, s->fraction, s->text});
+        out.push_back({s->id, s->name, s->action, s->asked, s->fraction, s->text});
     }
     return out;
 }
@@ -434,6 +435,7 @@ bool AddonHost::RunClipAction(const std::string& id, const std::string& action, 
     // Only the user's clips: the overlay asks for a path, and an add-on reads and writes beside it.
     auto state  = std::make_shared<RunState>();
     state->clip = ClipInsideRoot(clip, clips_root_ ? clips_root_() : std::wstring());
+    state->asked = clip;
     if (state->clip.empty()) {
         error = "that file isn't in Ombra's clips folder";
         return false;
@@ -561,6 +563,7 @@ void AddonHost::Exited(Run* run) {
     owned->process.Close();
     end.written = EndState(*owned->state);
     end.name    = owned->state->name;
+    ended_runs_.fetch_add(1);  // after EndState: a list taken on seeing it has the clip in place
     if (on_end_) on_end_(owned->id, end);
 }
 

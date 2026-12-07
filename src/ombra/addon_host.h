@@ -22,6 +22,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -77,7 +78,7 @@ struct AddonRunInfo {
     std::string  id;
     std::string  name;
     std::string  action;
-    std::wstring clip;
+    std::wstring clip;           // as RunClipAction was given it, so the overlay finds its tile
     double       fraction = -1;  // 0..1 from its last `progress`, -1 when it gave none
     std::string  text;           // from its last `progress`
 };
@@ -111,6 +112,9 @@ public:
 
     size_t Running() const;
     std::vector<AddonRunInfo> Runs() const;
+    // Runs ended since the engine started: a change means a clip may have been made (the overlay
+    // relists), even by a run too short for any Runs() to see.
+    uint64_t EndedRuns() const { return ended_runs_.load(); }
     // Ends add-on `id`'s run at once; what it was writing is deleted. False when it isn't running.
     bool Cancel(const std::string& id);
     // Ends every running add-on and waits until none of its callbacks run. Further runs are refused.
@@ -147,6 +151,7 @@ private:
     mutable std::mutex                            mutex_;
     std::condition_variable                       ended_;       // ending_ or starting_ dropped
     int                                           ending_ = 0;  // exits being reported (Exited)
+    std::atomic<uint64_t>                         ended_runs_{0};
     std::vector<std::string>                      starting_;    // ids being launched, unlocked
     bool                                          stopped_ = false;
     std::vector<InstalledAddon>                   installed_;

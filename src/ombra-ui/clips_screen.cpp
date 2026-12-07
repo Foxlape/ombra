@@ -366,7 +366,11 @@ float ClipsScreen::KeysCardFlow(ID2D1DeviceContext* dc, const Theme& t, float s,
 }
 
 std::vector<Control*> ClipsScreen::Buttons() {
-    if (selected_ < 0) return {&open_folder_btn_, &sort_select_, &filter_chips_};
+    if (selected_ < 0) {
+        std::vector<Control*> out{&open_folder_btn_, &sort_select_, &filter_chips_};
+        for (const auto& b : run_cancel_btns_) out.push_back(b.get());
+        return out;
+    }
     std::vector<Control*> out{&close_btn_, &play_btn_, &volume_, &speed_select_, &save_split_, &copy_btn_, &show_btn_,
                               &delete_btn_, &store_btn_, &cancel_export_btn_};
     for (const auto& c : track_chips_) out.push_back(c.get());
@@ -380,7 +384,148 @@ void ClipsScreen::Open(const std::wstring& root) {
     root_ = inst.isolated ? inst.data_dir + L"\\clips" : root;
     selected_ = -1;
     scroll_y_ = 0.0f;
+    ApplyRuns({}, std::nullopt);  // nothing from an earlier visit; the answer below fills it
+    runs_ended_.reset();
+    runs_missed_ = 0;
     LoadList();
+    RequestRuns();
+}
+
+// ---- add-on runs ---------------------------------------------------------------------------
+
+void ClipsScreen::OnStatusTick() {
+    // The grid shows them; an open clip isn't one a run holds (OpenClip refuses those).
+    if (selected_ < 0) RequestRuns();
+}
+
+void ClipsScreen::RequestRuns() {
+    if (runs_pending_ || !host_) return;
+    runs_pending_ = true;
+    ombra::JsonValue req = ombra::JsonValue::MakeObject();
+    req.Set("type", ombra::JsonValue::MakeStr("addon_runs"));
+    host_->RequestAsync(std::move(req), 1000, [this](std::optional<ombra::JsonValue> resp) {
+        runs_pending_ = false;
+        const ombra::JsonValue* arr = resp ? resp->Find("runs") : nullptr;
+        if (!arr || arr->type != ombra::JsonValue::Type::Array) {
+            // A missed answer keeps the tiles; an engine gone for good (closed, restarting) ran
+            // its add-ons down with it, so a few in a row drop them.
+            if (++runs_missed_ >= 3 && !runs_.empty()) {
+                ApplyRuns({}, std::nullopt);
+                if (host_) host_->RequestRepaint();
+            }
+            return;
+        }
+        runs_missed_ = 0;
+        std::vector<ClipAddonRun> runs;
+        for (const ombra::JsonValue& r : arr->arr) {
+            const ombra::JsonValue* addon = r.Find("addon");
+            const ombra::JsonValue* path  = r.Find("path");
+            if (!addon || addon->type != ombra::JsonValue::Type::String || !path || path->type != ombra::JsonValue::Type::String)
+                continue;
+            ClipAddonRun run;
+            run.addon = addon->str;
+            run.path  = ombra::WideFromUtf8(path->str);
+            if (const ombra::JsonValue* v = r.Find("name"); v && v->type == ombra::JsonValue::Type::String)
+                run.name = ombra::WideFromUtf8(v->str);
+            if (const ombra::JsonValue* v = r.Find("text"); v && v->type == ombra::JsonValue::Type::String)
+                run.text = ombra::WideFromUtf8(v->str);
+            if (const ombra::JsonValue* v = r.Find("fraction"); v && v->type == ombra::JsonValue::Type::Number)
+                run.fraction = std::clamp(v->num, 0.0, 1.0);
+            runs.push_back(std::move(run));
+        }
+        std::optional<uint64_t> ended;
+        if (const ombra::JsonValue* v = resp->Find("ended"); v && v->type == ombra::JsonValue::Type::Number)
+            ended = static_cast<uint64_t>(v->num);
+        ApplyRuns(std::move(runs), ended);
+        if (host_) host_->RequestRepaint();
+    });
+}
+
+void ClipsScreen::ApplyRuns(std::vector<ClipAddonRun> runs, std::optional<uint64_t> ended) {
+    // A run ended since the last answer, however short: what it made is a new clip beside its
+    // source. The first answer after entering only sets the mark (Open listed already).
+    const bool relist = ended && runs_ended_ && *ended != *runs_ended_;
+    if (ended) runs_ended_ = ended;
+    runs_ = std::move(runs);
+    std::erase_if(cancelling_, [&](const std::string& id) {
+        return std::none_of(runs_.begin(), runs_.end(), [&](const ClipAddonRun& r) { return r.addon == id; });
+    });
+    while (run_cancel_btns_.size() < runs_.size()) {
+        auto b = std::make_unique<IconButtonControl>();
+        b->glyph = IconButtonControl::Glyph::Icon;
+        b->icon = IconType::Close;
+        b->tooltip = Tr(L"Cancel");
+        run_cancel_btns_.push_back(std::move(b));
+    }
+    run_cancel_btns_.resize(runs_.size());
+    for (size_t i = 0; i < runs_.size(); ++i) {
+        IconButtonControl& b = *run_cancel_btns_[i];
+        b.visible = false;  // until Draw places it on a tile
+        // Off while its cancel is on the way: an add-on can take a moment to go.
+        b.enabled = std::find(cancelling_.begin(), cancelling_.end(), runs_[i].addon) == cancelling_.end();
+        b.on_click = [this, addon = runs_[i].addon, &b] {
+            b.enabled = false;
+            cancelling_.push_back(addon);
+            CancelRun(addon);
+        };
+    }
+    if (relist && !root_.empty()) LoadList();
+}
+
+const ClipAddonRun* ClipsScreen::RunOn(const ClipEntry& clip) const {
+    for (const ClipAddonRun& r : runs_)
+        if (_wcsicmp(r.path.c_str(), clip.path.c_str()) == 0) return &r;
+    return nullptr;
+}
+
+void ClipsScreen::CancelRun(const std::string& addon) {
+    if (!host_) return;
+    ombra::JsonValue req = ombra::JsonValue::MakeObject();
+    req.Set("type", ombra::JsonValue::MakeStr("addon_cancel"));
+    req.Set("addon", ombra::JsonValue::MakeStr(addon));
+    host_->RequestAsync(std::move(req), 3000, [this, addon](std::optional<ombra::JsonValue> resp) {
+        // Refused or unanswered: its ✕ comes back with the next answer that still lists the run.
+        const ombra::JsonValue* ok = resp ? resp->Find("ok") : nullptr;
+        if (!ok || ok->type != ombra::JsonValue::Type::Bool || !ok->b) std::erase(cancelling_, addon);
+        RequestRuns();
+    });
+}
+
+// Over the clip's picture, as the duration badge is: a dark scrim and white text in either theme.
+void ClipsScreen::DrawRun(ID2D1DeviceContext* dc, const Theme& theme, const D2D1_RECT_F& thumb, const ClipAddonRun& run,
+                          size_t slot) {
+    const float s = s_;
+    const paint::Paint p{dc, theme, s};
+    const Sizes& z = theme.size;
+    const float ir = z.radius_control() * s;
+    p.Fill(thumb, ir, D2D1::ColorF(0, 0, 0, 0.72f));  // the duration badge's, readable over a busy frame
+    std::wstring head = run.name;
+    if (run.fraction >= 0) head += L"  " + std::to_wstring(static_cast<int>(run.fraction * 100.0 + 0.5)) + L"%";
+    const float lb = LineHeight(TypeRole::Label) * s, cb = LineHeight(TypeRole::Caption) * s;
+    const float pad = z.space_sm() * s;
+    const float top = paint::Cy(thumb) - (lb + (run.text.empty() ? 0.0f : cb)) * 0.5f;
+    p.Text(head, TypeRole::Label, D2D1::RectF(thumb.left + pad, top, thumb.right - pad, top + lb), D2D1::ColorF(1, 1, 1, 1),
+           {TextAlign::Center, false, true});
+    if (!run.text.empty())
+        p.Text(run.text, TypeRole::Caption, D2D1::RectF(thumb.left + pad, top + lb, thumb.right - pad, top + lb + cb),
+               D2D1::ColorF(1, 1, 1, 0.75f), {TextAlign::Center, false, true});
+    // The strip along the picture's foot: the fraction done, or only its track when the add-on gives none.
+    const float sh = z.space_xxs() * s, inset = ir;
+    const D2D1_RECT_F track = D2D1::RectF(thumb.left + inset, thumb.bottom - pad - sh, thumb.right - inset, thumb.bottom - pad);
+    p.Fill(track, sh * 0.5f, D2D1::ColorF(1, 1, 1, 0.25f));
+    if (run.fraction > 0)
+        p.Fill(D2D1::RectF(track.left, track.top, track.left + (track.right - track.left) * static_cast<float>(run.fraction), track.bottom),
+               sh * 0.5f, theme.color.accent);
+    if (slot < run_cancel_btns_.size()) {
+        IconButtonControl& b = *run_cancel_btns_[slot];
+        const LayoutContext ctx{s, &theme};
+        const D2D1_SIZE_F bs = b.Measure(LayoutConstraints{}, ctx);
+        const float m = z.space_xs() * s;
+        b.bounds = D2D1::RectF(thumb.right - m - bs.width, thumb.top + m, thumb.right - m, thumb.top + m + bs.height);
+        // Only where it can be seen: a tile scrolled under the grid's edge keeps no live button.
+        b.visible = b.bounds.top >= grid_rect_.top && b.bounds.bottom <= grid_rect_.bottom;
+        if (b.visible) b.Draw(dc, theme, s);
+    }
 }
 
 void ClipsScreen::Leave() {
@@ -1317,6 +1462,7 @@ void ClipsScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_sca
         // Tiles as the Capture page's: raised, a hairline edge, the hover layer; the picture inset.
         tile_fade_.Track(hover_tile_, kFadeMs);
         const float tpad = z.space_sm() * s;
+        for (const auto& b : run_cancel_btns_) b->visible = false;  // DrawRun shows those it places
         dc->PushAxisAlignedClip(grid_rect_, D2D1_ANTIALIAS_MODE_ALIASED);
         for (size_t i = 0; i < vis.size() && i < tile_rects_.size(); ++i) {
             D2D1_RECT_F r = tile_rects_[i];
@@ -1326,7 +1472,7 @@ void ClipsScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_sca
             ClipEntry& clip = clips_[vis[i]];
             const float rad = z.radius_card() * s;
             p.Fill(r, rad, c.raised);
-            p.Fill(r, rad, c.HoverLayer(tile_fade_.Amount(static_cast<int>(i))));
+            if (!RunOn(clip)) p.Fill(r, rad, c.HoverLayer(tile_fade_.Amount(static_cast<int>(i))));  // a held tile doesn't open
             p.Stroke(r, rad, c.line_strong);
 
             const D2D1_RECT_F thumb = D2D1::RectF(r.left + tpad, r.top + tpad, r.right - tpad,
@@ -1357,10 +1503,12 @@ void ClipsScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_sca
                 dc->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clip_geo.Get()), layer.Get());
                 dc->DrawBitmap(clip.thumb.Get(), dst, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
                 dc->PopLayer();
-            } else {
+            } else if (!RunOn(clip)) {  // a run's text takes the middle
                 DrawIcon(dc, theme, IconType::Film, (thumb.left + thumb.right) * 0.5f, paint::Cy(thumb), z.space_xl() * s, p.B(c.text3).Get());
             }
-            if (clip.duration_s > 0.0) {
+            if (const ClipAddonRun* run = RunOn(clip)) {
+                DrawRun(dc, theme, thumb, *run, static_cast<size_t>(run - runs_.data()));
+            } else if (clip.duration_s > 0.0) {
                 // Over the picture in either theme: a dark scrim with white text, not a theme colour.
                 const std::wstring d = FormatDuration(clip.duration_s);
                 const float bw = p.TextW(d, TypeRole::Caption) + 2.0f * z.space_xs() * s;
@@ -1723,7 +1871,12 @@ CursorKind ClipsScreen::CursorAt(D2D1_POINT_2F pt) const {
     for (Control* b : const_cast<ClipsScreen*>(this)->Buttons()) {
         if (b->visible && b->CursorAt(pt) != CursorKind::Arrow) return b->CursorAt(pt);
     }
-    switch (HitAt(pt).kind) {
+    const Hit h = HitAt(pt);
+    if (h.kind == Hit::Tile) {
+        const std::vector<int> vis = Visible();
+        if (h.index < static_cast<int>(vis.size()) && RunOn(clips_[vis[h.index]])) return CursorKind::Arrow;
+    }
+    switch (h.kind) {
         case Hit::Tile: case Hit::Timeline: case Hit::Marker: case Hit::Video:
             return CursorKind::Hand;
         case Hit::InHandle: case Hit::OutHandle: return CursorKind::Move;
@@ -1740,7 +1893,8 @@ bool ClipsScreen::OnMouseDown(D2D1_POINT_2F pt) {
         const Hit h = HitAt(pt);
         if (h.kind == Hit::Tile) {
             const std::vector<int> vis = Visible();
-            if (h.index < static_cast<int>(vis.size())) OpenClip(vis[h.index]);
+            // A clip an add-on is working on opens once it's done; its ✕ is the tile's one action.
+            if (h.index < static_cast<int>(vis.size()) && !RunOn(clips_[vis[h.index]])) OpenClip(vis[h.index]);
             return true;
         }
         return false;
