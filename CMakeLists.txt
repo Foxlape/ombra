@@ -158,6 +158,7 @@ add_library(ombra_core STATIC
     src/ombra/open_recording.cpp
     src/ombra/update.cpp
     src/ombra/cli.cpp
+    src/ombra/addon_manifest.cpp
     src/ombra/engine_pipe.cpp)
 target_include_directories(ombra_core PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated")
 add_dependencies(ombra_core ombra_build_info)
@@ -266,6 +267,7 @@ add_executable(ombra-tests
     tests/support/media_probe.cpp
     tests/support/synthetic_capture.cpp
     tests/instance_tests.cpp
+    tests/addon_tests.cpp
     tests/events_tests.cpp
     tests/log_tests.cpp
     tests/i18n_tests.cpp
