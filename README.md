@@ -75,7 +75,7 @@ bar. Each event, from a saved clip to a problem, has its own popup and sound swi
 
 **Replay**
 - A buffer of seconds up to 30 minutes, in memory or on disk for long buffers
-- Always on, or only while a game runs; pause and resume with a key
+- Always on, or only while a game runs; pause and resume with a key if you set one
 - Clips sorted into a folder per game, with chapters where the game started and ended
 
 **Recording**
@@ -166,9 +166,9 @@ All of them can be changed, in Settings or during setup.
 | <kbd>Alt</kbd> + <kbd>F10</kbd> | Save the replay |
 | <kbd>Alt</kbd> + <kbd>Z</kbd> | Open the overlay |
 | <kbd>Alt</kbd> + <kbd>F1</kbd> | Screenshot |
-| <kbd>Alt</kbd> + <kbd>F9</kbd> | Pause or resume the buffer |
+| <kbd>Alt</kbd> + <kbd>F9</kbd> | Start or stop recording |
 
-Recording has no key until you set one; the overlay's Record tile starts it. Clips are saved to
+Pausing the buffer has no key until you set one. Clips are saved to
 `Videos\Ombra`, in a folder per game.
 
 ## Privacy
