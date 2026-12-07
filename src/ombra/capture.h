@@ -114,6 +114,20 @@ bool DisplayShowsMonitor(const std::string& device);
 // Active display paths (QueryDisplayConfig), or -1 if Windows won't say. For the log only.
 int ActiveDisplayPaths();
 
+// The part of a WGC window frame that is the window's client area. A window item's frame is the
+// window's DWMWA_EXTENDED_FRAME_BOUNDS (title bar and borders included); a window recording keeps
+// only the client area. Width and height are rounded down to even (the encoders' requirement).
+struct CropBox {
+    uint32_t left = 0, top = 0, width = 0, height = 0;
+};
+// `frame` is the extended frame bounds and `client` the client rect, both in screen pixels. False
+// when they leave less than 2x2 overlapping.
+bool ClientCropBox(const RECT& frame, const RECT& client, CropBox& out);
+// ClientCropBox for a live window, measured in physical pixels whatever the window's or the
+// engine's DPI awareness. False while the window is minimized or gone. Called for every captured
+// frame of a window recording.
+bool WindowClientCropBox(HWND hwnd, CropBox& out);
+
 // The production ICaptureSource: Windows Graphics Capture into kSlots stage textures.
 class Capture : public ICaptureSource {
 public:
@@ -309,8 +323,15 @@ private:
     std::atomic<bool>     has_frame_{false};  // set with latest_slot_, cleared by Recreate
     std::function<void(const FrameArrival&)> arrival_probe_;  // SetArrivalProbe; empty in the engine
 
-    std::atomic<uint32_t> width_{0};
+    std::atomic<uint32_t> width_{0};   // the stage: the frame, or a window's client area
     std::atomic<uint32_t> height_{0};
+
+    // The frame pool's size: the stage's for a monitor (Recreate), a window's whole frame
+    // (ResizeWindowPool). Guarded by pool_mutex_ once frames arrive, as is every pool_ call after Open.
+    std::mutex pool_mutex_;
+    uint32_t   pool_w_ = 0, pool_h_ = 0;
+    bool       pool_resize_failed_logged_ = false;  // under pool_mutex_
+    void       ResizeWindowPool(winrt::Windows::Graphics::SizeInt32 content);
 
     // Resolution-change detection and the Recreate() handshake.
     PendingResize         pending_resize_;
@@ -332,6 +353,10 @@ private:
     // this class watching the handle live). IsIconic() is cheap enough to call every watchdog poll
     // (200ms) with no caching needed.
     HWND target_hwnd_ = nullptr;
+    // The window whose client area the frames are cropped to: target_hwnd_ as Open() set it, before
+    // StartCapture subscribes the frame handler (a Capture is opened once). Frame threads read it,
+    // so Close() leaves it alone (a frame can still be in flight there). Null for a monitor.
+    HWND crop_hwnd_ = nullptr;
     bool declined_minimized_  = false;  // the last Open's answer; see DeclinedMinimized
     bool waiting_for_display_ = false;  // the last Open's answer; see WaitingForDisplay
 

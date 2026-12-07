@@ -174,7 +174,7 @@ std::vector<WindowInfo> EnumerateCapturableWindows() {
 // "item resolved" onward (frame pool, one-shot grab, CPU downscale, PNG write) is identical between
 // a window and a monitor target -- only how `item` itself gets constructed differs.
 static ThumbnailResult GrabItemThumbnail(ID3D11Device* device, ID3D11DeviceContext* context,
-                                          wgc::GraphicsCaptureItem item, uint32_t max_dim,
+                                          wgc::GraphicsCaptureItem item, HWND crop_window, uint32_t max_dim,
                                           const std::wstring& out_path) {
     ThumbnailResult result;
 
@@ -279,10 +279,19 @@ static ThumbnailResult GrabItemThumbnail(ID3D11Device* device, ID3D11DeviceConte
     // change detection below, minus the barrier/Recreate machinery this one-shot grab has no use
     // for. Clamped to [w,h] (the pool's own size) since a first frame can't legitimately report
     // content larger than the pool it was delivered into.
+    // A window shows its client area, as a recording of it would (CropBox); the whole frame when
+    // the crop can't be measured.
     const uint32_t content_w = (std::min)(static_cast<uint32_t>(frame.ContentSize().Width) & ~1u, w);
     const uint32_t content_h = (std::min)(static_cast<uint32_t>(frame.ContentSize().Height) & ~1u, h);
-    const uint32_t cw        = (content_w >= 2) ? content_w : w;
-    const uint32_t ch        = (content_h >= 2) ? content_h : h;
+    uint32_t       cx = 0, cy = 0;
+    uint32_t       cw = (content_w >= 2) ? content_w : w;
+    uint32_t       ch = (content_h >= 2) ? content_h : h;
+    if (CropBox crop; crop_window && WindowClientCropBox(crop_window, crop) && crop.left < cw && crop.top < ch) {
+        cx = crop.left;
+        cy = crop.top;
+        cw = (std::min)(crop.width, cw - cx) & ~1u;
+        ch = (std::min)(crop.height, ch - cy) & ~1u;
+    }
 
     D3D11_TEXTURE2D_DESC sd{};
     sd.Width            = cw;
@@ -301,7 +310,7 @@ static ThumbnailResult GrabItemThumbnail(ID3D11Device* device, ID3D11DeviceConte
         pool.Close();
         return result;
     }
-    D3D11_BOX box{0, 0, 0, cw, ch, 1};
+    D3D11_BOX box{cx, cy, 0, cx + cw, cy + ch, 1};
     context->CopySubresourceRegion(staging.get(), 0, 0, 0, 0, src.get(), 0, &box);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped))) {
@@ -395,7 +404,7 @@ ThumbnailResult CaptureWindowThumbnailToPng(HWND hwnd, uint32_t max_dim, const s
         return result;
     }
 
-    return GrabItemThumbnail(device.get(), context.get(), item, max_dim, out_path);
+    return GrabItemThumbnail(device.get(), context.get(), item, hwnd, max_dim, out_path);
 }
 
 ThumbnailResult CaptureMonitorThumbnailToPng(const std::string& device_str, uint32_t max_dim,
@@ -426,7 +435,7 @@ ThumbnailResult CaptureMonitorThumbnailToPng(const std::string& device_str, uint
         return result;
     }
 
-    return GrabItemThumbnail(device.get(), context.get(), item, max_dim, out_path);
+    return GrabItemThumbnail(device.get(), context.get(), item, nullptr, max_dim, out_path);
 }
 
 bool Capture::TryOpen(bool capture_cursor, const CaptureTarget& target, const LUID& adapter) {
@@ -486,6 +495,36 @@ bool MonitorHasDxgiOutput(HMONITOR monitor) {
 
 bool DisplayShowsMonitor(const std::string& device) {
     return MonitorHasDxgiOutput(ResolveMonitorByDevice(device, /*log_missing=*/false));
+}
+
+bool ClientCropBox(const RECT& frame, const RECT& client, CropBox& out) {
+    const LONG left   = (std::max)(client.left, frame.left);
+    const LONG top    = (std::max)(client.top, frame.top);
+    const LONG right  = (std::min)(client.right, frame.right);
+    const LONG bottom = (std::min)(client.bottom, frame.bottom);
+    if (right - left < 2 || bottom - top < 2) return false;
+    out.left   = static_cast<uint32_t>(left - frame.left);
+    out.top    = static_cast<uint32_t>(top - frame.top);
+    out.width  = static_cast<uint32_t>(right - left) & ~1u;
+    out.height = static_cast<uint32_t>(bottom - top) & ~1u;
+    return true;
+}
+
+// Both rects in screen coordinates, which a per-monitor-aware caller gets in physical pixels
+// whatever the window's own awareness: the DWM frame bounds always, GetWindowInfo's client rect as
+// GetWindowRect does. (GetClientRect's size is in the window's own units, unscaled for a
+// DPI-unaware window.) The engine is DPI-unaware, so the thread switches for the duration. IsIconic
+// is asked before and after: a window minimized in between reports a 160x28 frame.
+bool WindowClientCropBox(HWND hwnd, CropBox& out) {
+    const DPI_AWARENESS_CONTEXT prev_dpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    RECT       frame{};
+    WINDOWINFO info{};
+    info.cbSize   = sizeof(info);
+    const bool ok = !IsIconic(hwnd) && GetWindowInfo(hwnd, &info) &&
+                    SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) &&
+                    !IsIconic(hwnd);
+    SetThreadDpiAwarenessContext(prev_dpi);
+    return ok && ClientCropBox(frame, info.rcClient, out);
 }
 
 int ActiveDisplayPaths() {
@@ -588,6 +627,7 @@ bool Capture::Open(bool capture_cursor, const CaptureTarget& target, const LUID&
     // Only set once use_window is final (the CreateForWindow-failure fallback above
     // can still flip it back to false after target_hwnd was resolved).
     target_hwnd_ = use_window ? target_hwnd : nullptr;
+    crop_hwnd_   = target_hwnd_;
 
     // The "WGC item closed" fault (monitor unplugged, display topology change,
     // resolution change, or the captured window closing) — WGC signals this
@@ -599,11 +639,23 @@ bool Capture::Open(bool capture_cursor, const CaptureTarget& target, const LUID&
 
     // NVENC wants even dimensions. The same rounding has to happen again on every Recreate() —
     // see OnFrameArrived's size-change detection, which rounds before comparing.
+    // A window records its client area (CropBox): the stage is the crop's size, the pool the whole
+    // frame's. A crop that can't be measured yet starts at the frame size; the first frame that
+    // can be measured asks for the resize.
     auto sz = item_.Size();
     width_  = sz.Width & ~1u;
     height_ = sz.Height & ~1u;
-    Log::Info("capture target    %s  %ux%u", use_window ? "window" : "monitor", width_.load(),
-              height_.load());
+    pool_w_ = static_cast<uint32_t>(sz.Width);
+    pool_h_ = static_cast<uint32_t>(sz.Height);
+    if (CropBox crop; use_window && WindowClientCropBox(target_hwnd, crop)) {
+        width_  = crop.width;
+        height_ = crop.height;
+        Log::Info("capture target    window  %ux%u  (client area of %dx%d)", width_.load(), height_.load(),
+                  sz.Width, sz.Height);
+    } else {
+        Log::Info("capture target    %s  %ux%u", use_window ? "window" : "monitor", width_.load(),
+                  height_.load());
+    }
 
     winrt::com_ptr<IDXGIDevice> dxgi_device;
     CAPTURE_HR_OPEN(device_->QueryInterface(winrt::guid_of<IDXGIDevice>(), dxgi_device.put_void()));
@@ -613,8 +665,7 @@ bool Capture::Open(bool capture_cursor, const CaptureTarget& target, const LUID&
 
     pool_ = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(
         rt_device_, wgdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
-        winrt::Windows::Graphics::SizeInt32{static_cast<int32_t>(width_),
-                                             static_cast<int32_t>(height_)});
+        winrt::Windows::Graphics::SizeInt32{static_cast<int32_t>(pool_w_), static_cast<int32_t>(pool_h_)});
     session_ = pool_.CreateCaptureSession(item_);
     try {
         session_.IsCursorCaptureEnabled(capture_cursor);
@@ -690,12 +741,19 @@ bool Capture::Recreate(uint32_t w, uint32_t h) {
     }
     // The watchdog calls this with no handler above it, and a device reset makes this WinRT call
     // throw: uncaught, that ends the engine instead of the rebuild a false return asks for.
+    // A window's pool holds the whole frame, sized by the frame thread (ResizeWindowPool); the
+    // stage is only its client area.
     try {
         if (fail_next_pool_recreate_.exchange(false, std::memory_order_acq_rel))
             winrt::throw_hresult(DXGI_ERROR_DEVICE_RESET);
-        pool_.Recreate(rt_device_, wgdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
-                       winrt::Windows::Graphics::SizeInt32{static_cast<int32_t>(w),
-                                                            static_cast<int32_t>(h)});
+        if (!crop_hwnd_) {
+            std::lock_guard<std::mutex> pool_lock(pool_mutex_);
+            pool_.Recreate(rt_device_, wgdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
+                           winrt::Windows::Graphics::SizeInt32{static_cast<int32_t>(w),
+                                                                static_cast<int32_t>(h)});
+            pool_w_ = w;
+            pool_h_ = h;
+        }
     } catch (winrt::hresult_error const& e) {
         Log::Warn("capture frame pool recreate at %ux%u failed  hr=0x%08lX", w, h,
                    static_cast<unsigned long>(static_cast<HRESULT>(e.code())));
@@ -759,12 +817,24 @@ void Capture::OnFrameArrived(wgc::Direct3D11CaptureFramePool const& sender,
     // Recreate off). Both are logged on the first change so a hand-off run can confirm which one
     // actually moves on real hardware rather than taking the docs' word for it. Even-rounded before
     // comparing, or a 1919-wide report would flap against a 1918-wide capture forever.
+    //
+    // A window records its client area: the size to compare is the crop's, measured on every frame
+    // (under 10 us, ombra-tests --gpu) because a game switching between windowed and borderless at
+    // one size moves the crop without changing ContentSize. A frame whose crop can't be measured
+    // (minimized, closing) is dropped rather than recorded with its title bar; the pacer repeats
+    // the last one.
+    const winrt::Windows::Graphics::SizeInt32 content = frame.ContentSize();
+    CropBox crop{0, 0, static_cast<uint32_t>(content.Width) & ~1u, static_cast<uint32_t>(content.Height) & ~1u};
+    if (crop_hwnd_) {
+        if (!WindowClientCropBox(crop_hwnd_, crop)) {
+            frame.Close();
+            return;
+        }
+    }
     const uint32_t forced_w  = forced_content_w_.load(std::memory_order_acquire);
     const uint32_t forced_h  = forced_content_h_.load(std::memory_order_acquire);
-    const uint32_t content_w = forced_w ? forced_w
-                                        : static_cast<uint32_t>(frame.ContentSize().Width) & ~1u;
-    const uint32_t content_h = forced_h ? forced_h
-                                        : static_cast<uint32_t>(frame.ContentSize().Height) & ~1u;
+    const uint32_t content_w = forced_w ? forced_w : crop.width;
+    const uint32_t content_h = forced_h ? forced_h : crop.height;
     const uint32_t cur_w = Width(), cur_h = Height();
     // Logged once per change, not once per frame: this runs on the WGC pool thread, not the pacer's
     // per-tick path, but every frame until the supervisor's 200ms poll notices would still be a flood.
@@ -783,6 +853,18 @@ void Capture::OnFrameArrived(wgc::Direct3D11CaptureFramePool const& sender,
             break;
     }
 
+    // The crop, clamped to the part of the surface holding content (a pool smaller than the frame
+    // clips it) and below to the stage (a pending resize is still the old size). A frame the pool
+    // cut off before the crop starts is dropped, and the pool still resized: that resize is the only
+    // way out of it.
+    const uint32_t src_w = (std::min)(sd.Width, static_cast<uint32_t>((std::max)(content.Width, 0)));
+    const uint32_t src_h = (std::min)(sd.Height, static_cast<uint32_t>((std::max)(content.Height, 0)));
+    if (crop.left >= src_w || crop.top >= src_h) {
+        frame.Close();
+        if (crop_hwnd_) ResizeWindowPool(content);
+        return;
+    }
+
     // Slot selection and the copy must be one critical section: two overlapping FrameArrived
     // invocations computing the same next_slot before either copies would defeat the multi-slot
     // design (two writers, one texture — the torn-frame case slots exist to prevent).
@@ -794,7 +876,9 @@ void Capture::OnFrameArrived(wgc::Direct3D11CaptureFramePool const& sender,
             frame.Close();
             return;
         }
-        const D3D11_BOX box{0, 0, 0, (std::min)(sd.Width, Width()), (std::min)(sd.Height, Height()), 1};
+        const D3D11_BOX box{crop.left, crop.top, 0,
+                            crop.left + (std::min)({crop.width, Width(), src_w - crop.left}),
+                            crop.top + (std::min)({crop.height, Height(), src_h - crop.top}), 1};
         uint32_t next_slot = (write_slot_ + 1) % kSlots;
         // Never write into the slot the encoder is currently reading — a synchronous encode takes
         // several ms, and WGC can deliver frames inside it. Skip past it; only one slot can be
@@ -819,6 +903,32 @@ void Capture::OnFrameArrived(wgc::Direct3D11CaptureFramePool const& sender,
         }
     }
     frame.Close();
+    if (crop_hwnd_) ResizeWindowPool(content);
+}
+
+// A window's frame can change size without its client area doing so (a game adding a title bar at
+// the same resolution), and a pool smaller than the frame clips it. So the frame thread keeps the
+// pool at the frame's size itself, after the frame is closed, as robmikh/Win32CaptureSample does;
+// no barrier, since the stage keeps its size. try_lock: a second frame thread arriving meanwhile
+// skips instead of waiting, and Recreate() leaves a window's pool alone.
+void Capture::ResizeWindowPool(winrt::Windows::Graphics::SizeInt32 content) {
+    if (content.Width <= 0 || content.Height <= 0) return;
+    std::unique_lock<std::mutex> lock(pool_mutex_, std::try_to_lock);
+    if (!lock || frames_suspended_.load(std::memory_order_acquire)) return;
+    const uint32_t w = static_cast<uint32_t>(content.Width), h = static_cast<uint32_t>(content.Height);
+    if (w == pool_w_ && h == pool_h_) return;
+    try {
+        pool_.Recreate(rt_device_, wgdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content);
+        pool_w_ = w;
+        pool_h_ = h;
+    } catch (winrt::hresult_error const& e) {
+        // Next frame tries again; a device reset behind it reaches the supervisor through IsHealthy.
+        if (!pool_resize_failed_logged_) {
+            pool_resize_failed_logged_ = true;
+            Log::Warn("capture window pool resize to %ux%u failed  hr=0x%08lX", w, h,
+                      static_cast<unsigned long>(static_cast<HRESULT>(e.code())));
+        }
+    }
 }
 
 namespace {
@@ -931,7 +1041,10 @@ void Capture::Close() {
     if (pool_ && frame_arrived_token_) pool_.FrameArrived(frame_arrived_token_);
     frame_arrived_token_ = {};
     if (session_) session_.Close();
-    if (pool_) pool_.Close();
+    if (pool_) {
+        std::lock_guard<std::mutex> pool_lock(pool_mutex_);
+        pool_.Close();
+    }
     target_hwnd_ = nullptr;
 }
 

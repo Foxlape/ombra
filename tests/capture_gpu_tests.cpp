@@ -1,6 +1,7 @@
 // The real WGC Capture's readback paths: the screenshot path (stage texture -> ReadSlotRegionBGRA
-// -> PNG) and the Settings pickers' one-shot thumbnails. Captures the primary monitor and a window
-// that is already open; draws nothing and never changes focus.
+// -> PNG), the Settings pickers' one-shot thumbnails and a window recording's client-area crop.
+// Captures the primary monitor, a window that is already open and a small framed window of its own,
+// shown without activation in a corner of the primary work area; never changes focus.
 //
 // "gpu" suite: runs only with `ombra-tests --gpu`.
 
@@ -13,13 +14,16 @@
 #include "ombra/screenshot.h"
 #include "ombra/util.h"
 
+#include <shellscalingapi.h>
 #include <winrt/base.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <windows.graphics.capture.interop.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace ombra::test {
@@ -34,7 +38,197 @@ void CheckPngSize(const std::wstring& path, uint32_t width, uint32_t height) {
     CHECK(decoded_h == height);
 }
 
+// A framed (title bar, borders) top-level window on its own thread, its client area filled with
+// kFill except a small square that moves every 16 ms (WGC delivers nothing for a still window).
+// Shown without activation in the bottom-right corner of the primary work area.
+class FramedTestWindow {
+public:
+    static constexpr COLORREF kFill = RGB(0x30, 0x90, 0x60);
+    static constexpr int      kClientW = 321, kClientH = 241;  // odd: the crop rounds down
+
+    explicit FramedTestWindow(const wchar_t* title) : title_(title) {
+        thread_ = std::thread([this] { Run(); });
+        while (!ready_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ~FramedTestWindow() {
+        if (hwnd_) PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+        thread_.join();
+    }
+    HWND Hwnd() const { return hwnd_; }
+
+private:
+    static LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+        auto* self = reinterpret_cast<FramedTestWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        switch (msg) {
+            case WM_TIMER:
+                if (self) ++self->tick_;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            case WM_PAINT: {
+                PAINTSTRUCT ps;
+                HDC         dc = BeginPaint(hwnd, &ps);
+                RECT        rc;
+                GetClientRect(hwnd, &rc);
+                HBRUSH fill = CreateSolidBrush(kFill);
+                FillRect(dc, &rc, fill);
+                DeleteObject(fill);
+                const int x = 40 + (self ? self->tick_ % 60 : 0);
+                RECT      square{x, 100, x + 20, 120};
+                FillRect(dc, &square, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            case WM_DESTROY:
+                PostQuitMessage(0);
+                return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    void Run() {
+        WNDCLASSW wc{};
+        wc.lpfnWndProc   = Proc;
+        wc.hInstance     = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"OmbraTestFramedWindow";
+        wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
+        RegisterClassW(&wc);
+        RECT outer{0, 0, kClientW, kClientH};
+        AdjustWindowRectEx(&outer, WS_OVERLAPPEDWINDOW, FALSE, 0);
+        RECT work{};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        const int w = outer.right - outer.left, h = outer.bottom - outer.top;
+        hwnd_ = CreateWindowExW(0, wc.lpszClassName, title_, WS_OVERLAPPEDWINDOW, work.right - w - 16,
+                                work.bottom - h - 16, w, h, nullptr, nullptr, wc.hInstance, nullptr);
+        if (hwnd_) {
+            SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+            ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+            SetTimer(hwnd_, 1, 16, nullptr);
+        }
+        ready_ = true;
+        MSG msg;
+        while (hwnd_ && GetMessageW(&msg, nullptr, 0, 0) > 0) DispatchMessageW(&msg);
+        UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    }
+
+    const wchar_t*    title_;
+    std::thread       thread_;
+    std::atomic<bool> ready_{false};
+    HWND              hwnd_ = nullptr;
+    int               tick_ = 0;
+};
+
 }  // namespace
+
+TEST_CASE("capture: a window's crop is its client area inside the frame, rounded down to even") {
+    CropBox box;
+    // A framed window: frame bounds at (100,50), 31 px title bar, 1 px side/bottom borders.
+    REQUIRE(ClientCropBox(RECT{100, 50, 424, 323}, RECT{101, 81, 423, 322}, box));
+    CHECK(box.left == 1);
+    CHECK(box.top == 31);
+    CHECK(box.width == 322);
+    CHECK(box.height == 240);  // 241 rounded down
+    // Borderless or fullscreen: the client area is the frame, so nothing is cropped.
+    REQUIRE(ClientCropBox(RECT{0, 0, 1920, 1080}, RECT{0, 0, 1920, 1080}, box));
+    CHECK((box.left == 0 && box.top == 0 && box.width == 1920 && box.height == 1080));
+    // A client rect reaching past the frame is cut to it.
+    REQUIRE(ClientCropBox(RECT{0, 0, 800, 600}, RECT{-8, 20, 808, 608}, box));
+    CHECK((box.left == 0 && box.top == 20 && box.width == 800 && box.height == 580));
+    // No usable overlap.
+    CHECK_FALSE(ClientCropBox(RECT{0, 0, 800, 600}, RECT{0, 600, 800, 700}, box));
+    CHECK_FALSE(ClientCropBox(RECT{0, 0, 800, 600}, RECT{10, 10, 11, 300}, box));
+}
+
+TEST_CASE("gpu: a window recording holds its client area, not its title bar or borders" *
+          doctest::test_suite("gpu")) {
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    const auto adapter = ResolveEncodeAdapter("auto");
+    REQUIRE(adapter.has_value());
+
+    const wchar_t*   title = L"ombra-tests framed window crop";
+    FramedTestWindow window(title);
+    REQUIRE(window.Hwnd());
+    // The edge checks below can't see a crop that is too small, so its size is checked against the
+    // client size in physical pixels: the window is as DPI-aware as this process, and a scaled
+    // display stretches an unaware one by the monitor's scale.
+    // Asked per-monitor aware: a DPI-unaware caller is told 96 on a scaled display.
+    UINT       dpi_x = 96, dpi_y = 96;
+    const auto prev_dpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    GetDpiForMonitor(MonitorFromWindow(window.Hwnd(), MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &dpi_x, &dpi_y);
+    SetThreadDpiAwarenessContext(prev_dpi);
+    const UINT window_dpi = GetDpiForWindow(window.Hwnd());
+    MESSAGE("monitor DPI " << dpi_x << ", window DPI " << window_dpi
+                           << std::string(dpi_x == 96 ? " (100%: the scaled case is not exercised)" : ""));
+    const int scale_dpi = static_cast<int>(window_dpi == 96 ? dpi_x : 96);  // aware windows are sized in physical px already
+
+    CropBox expected;
+    REQUIRE(WindowClientCropBox(window.Hwnd(), expected));
+    MESSAGE("crop at " << expected.left << "," << expected.top << "  " << expected.width << "x" << expected.height);
+    CHECK(expected.top > 0);  // a title bar was there to crop
+    const int want_w = MulDiv(FramedTestWindow::kClientW, scale_dpi, 96);
+    const int want_h = MulDiv(FramedTestWindow::kClientH, scale_dpi, 96);
+    CHECK(std::abs(static_cast<int>(expected.width) - want_w) <= 2);
+    CHECK(std::abs(static_cast<int>(expected.height) - want_h) <= 2);
+
+    // The per-frame cost of measuring the crop.
+    {
+        const auto start = std::chrono::steady_clock::now();
+        CropBox    box;
+        for (int i = 0; i < 1000; ++i) WindowClientCropBox(window.Hwnd(), box);
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+        MESSAGE("WindowClientCropBox: " << us / 1000.0 << " us per call");
+    }
+
+    CaptureTarget target;
+    target.mode         = CaptureTarget::Mode::Window;
+    target.window.match = title;
+    Capture capture;
+    REQUIRE(capture.Open(/*capture_cursor=*/false, target, adapter->luid));
+    CHECK(capture.Width() == expected.width);
+    CHECK(capture.Height() == expected.height);
+    capture.StartCapture();
+
+    // A few frames in, so the copy ran with the crop measured on the frame thread.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    uint64_t   frame    = 0;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (capture.HasFrame()) {
+            frame = capture.ClaimSlotForEncoding().frame;
+            capture.ReleaseEncodingSlot();
+            if (frame >= 5) break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+    REQUIRE(frame >= 5);
+    CHECK_FALSE(capture.SizeChanged());
+
+    // Every edge of the recorded picture is the client fill: a title bar or border left in would
+    // show at the top row or a side column. Win11 rounds the window's corners, so the sampled edges
+    // stop short of them. Read while the slot is claimed, so no frame lands in it.
+    const auto     claim = capture.ClaimSlotForEncoding();
+    const uint32_t w = capture.Width(), h = capture.Height(), inset = 12;
+    auto           check_region = [&](uint32_t x, uint32_t y, uint32_t rw, uint32_t rh, const char* where) {
+        std::vector<uint8_t> bgra;
+        uint32_t             pitch = 0;
+        capture.ReadSlotRegionBGRA(claim.slot, x, y, rw, rh, bgra, pitch);
+        REQUIRE_FALSE(bgra.empty());
+        int wrong = 0;
+        for (uint32_t row = 0; row < rh; ++row)
+            for (uint32_t col = 0; col < rw; ++col) {
+                const uint8_t* p = bgra.data() + row * pitch + col * 4;
+                if (p[0] != GetBValue(FramedTestWindow::kFill) || p[1] != GetGValue(FramedTestWindow::kFill) ||
+                    p[2] != GetRValue(FramedTestWindow::kFill))
+                    ++wrong;
+            }
+        CHECK_MESSAGE(wrong == 0, where << ": " << wrong << " pixels are not the client fill");
+    };
+    check_region(inset, 0, w - 2 * inset, 1, "top row");
+    check_region(inset, h - 1, w - 2 * inset, 1, "bottom row");
+    check_region(0, inset, 1, h - 2 * inset, "left column");
+    check_region(w - 1, inset, 1, h - 2 * inset, "right column");
+    capture.ReleaseEncodingSlot();
+    capture.ReleaseReadbackStaging();
+    capture.Close();
+}
 
 // Pure lookup, no display needed (not in the gpu suite). capture.monitors' default is "primary",
 // which is no MonitorInfo::device: matching it by name once sized the startup preset bitrate for
