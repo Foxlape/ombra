@@ -14,6 +14,20 @@
 
 namespace ombra {
 
+// Where a plain mux writes: a path it creates (and deletes again on failure), or a file someone
+// already opened for writing (a Win32 HANDLE with read and write access), which it fills from the
+// start and empties again on failure; the caller keeps that handle.
+struct MuxFile {
+    MuxFile(const std::wstring& p) : path(p) {}  // NOLINT(google-explicit-constructor): a path reads as one
+    static MuxFile Open(void* handle) {
+        MuxFile f{std::wstring()};
+        f.handle = handle;
+        return f;
+    }
+    std::wstring path;
+    void*        handle = nullptr;
+};
+
 // One access unit ready for muxing: Annex-B bytes (start-code-prefixed NALs), as read from
 // Ring::ReadInto, plus the clock the muxer's sample-duration table (stts) needs. Durations are
 // built from tick_index deltas, never qpc — conflating the two produces
@@ -100,7 +114,7 @@ inline constexpr const char* kStartChapter = "Start";
 //
 // `last_sample_ticks`: the final sample has no next one to measure against. A trim passes how long
 // it really held, or the clip ends early when a skipped tick follows the cut.
-bool MuxWriteMp4(const std::wstring& path, const std::vector<uint8_t>& codec_header,
+bool MuxWriteMp4(const MuxFile& file, const std::vector<uint8_t>& codec_header,
                   uint32_t width, uint32_t height, uint32_t fps,
                   const std::vector<MuxVideoSample>& samples, const MuxReadSample& read,
                   const std::vector<MuxAudioTrack>& audio_tracks, VideoCodec codec,
@@ -133,7 +147,7 @@ using MuxTakeTail = std::function<bool(MuxTail& tail)>;
 // MuxWriteMp4 over a source that doesn't know its samples up front. Holds only the sample tables
 // (4 bytes a frame, plus one per keyframe and per duration change); an empty stream, or one not
 // starting on a keyframe, fails. Null `take_tail`: video only.
-bool MuxWriteMp4Stream(const std::wstring& path, const std::vector<uint8_t>& codec_header,
+bool MuxWriteMp4Stream(const MuxFile& file, const std::vector<uint8_t>& codec_header,
                         uint32_t width, uint32_t height, uint32_t fps, const MuxPullSample& next,
                         const MuxTakeTail& take_tail, VideoCodec codec,
                         uint32_t last_sample_ticks = 1, MuxPicture picture = {});

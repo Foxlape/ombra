@@ -1049,6 +1049,17 @@ public:
         ok_ = handle_ != INVALID_HANDLE_VALUE;
         if (ok_) buf_.reserve(kBufferBytes);
     }
+    // A file someone else opened and keeps (MuxFile::Open), emptied and written from the start;
+    // emptied again instead of deleted on failure.
+    struct Borrowed {};
+    Mp4FileSink(HANDLE handle, Borrowed) : handle_(handle), borrowed_(true) {
+        ok_ = handle_ && handle_ != INVALID_HANDLE_VALUE && SeekTo(0) && SetEndOfFile(handle_);
+        if (ok_) buf_.reserve(kBufferBytes);
+    }
+    static std::unique_ptr<Mp4FileSink> For(const MuxFile& file) {
+        return file.handle ? std::make_unique<Mp4FileSink>(static_cast<HANDLE>(file.handle), Borrowed{})
+                           : std::make_unique<Mp4FileSink>(file.path);
+    }
     // An existing file, read and then appended to (Mp4FragmentedWriter::Recover): shared with no
     // one while it's open, kept whatever happens. Appending starts at its end.
     struct Existing {};
@@ -1083,6 +1094,10 @@ public:
         return true;
     }
     ~Mp4FileSink() {
+        if (borrowed_) {
+            if (!ok_ && !keep_ && SeekTo(0)) SetEndOfFile(handle_);
+            return;
+        }
         const bool created = handle_ != INVALID_HANDLE_VALUE;
         if (created) CloseHandle(handle_);
         if (created && !ok_ && !keep_) DeleteFileW(path_.c_str());  // no half-written clip left behind
@@ -1179,6 +1194,7 @@ private:
     HANDLE               handle_ = INVALID_HANDLE_VALUE;
     bool                 ok_ = false;
     bool                 keep_ = false;
+    bool                 borrowed_ = false;  // the handle is the caller's: never closed or deleted
     std::vector<uint8_t> buf_;
     uint64_t             flushed_ = 0;  // bytes already handed to WriteFile
     DWORD                open_error_ = 0;
@@ -1293,13 +1309,14 @@ uint64_t Mp4Now() { return static_cast<uint64_t>(std::time(nullptr)) + 208284480
 
 }  // namespace
 
-bool MuxWriteMp4Stream(const std::wstring& path, const std::vector<uint8_t>& codec_header,
+bool MuxWriteMp4Stream(const MuxFile& file, const std::vector<uint8_t>& codec_header,
                         uint32_t width, uint32_t height, uint32_t fps, const MuxPullSample& next,
                         const MuxTakeTail& take_tail, VideoCodec codec, uint32_t last_sample_ticks,
                         MuxPicture picture) {
     const VideoEntry entry = MakeVideoEntry(codec_header, width, height, codec, picture);
     if (entry.config.empty()) return false;
-    Mp4FileSink sink(path);
+    const std::unique_ptr<Mp4FileSink> sink_owner = Mp4FileSink::For(file);
+    Mp4FileSink&                       sink       = *sink_owner;
     {
         ByteWriter ftyp;
         WriteFtyp(ftyp, codec);
@@ -1452,7 +1469,7 @@ bool MuxWriteMp4Stream(const std::wstring& path, const std::vector<uint8_t>& cod
     return sink.Finish();
 }
 
-bool MuxWriteMp4(const std::wstring& path, const std::vector<uint8_t>& codec_header,
+bool MuxWriteMp4(const MuxFile& file, const std::vector<uint8_t>& codec_header,
                   uint32_t width, uint32_t height, uint32_t fps,
                   const std::vector<MuxVideoSample>& samples, const MuxReadSample& read,
                   const std::vector<MuxAudioTrack>& audio_tracks, VideoCodec codec,
@@ -1462,7 +1479,7 @@ bool MuxWriteMp4(const std::wstring& path, const std::vector<uint8_t>& codec_hea
     if (!AudioTracksFit(audio_tracks)) return false;  // before any video is written
     size_t i = 0;
     return MuxWriteMp4Stream(
-        path, codec_header, width, height, fps,
+        file, codec_header, width, height, fps,
         [&](MuxVideoSample& sample, std::vector<uint8_t>& bytes) {
             if (i == samples.size()) return MuxPull::kEnd;
             sample = samples[i];
