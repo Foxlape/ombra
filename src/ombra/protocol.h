@@ -147,6 +147,32 @@
 //   progress        -> {"fraction"?:number (0..1), "text"?:string (at most 128 bytes)}  (scope progress)
 //                   <- {}   what the run's progress shows; the user may cancel it, which ends the
 //                       add-on's process at once
+//   frame_pass      -> {"label"?:string (as clip_write), "fps"?:number (whole, 1 to the clip's;
+//                       default the clip's)}                (scopes clip_read and clip_write)
+//                   <- {"handle":number}   a pipe to Ombra's exporter, which decodes the clip, hands
+//                      each frame to the add-on and encodes what it hands back into the run's new
+//                      clip (in place of clip_write; finish it with clip_write_finish, which waits
+//                      for the exporter). Errors: busy (the run already writes a clip), failed.
+//                      Over that pipe, one JSON object per line, the exporter first:
+//                        -> {"type":"open", "adapter":string (the GPU's LUID, 16 hex digits,
+//                            high part first), "width", "height", "fps", "out_fps", "frames"
+//                            (about how many come), "input":number, "output":number}
+//                            input and output are NT handles in the add-on's process to two
+//                            width x height BGRA textures with keyed mutexes; open them with
+//                            ID3D11Device1::OpenSharedResource1 on a device on that GPU.
+//                        <- {"type":"open"}
+//                        -> {"type":"frame", "index":number (from 0), "time":number (seconds
+//                            in the clip)}   the frame is in input: AcquireSync(1), ReleaseSync(0)
+//                        <- {"type":"frame", "output":bool}   true: a frame to encode is in output,
+//                            written under AcquireSync(0) and ReleaseSync(1). out_fps frames a
+//                            second of clip at most; each one lasts 1/out_fps, and the new clip
+//                            (audio, markers) starts at the time of the frame the first answered.
+//                        -> {"type":"end"}   after the last frame, until it answers false (at most
+//                            fps times): frames it still holds
+//                        <- {"type":"end", "output":bool}
+//                        -> {"type":"done"} or {"type":"error", "message":string}, then it closes
+//                      Any other answer, or none within 10 s (an answer or a texture), fails the
+//                      clip.
 //
 // Internal (ombra-ui only): {"type":"hello","id":1,"v":kProtocolVersion}, accepted only from
 // ombra-ui.exe beside the engine (PipeServer's internal gate), so apps can't reach set_config,

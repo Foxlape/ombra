@@ -172,6 +172,10 @@ const char* AddonRefusal(const std::string& type, AddonScopes scopes) {
         return HasScope(scopes, AddonScope::kClipRead) ? nullptr : "this add-on wasn't allowed to read the clip";
     if (type == "clip_write" || type == "clip_write_finish")
         return HasScope(scopes, AddonScope::kClipWrite) ? nullptr : "this add-on wasn't allowed to write a clip";
+    if (type == "frame_pass")  // reads the clip and writes one
+        return HasScope(scopes, AddonScope::kClipRead) && HasScope(scopes, AddonScope::kClipWrite)
+                   ? nullptr
+                   : "this add-on wasn't allowed to read the clip and write one";
     if (type == "progress")
         return HasScope(scopes, AddonScope::kProgress) ? nullptr : "this add-on wasn't allowed to show progress";
     return "add-ons can't do that yet";

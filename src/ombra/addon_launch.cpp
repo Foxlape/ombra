@@ -184,6 +184,14 @@ bool MakeConnection(Handle& server, Handle& client, std::string& error) {
 
 }  // namespace
 
+bool MakeAddonConnection(HANDLE& server, HANDLE& client, std::string& error) {
+    Handle s, c;
+    if (!MakeConnection(s, c, error)) return false;
+    server = s.release();
+    client = c.release();
+    return true;
+}
+
 AddonProcess& AddonProcess::operator=(AddonProcess&& o) noexcept {
     if (this != &o) {
         Close();

@@ -69,6 +69,10 @@ std::wstring AddonContainerName(const std::string& id);
 std::optional<AddonProcess> LaunchAddon(const InstalledAddon& addon, const std::string& entry_sha256,
                                         std::string& error);
 
+// A connected pipe pair only its two ends reach (the add-on's own connection is one): `server`
+// overlapped, not inheritable; `client` synchronous and inheritable. Both the caller's.
+bool MakeAddonConnection(HANDLE& server, HANDLE& client, std::string& error);
+
 // Removes add-on `id`'s AppContainer profile (uninstall, test cleanup). True if it is gone.
 bool DeleteAddonContainer(const std::string& id);
 

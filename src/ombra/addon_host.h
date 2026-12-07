@@ -39,6 +39,8 @@ inline constexpr ULONGLONG kAddonStrikeWindowMs = 5 * 60 * 1000;
 inline constexpr size_t    kMaxRunningAddons    = 4;  // at once, one run per add-on
 inline constexpr size_t    kAddonLabelMaxBytes  = 32;   // clip_write's "label"
 inline constexpr size_t    kAddonProgressTextMaxBytes = 128;
+// How long clip_write_finish waits for a frame pass's export to exit.
+inline constexpr DWORD     kFramePassFinishWaitMs = 15000;
 
 struct AddonApproval {
     std::string id;
@@ -131,6 +133,14 @@ public:
     JsonValue ClipWriteFinish(uint64_t run_id, const JsonValue& req);
     // progress {"fraction", "text"}: what the run's toast shows.
     JsonValue Progress(uint64_t run_id, const JsonValue& req);
+    // frame_pass {"label", "fps"}: starts `ombra.exe export` on the clip, writing the run's derived
+    // clip with the add-on changing its frames (frame_pass.h); the reply's handle is the add-on's
+    // end of the pipe to it. clip_write_finish then waits for the export to end.
+    JsonValue FramePass(uint64_t run_id, const JsonValue& req);
+
+    // The exe that runs frame passes (`export`): this process's own by default (ombra.exe); tests
+    // point it at the one built beside them.
+    void SetExporter(std::wstring exe) { exporter_ = std::move(exe); }
 
 private:
     struct Run;
@@ -145,6 +155,7 @@ private:
 
     Serve                                         serve_;
     ClipsRoot                                     clips_root_;
+    std::wstring                                  exporter_;
     OnEnd                                         on_end_;
     uint64_t                                      next_run_id_ = 1;
     std::map<uint64_t, std::shared_ptr<RunState>> states_;  // by run id, from before its connection is served

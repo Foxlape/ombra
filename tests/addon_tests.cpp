@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include "support/h264_fixture.h"
+#include "support/media_probe.h"
 #include "support/test_env.h"
 
 #include "ombra/addon_host.h"
@@ -350,6 +351,7 @@ struct HostRig {
                           if (t == "clip_write") return host.ClipWrite(caller.addon_run_id, req);
                           if (t == "clip_write_finish") return host.ClipWriteFinish(caller.addon_run_id, req);
                           if (t == "progress") return host.Progress(caller.addon_run_id, req);
+                          if (t == "frame_pass") return host.FramePass(caller.addon_run_id, req);
                           return JsonValue::MakeObject();
                       }};
     std::mutex               mutex;
@@ -732,6 +734,139 @@ TEST_CASE("addons host: a run shows its progress, holds its clip, and cancelling
 
     CHECK_MESSAGE(rig.host.RunClipAction("stub-other", "blur", clip, error), error);  // let go of
     REQUIRE(rig.End(1));
+}
+
+namespace {
+
+// The rig with frame passes run by the ombra.exe built beside the tests.
+void UseBuiltExporter(HostRig& rig) {
+    wchar_t self[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    const std::wstring exe = (fs::path(self).parent_path() / L"ombra.exe").wstring();
+    REQUIRE(fs::exists(exe));
+    rig.host.SetExporter(exe);
+}
+
+// Processes this one started that still run.
+size_t ChildProcesses() {
+    size_t         n    = 0;
+    const HANDLE   snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W pe{sizeof(pe)};
+    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
+        if (pe.th32ParentProcessID == GetCurrentProcessId()) ++n;
+    CloseHandle(snap);
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("gpu: an add-on's frame pass writes the frames it hands back, at its rate" * doctest::test_suite("gpu")) {
+    const ContainerCleanup cleanup{"stub-frames"};
+    const std::wstring     clip  = AClip(L"addons-frames.mp4");
+    const H264Fixture&     fx    = StandardFixture();
+    const uint32_t         half  = fx.fps / 2;
+    const InstalledAddon   addon = InstallStub("stub-frames", "frames\n" + std::to_string(half) + "\n", false, kClipTools);
+    HostRig rig;
+    UseBuiltExporter(rig);
+    const std::optional<AddonRunEnd> end = RunToEnd(rig, addon, clip, 0);
+    REQUIRE(end);
+    CHECK(end->exit_code == 0);  // 10-22: the stub's step that failed
+    REQUIRE(!end->written.empty());
+    CHECK(fs::equivalent(end->written, TestOutputPath(L"addons-frames (Frames).mp4")));
+
+    ClipInfo info;
+    REQUIRE(ReadClipInfo(end->written, info));
+    CHECK(std::lround(info.fps) == static_cast<long>(half));
+    const VideoBgra out = DecodeVideoBgra(end->written);
+    CHECK(out.FrameCount() == (fx.aus.size() + 1) / 2);  // every other frame, the first kept
+    REQUIRE(out.FrameCount() > 0);
+    for (size_t f : {size_t{0}, out.FrameCount() - 1}) {
+        CAPTURE(f);
+        const uint8_t* px = out.Frame(f) + (size_t(out.height / 2) * out.width + out.width / 2) * 4;
+        CHECK(px[0] > 230);  // B: the stub's blue, not the source
+        CHECK(px[1] < 25);
+        CHECK(px[2] < 25);
+    }
+    CHECK(PartFiles() == 0);
+    CHECK(ChildProcesses() == 0);
+}
+
+// What a frame pass adds to an export at 1080p60: the same `ombra.exe export` of a 10 s clip, alone
+// and through the stub's pass at the full rate (which only paints, so this is the round trip).
+// Run by name: `ombra-tests --gpu -tc="*frame pass cost*" --no-skip`.
+TEST_CASE("addons bench: frame pass cost at 1080p60" * doctest::test_suite("gpu") * doctest::skip()) {
+    const ContainerCleanup cleanup{"stub-frames-bench"};
+    const std::wstring     clip = TestOutputPath(L"addons-bench.mp4");
+    {
+        const std::wstring cmd = L"\"" + FfmpegPath() + L"\" -v error -y -f lavfi -i testsrc2=size=1920x1080:rate=60 -t 10 "
+                                 L"-c:v libx264 -preset veryfast -g 60 -bf 0 -pix_fmt yuv420p \"" + clip + L"\"";
+        REQUIRE(_wsystem((L"\"" + cmd + L"\"").c_str()) == 0);
+    }
+    const InstalledAddon addon = InstallStub("stub-frames-bench", "frames\n\n", false, kClipTools);
+    HostRig rig;
+    UseBuiltExporter(rig);
+    const auto now_ms = [] { return static_cast<double>(GetTickCount64()); };
+
+    double alone = 1e9, through = 1e9;
+    for (int i = 0; i < 3; ++i) {
+        wchar_t self[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, self, MAX_PATH);
+        const std::wstring exe = (fs::path(self).parent_path() / L"ombra.exe").wstring();
+        std::wstring cmd = L"\"" + exe + L"\" export \"" + clip + L"\" \"" + TestOutputPath(L"addons-bench-alone.mp4") +
+                           L"\" 0 11 --replace";
+        STARTUPINFOW        si{sizeof(si)};
+        PROCESS_INFORMATION pi{};
+        double t = now_ms();
+        REQUIRE(CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi));
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        alone = (std::min)(alone, now_ms() - t);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+
+        t = now_ms();
+        const std::optional<AddonRunEnd> end = RunToEnd(rig, addon, clip, i);
+        through = (std::min)(through, now_ms() - t);
+        REQUIRE(end);
+        REQUIRE(end->exit_code == 0);
+        fs::remove(end->written);
+    }
+    MESSAGE("1080p60 10 s export: alone " << alone << " ms, through a frame pass " << through << " ms, "
+                                          << (through - alone) / 600.0 << " ms per frame added");
+}
+
+TEST_CASE("gpu: a frame pass that hangs or crashes leaves no clip and no export behind" * doctest::test_suite("gpu")) {
+    const ContainerCleanup cleanup{"stub-frames-bad"};
+    const std::wstring     clip  = AClip(L"addons-frames-bad.mp4");
+    const InstalledAddon   addon = InstallStub("stub-frames-bad", "frames-hang\n", false, kClipTools);
+    HostRig rig;
+    UseBuiltExporter(rig);
+    std::string error;
+    REQUIRE(ApproveAddon(addon, error));
+    rig.host.Scan();
+
+    SUBCASE("cancelled while it hangs") {
+        REQUIRE_MESSAGE(rig.host.RunClipAction("stub-frames-bad", "blur", clip, error), error);
+        // The export runs once a part file exists beside the clip and the first frame went out.
+        for (int i = 0; i < 1000 && (PartFiles() == 0 || ChildProcesses() < 2); ++i) Sleep(10);
+        Sleep(500);
+        REQUIRE(PartFiles() == 1);
+        CHECK(rig.host.Cancel("stub-frames-bad"));
+        const std::optional<AddonRunEnd> end = rig.End(0);
+        REQUIRE(end);
+        CHECK(end->cancelled);
+        CHECK(end->written.empty());
+    }
+    SUBCASE("crashes mid-pass") {
+        WriteText(fs::path(addon.dir) / "stub.txt", "frames-crash\n");
+        REQUIRE_MESSAGE(rig.host.RunClipAction("stub-frames-bad", "blur", clip, error), error);
+        const std::optional<AddonRunEnd> end = rig.End(0);
+        REQUIRE(end);
+        CHECK(end->crashed);
+        CHECK(end->written.empty());
+    }
+    CHECK(PartFiles() == 0);
+    CHECK(ChildProcesses() == 0);
+    CHECK_FALSE(fs::exists(TestOutputPath(L"addons-frames-bad (Frames).mp4")));
 }
 
 }  // namespace ombra::test

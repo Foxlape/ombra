@@ -332,7 +332,7 @@ target_compile_definitions(ombra-tests PRIVATE
 target_link_libraries(ombra-tests PRIVATE ombra_core ombra_ui_core dbghelp)  # dbghelp: crash_tests reads the dumps
 # The add-on the tests install (addon_tests.cpp); built beside ombra-tests.exe, never shipped.
 add_executable(ombra-addon-stub WIN32 tests/support/addon_stub.cpp src/ombra/json.cpp)
-target_link_libraries(ombra-addon-stub PRIVATE ombra_common)
+target_link_libraries(ombra-addon-stub PRIVATE ombra_common d3d11 dxgi windowsapp)  # the frames step: D3D11 through C++/WinRT
 add_dependencies(ombra-tests ombra-addon-stub)
 # shell32 supplies SHGetKnownFolderPath (log.cpp: %LOCALAPPDATA%\Ombra\logs).
 # WASAPI (mmdeviceapi.h/audioclient.h) is header-only COM; ole32 supplies CoCreateInstance /

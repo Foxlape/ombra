@@ -23,12 +23,20 @@
 //                                   not_a_clip
 //   abandon                         clip_write: writes its clip in, then exits without finishing
 //   progress                        progress 0.5 "Blurring", then as wait
+//   frames <fps>                    frame_pass at <fps> (the clip's when empty): keeps the frames
+//                                   that rate needs, painted solid blue; then clip_write_finish
+//   frames-hang                     frame_pass, takes the frames, then never answers one
+//   frames-crash                    frame_pass, answers 3 frames, then crashes (as crash)
 // Windows subsystem, so it never opens a console window.
 
 #include "ombra/json.h"
 
 #include <windows.h>
+#include <d3d11_1.h>
+#include <dxgi1_4.h>
+#include <winrt/base.h>
 
+#include <cmath>
 #include <cstring>
 #include <cwchar>
 #include <string>
@@ -166,8 +174,121 @@ HANDLE WriteClip(const std::wstring& label) {
     return Ok(reply) ? HandleOf(reply) : nullptr;
 }
 
+// The frame connection's lines (frame_pass.h): its own pipe, read like the API's.
+struct FrameLink {
+    HANDLE      pipe = nullptr;
+    std::string pending;
+    bool Send(const std::string& line) const {
+        const std::string data  = line + "\n";
+        DWORD             wrote = 0;
+        return WriteFile(pipe, data.data(), static_cast<DWORD>(data.size()), &wrote, nullptr) && wrote == data.size();
+    }
+    ombra::JsonValue Receive() {
+        for (;;) {
+            const size_t nl = pending.find('\n');
+            if (nl != std::string::npos) {
+                const std::string line = pending.substr(0, nl);
+                pending.erase(0, nl + 1);
+                try {
+                    return ombra::ParseJson(line);
+                } catch (const std::string&) {
+                    return {};
+                }
+            }
+            char  buf[1024];
+            DWORD got = 0;
+            if (!ReadFile(pipe, buf, sizeof(buf), &got, nullptr) || got == 0) return {};
+            pending.append(buf, got);
+        }
+    }
+};
+
+std::string TypeOf(const ombra::JsonValue& msg) {
+    const ombra::JsonValue* t = msg.Find("type");
+    return t && t->type == ombra::JsonValue::Type::String ? t->str : std::string();
+}
+
+double NumOf(const ombra::JsonValue& msg, const char* key) {
+    const ombra::JsonValue* v = msg.Find(key);
+    return v && v->type == ombra::JsonValue::Type::Number ? v->num : -1;
+}
+
+int FramesMode(const std::wstring& mode, const std::wstring& arg) {
+    ombra::JsonValue fields = ombra::JsonValue::MakeObject();
+    fields.Set("label", ombra::JsonValue::MakeStr("Frames"));
+    if (!arg.empty()) fields.Set("fps", ombra::JsonValue::MakeNum(_wtoi(arg.c_str())));
+    const ombra::JsonValue reply = Request("frame_pass", std::move(fields));
+    FrameLink              link{HandleOf(reply)};
+    if (!Ok(reply) || !link.pipe) return 10;
+
+    const ombra::JsonValue open = link.Receive();
+    if (TypeOf(open) != "open") return 11;
+    using winrt::com_ptr;
+    const std::string luid_text = open.Find("adapter") ? open.Find("adapter")->str : std::string();
+    const uint64_t    luid_num  = _strtoui64(luid_text.c_str(), nullptr, 16);
+    LUID              luid{static_cast<DWORD>(luid_num & 0xFFFFFFFFu), static_cast<LONG>(luid_num >> 32)};
+    com_ptr<IDXGIFactory4> factory;
+    com_ptr<IDXGIAdapter>  adapter;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))) ||
+        FAILED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(adapter.put()))))
+        return 12;
+    com_ptr<ID3D11Device>        device;
+    com_ptr<ID3D11DeviceContext> context;
+    if (FAILED(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                 nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put())))
+        return 13;
+    com_ptr<ID3D11Device1>   device1 = device.as<ID3D11Device1>();
+    com_ptr<ID3D11Texture2D> in, out;
+    const auto shared = [&](const char* key) {
+        return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(NumOf(open, key)));
+    };
+    if (FAILED(device1->OpenSharedResource1(shared("input"), IID_PPV_ARGS(in.put()))) ||
+        FAILED(device1->OpenSharedResource1(shared("output"), IID_PPV_ARGS(out.put()))))
+        return 14;
+    com_ptr<IDXGIKeyedMutex>        in_mutex = in.as<IDXGIKeyedMutex>(), out_mutex = out.as<IDXGIKeyedMutex>();
+    com_ptr<ID3D11RenderTargetView> target;
+    if (FAILED(device->CreateRenderTargetView(out.get(), nullptr, target.put()))) return 15;
+    if (!link.Send(R"({"type":"open"})")) return 16;
+
+    const double fps = NumOf(open, "fps"), out_fps = NumOf(open, "out_fps");
+    int          answered = 0;
+    for (;;) {
+        const ombra::JsonValue msg  = link.Receive();
+        const std::string      type = TypeOf(msg);
+        if (type == "end") {
+            if (!link.Send(R"({"type":"end","output":false})")) return 17;
+            continue;
+        }
+        if (type == "done") break;
+        if (type != "frame") return 18;
+        if (mode == L"frames-hang") {
+            std::string line;
+            while (ReadLine(g_pending, line)) {
+            }
+            return 0;
+        }
+        if (mode == L"frames-crash" && answered == 3) return static_cast<int>(0xC0000005);
+        // Input frame i is kept when it is the first at or past the next output tick.
+        const double i    = NumOf(msg, "index");
+        const bool   keep = std::ceil(i * out_fps / fps) < std::ceil((i + 1) * out_fps / fps);
+        if (in_mutex->AcquireSync(1, 5000) != S_OK) return 19;
+        in_mutex->ReleaseSync(0);
+        if (keep) {
+            if (out_mutex->AcquireSync(0, 5000) != S_OK) return 20;
+            const float blue[4] = {0.f, 0.f, 1.f, 1.f};
+            context->ClearRenderTargetView(target.get(), blue);
+            out_mutex->ReleaseSync(1);
+        }
+        if (!link.Send(keep ? R"({"type":"frame","output":true})" : R"({"type":"frame","output":false})")) return 21;
+        ++answered;
+    }
+    CloseHandle(link.pipe);
+    return Ok(Request("clip_write_finish")) ? 0 : 22;
+}
+
 int ClipMode(const std::wstring& mode, const std::wstring& arg) {
     if (const int hello = Hello()) return hello;
+    if (mode.rfind(L"frames", 0) == 0) return FramesMode(mode, arg);
     if (mode == L"refused") {
         std::string type;  // ASCII request names
         for (const wchar_t c : arg) type += static_cast<char>(c);
@@ -249,7 +370,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdline, int) {
 
     if (mode == L"exit") return 0;
     if (mode == L"read" || mode == L"refused" || mode == L"write" || mode == L"junk" || mode == L"abandon" ||
-        mode == L"progress")
+        mode == L"progress" || mode == L"frames" || mode == L"frames-hang" || mode == L"frames-crash")
         return ClipMode(mode, lines[1]);
 
     std::string pending, line;

@@ -499,6 +499,7 @@ struct PipeRequest {
     JsonValue OnApiClipRead();
     JsonValue OnApiClipWrite();
     JsonValue OnApiClipWriteFinish();
+    JsonValue OnApiFramePass();
     JsonValue OnApiProgress();
     JsonValue OnUpdateInstall();
 };
@@ -1652,6 +1653,11 @@ JsonValue PipeRequest::OnApiClipWriteFinish() {
     return api->addons->ClipWriteFinish(caller->addon_run_id, req);
 }
 
+JsonValue PipeRequest::OnApiFramePass() {
+    if (!api || !api->addons || !caller || !caller->addon_run_id) return ApiError("not_allowed", "only an add-on has a clip");
+    return api->addons->FramePass(caller->addon_run_id, req);
+}
+
 JsonValue PipeRequest::OnApiProgress() {
     if (!api || !api->addons || !caller || !caller->addon_run_id) return ApiError("not_allowed", "only an add-on has a run");
     return api->addons->Progress(caller->addon_run_id, req);
@@ -2022,6 +2028,7 @@ constexpr PipeCommand kApiCommands[] = {
     {"clip_read",         false, &PipeRequest::OnApiClipRead},
     {"clip_write",        false, &PipeRequest::OnApiClipWrite},
     {"clip_write_finish", false, &PipeRequest::OnApiClipWriteFinish},
+    {"frame_pass",        false, &PipeRequest::OnApiFramePass},
     {"progress",          false, &PipeRequest::OnApiProgress},
 };
 
