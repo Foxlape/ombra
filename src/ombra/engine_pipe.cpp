@@ -1,6 +1,7 @@
 // HandlePipeRequest: every request type the engine answers over \\.\pipe\OmbraEngine.
 
 #include "ombra/engine_pipe.h"
+#include "ombra/addon_host.h"
 #include "ombra/i18n.h"
 #include "ombra/brand.h"
 
@@ -492,6 +493,7 @@ struct PipeRequest {
     JsonValue OnUpdateStatus();
     JsonValue OnUpdateCheck();
     JsonValue OnUploadSoon();
+    JsonValue OnAddonRun();
     JsonValue OnUpdateInstall();
 };
 
@@ -1583,6 +1585,21 @@ JsonValue PipeRequest::OnStopAppRecording() {
     return InternalResult(api->recordings->StopByUser(static_cast<uint64_t>(id_v->num)), nullptr);
 }
 
+// The user picked add-on `addon`'s clip action `action` on the clip at `path`: answered once the
+// add-on started (or why it didn't); how the run ends is the add-on host's to report.
+JsonValue PipeRequest::OnAddonRun() {
+    if (!api || !api->addons) return InternalResult(false, "this engine runs no add-ons");
+    const JsonValue* addon  = req.Find("addon");
+    const JsonValue* action = req.Find("action");
+    const JsonValue* path   = req.Find("path");
+    for (const JsonValue* v : {addon, action, path})
+        if (!v || v->type != JsonValue::Type::String || v->str.empty())
+            return InternalResult(false, "expected {\"addon\", \"action\", \"path\"} strings");
+    std::string error;
+    const bool  started = api->addons->RunClipAction(addon->str, action->str, WideFromUtf8(path->str), error);
+    return InternalResult(started, started ? nullptr : error.c_str());
+}
+
 JsonValue PipeRequest::OnPreviewConfig() {
     const JsonValue* patch_v = req.Find("config");
     if (!patch_v || patch_v->type != JsonValue::Type::Object) {
@@ -1930,6 +1947,7 @@ constexpr PipeCommand kPipeCommands[] = {
     {"update_check",              false, &PipeRequest::OnUpdateCheck},
     {"update_install",            false, &PipeRequest::OnUpdateInstall},
     {"upload_soon",               false, &PipeRequest::OnUploadSoon},
+    {"addon_run",                 false, &PipeRequest::OnAddonRun},  // a launch: hashes the entry
 };
 
 // The public API (protocol.h): its own names and shapes, a compatibility promise once released.

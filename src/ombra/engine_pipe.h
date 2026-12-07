@@ -33,6 +33,7 @@
 
 namespace ombra {
 
+class AddonHost;
 class AppClips;
 struct PipeCaller;
 
@@ -49,6 +50,7 @@ struct PipeApi {
     std::function<RecordFeedback(const std::string& app)> record_feedback;
     // The user's own recording's toasts (the overlay's Record and its hotkey). Empty shows nothing.
     std::function<RecordFeedback()> user_record_feedback;
+    AddonHost* addons = nullptr;  // addon_host.h; nullptr refuses `addon_run`
 };
 
 // Starts `key`'s recording of `contexts` (the request's start_qpc and before_seconds set) without

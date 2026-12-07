@@ -17,6 +17,7 @@
 #include "ombra/diagnostics.h"
 #include "ombra/die.h"
 #include "ombra/version.h"
+#include "ombra/addon_host.h"
 #include "ombra/amf_probe.h"
 #include "ombra/encode_target.h"
 #include "ombra/encoder.h"
@@ -902,6 +903,7 @@ int RunEngine(int argc, wchar_t** argv) {
             });
         }
     }
+    std::unique_ptr<AddonHost>  addon_host;  // before pipe_server: handlers reach it via pipe_api
     std::unique_ptr<PipeServer> pipe_server;
     LogRssStage("process start");
 
@@ -1633,6 +1635,12 @@ int RunEngine(int argc, wchar_t** argv) {
                 return handle(req, PipeSurface::kApi, &caller);
             },
             nullptr, &events);
+        // Installed add-ons cost nothing until one runs: no thread, no handle (addon_host.h).
+        addon_host = std::make_unique<AddonHost>([server = pipe_server.get()](HANDLE pipe, PipeCaller caller) {
+            return server->ServeAddon(pipe, std::move(caller));
+        });
+        addon_host->Scan();
+        pipe_api.addons = addon_host.get();
         // A failed Start() here means another ombra.exe instance already owns the pipe's single-
         // instance mutex (pipe.cpp) — i.e. this IS the "Ombra is already running" case, not merely
         // "no pipe available". The message says so explicitly rather than the more generic wording
@@ -1911,6 +1919,8 @@ int RunEngine(int argc, wchar_t** argv) {
     events.WaitDrained(500);
     // Pipe server first: stops accepting requests and joins every client worker before anything a
     // handler can reach (the tray, the hotkeys, then the supervisor's accessors) starts tearing down.
+    // Running add-ons before it: their connections are its clients.
+    if (addon_host) addon_host->Stop();
     if (pipe_server) pipe_server->Stop();
     g_updater_for_engine = nullptr;
     if (updater) updater->Stop();

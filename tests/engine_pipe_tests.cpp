@@ -8,6 +8,7 @@
 
 #include <doctest/doctest.h>
 
+#include "ombra/addon_host.h"
 #include "ombra/config.h"
 #include "ombra/capturebench.h"
 #include "ombra/clip.h"
@@ -436,6 +437,24 @@ TEST_CASE("engine pipe: my_record_start/stop, get_status's recordings, stop_app_
     const JsonValue after = status();
     CHECK(after.Find("my_recording")->type == JsonValue::Type::Null);
     CHECK(after.Find("app_recordings")->arr.empty());
+}
+
+// The overlay's clip action: the host's answer, word for word; apps can't ask for it.
+TEST_CASE("engine pipe: addon_run goes to the add-on host, internal only") {
+    HandlerRig rig;
+    JsonValue  run = JsonValue::MakeObject();
+    run.Set("addon", JsonValue::MakeStr("not-installed"));
+    run.Set("action", JsonValue::MakeStr("blur"));
+    run.Set("path", JsonValue::MakeStr("C:\\clips\\a.mp4"));
+    CHECK(rig.Request("addon_run", run).Find("error")->str == "this engine runs no add-ons");
+
+    AddonHost host([](HANDLE pipe, PipeCaller) { CloseHandle(pipe); return false; });
+    rig.api.addons = &host;
+    const JsonValue refused = rig.Request("addon_run", run);
+    CHECK(IsBool(refused.Find("ok"), false));
+    CHECK(refused.Find("error")->str == "that add-on isn't installed");
+    CHECK(rig.Request("addon_run").Find("error")->str == "expected {\"addon\", \"action\", \"path\"} strings");
+    CHECK(IsBool(rig.ApiRequest("addon_run", run).Find("ok"), false));
 }
 
 // Turning replay off discards the user's buffer: only Ombra's command line may, and every change
