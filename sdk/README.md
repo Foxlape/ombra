@@ -11,7 +11,8 @@ for and the user approved at install.
 
 This folder holds:
 
-- `ombra.h`: everything a C++ add-on needs, in one header (C++17, Windows SDK only).
+- `ombra.h`: everything a C++ add-on needs, in one header (C++17 with floating-point `<charconv>`: MSVC 2019 16.4, GCC 11 or
+  libc++ 20 and later; Windows SDK only).
 - This guide, which also documents the wire protocol for add-ons written in other languages.
 
 `ombra.h` and this guide are MIT-licensed (`LICENSE`), so you can build them into an add-on

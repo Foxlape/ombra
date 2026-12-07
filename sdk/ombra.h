@@ -3,7 +3,7 @@
 //
 // ombra.h: write an Ombra add-on in C++. One header, no dependencies beyond Windows and, for the
 // frame pass, D3D11 (link d3d11.lib and dxgi.lib; MSVC picks them up from the pragmas below).
-// C++17 or later. Define OMBRA_NO_FRAME_PASS before including it to leave D3D11 out.
+// C++17 or later, with floating-point <charconv> (MSVC 2019 16.4, GCC 11, libc++ 20). Define OMBRA_NO_FRAME_PASS before including it to leave D3D11 out.
 //
 // Ombra starts your add-on and hands it an open connection; it never connects by itself. A clip
 // action, the whole program:
