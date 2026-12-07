@@ -69,6 +69,7 @@ struct AddonRunEnd {
     bool  disabled  = false;  // that strike turned it off
     bool  cancelled = false;  // the user ended it (Cancel): never a strike
     std::wstring written;     // the clip it made (clip_write), if it finished one
+    std::string  name;        // the add-on's display name, for the toast
 };
 
 // A run in progress, as the overlay shows it.

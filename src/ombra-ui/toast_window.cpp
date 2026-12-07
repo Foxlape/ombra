@@ -142,6 +142,10 @@ const ToastEntry* ToastEntries(size_t* count) {
         {L"trim_replaced", I::None, N_(L"Trim saved"), N_(L"Replaced the original"), T::Success, true},
         {L"trim_kept", I::Alert, N_(L"Trim saved"), N_(L"Original kept"), T::Warning, false},
         {L"trim_failed", I::Alert, N_(L"Trim not saved"), N_(L"See the log"), T::Danger, false},
+        // An add-on's clip action ended; the add-on's name leads the detail (SpawnAppToast).
+        {L"addon_saved", I::Film, N_(L"New clip saved"), L"", T::Success, false},
+        {L"addon_done", I::Check, N_(L"Add-on finished"), L"", T::Success, false},
+        {L"addon_failed", I::Alert, N_(L"Add-on failed"), N_(L"See the log"), T::Danger, false},
         // A screenshot saved, failed, or written to the fallback folder (ScreenshotWorkerLoop).
         {L"shot_saved", I::Camera, N_(L"Screenshot saved"), L"", T::Success, false},
         {L"shot_failed", I::Alert, N_(L"Screenshot not saved"), N_(L"See the log"), T::Danger, false},

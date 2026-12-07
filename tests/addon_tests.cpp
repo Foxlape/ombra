@@ -721,6 +721,7 @@ TEST_CASE("addons host: a run shows its progress, holds its clip, and cancelling
     CHECK(rig.host.Cancel("stub-progress"));
     const std::optional<AddonRunEnd> end = rig.End(0);
     REQUIRE(end);
+    CHECK(end->name == addon.manifest.name);
     CHECK(end->cancelled);
     CHECK_FALSE(end->crashed);
     CHECK(end->exit_code == kAddonCancelledExit);

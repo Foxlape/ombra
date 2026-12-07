@@ -560,6 +560,7 @@ void AddonHost::Exited(Run* run) {
     CloseThreadpoolWait(owned->wait);
     owned->process.Close();
     end.written = EndState(*owned->state);
+    end.name    = owned->state->name;
     if (on_end_) on_end_(owned->id, end);
 }
 

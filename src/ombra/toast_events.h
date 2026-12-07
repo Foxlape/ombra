@@ -27,6 +27,9 @@ inline constexpr ToastEventRow kToastEventRows[] = {
     {L"save_nothing_new", ToastRow::kClipSaved, ToastSound::kNeutral},
     {L"trim_saved", ToastRow::kClipSaved, ToastSound::kSuccess},
     {L"trim_replaced", ToastRow::kClipSaved, ToastSound::kSuccess},
+    // An add-on's clip action ended (engine.cpp, AddonHost's on_end), named after the add-on.
+    {L"addon_saved", ToastRow::kClipSaved, ToastSound::kSuccess},
+    {L"addon_done", ToastRow::kClipSaved, ToastSound::kSuccess},
     {L"record_started", ToastRow::kRecording, ToastSound::kSuccess},
     {L"record_saved", ToastRow::kRecording, ToastSound::kSuccess},
     {L"record_nothing", ToastRow::kRecording, ToastSound::kNeutral},
@@ -41,6 +44,7 @@ inline constexpr ToastEventRow kToastEventRows[] = {
     {L"save_elsewhere", ToastRow::kProblems, ToastSound::kProblem},
     {L"trim_kept", ToastRow::kProblems, ToastSound::kProblem},
     {L"trim_failed", ToastRow::kProblems, ToastSound::kProblem},
+    {L"addon_failed", ToastRow::kProblems, ToastSound::kProblem},
     {L"shot_failed", ToastRow::kProblems, ToastSound::kProblem},
     {L"shot_elsewhere", ToastRow::kProblems, ToastSound::kProblem},
     {L"record_disk_low", ToastRow::kProblems, ToastSound::kProblem},
