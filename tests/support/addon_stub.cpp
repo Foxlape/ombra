@@ -34,6 +34,7 @@
 
 #include "ombra.h"
 
+#include <clocale>
 #include <cmath>
 #include <cstring>
 #include <cwchar>
@@ -196,6 +197,10 @@ int JsonSelfTest() {
     Json built;
     built.Set("n", 3u).Set("x", 0.1).Set("t", "a\nb").Set("n", 4);  // Set replaces
     if (built.Dump() != R"({"n":4,"x":0.1,"t":"a\nb"})") return 10;
+    // A locale with a decimal comma (an add-on's GUI framework may set one) changes nothing.
+    if (!std::setlocale(LC_ALL, "de-DE")) return 11;
+    if (Json(0.5).Dump() != "0.5" || !Json::Parse("2.5", j) || j.Number() != 2.5) return 12;
+    std::setlocale(LC_ALL, "C");
     return 0;
 }
 

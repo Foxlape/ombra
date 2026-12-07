@@ -44,6 +44,7 @@
 #endif
 #endif
 
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -183,10 +184,10 @@ private:
                 } else if (num_ == std::floor(num_) && std::fabs(num_) < 9007199254740992.0) {
                     out += std::to_string(static_cast<int64_t>(num_));
                 } else {
-                    char buf[32];  // the shortest of these that reads back the same
-                    std::snprintf(buf, sizeof(buf), "%.15g", num_);
-                    if (std::strtod(buf, nullptr) != num_) std::snprintf(buf, sizeof(buf), "%.17g", num_);
-                    out += buf;
+                    // The shortest text that reads back the same; never the locale's decimal comma.
+                    char       buf[32];
+                    const auto r = std::to_chars(buf, buf + sizeof(buf), num_);
+                    out.append(buf, r.ptr);
                 }
                 break;
             }
@@ -311,10 +312,10 @@ private:
                                          text[pos] == 'e' || text[pos] == 'E' || text[pos] == '+' || text[pos] == '-'))
                 ++pos;
             if (pos == digits) return Fail("expected a value");
-            const std::string s(text.substr(start, pos - start));
-            char*             end = nullptr;
-            out                   = std::strtod(s.c_str(), &end);
-            if (end != s.c_str() + s.size()) return Fail("bad number");
+            const char* first = text.data() + start;  // from_chars ignores the locale; strtod doesn't
+            const char* last  = text.data() + pos;
+            const auto  r     = std::from_chars(first, last, out);
+            if (r.ec != std::errc() || r.ptr != last) return Fail("bad number");
             return true;
         }
         bool Value(Json& out, int depth) {
@@ -650,7 +651,7 @@ public:
         if (!options.label.empty()) fields.Set("label", Json(options.label));
         if (options.fps > 0) fields.Set("fps", options.fps);
         const Json reply = ombra.Request("frame_pass", std::move(fields));
-        if (!Connection::Ok(reply)) return false;
+        if (!Connection::Ok(reply)) return Fail(ombra.ErrorCode(), ombra.ErrorMessage());
         link_ = detail::Lines(detail::HandleOf(reply["handle"]));
         if (!link_.pipe()) return Fail("failed", "no handle in frame_pass's reply");
 
