@@ -165,8 +165,8 @@ markers. You never touch a decoder or an encoder.
   true. Don't call `FinishClip` yourself.
 - Ombra waits **10 seconds** for each answer. An add-on that takes longer fails the clip.
 
-Measured on an RTX 5060 Laptop GPU, a 10 s 1080p60 export took 2.1 s alone and 2.6 s through a
-pass that only paints each frame. That is about 0.9 ms per frame, including the add-on's start
+Measured on an RTX 5060 Laptop GPU, a 10 s 1080p60 export took 2.0-2.1 s alone and 2.6 s through a
+pass that only paints each frame. That is about 0.9-1.0 ms per frame, including the add-on's start
 and its device. Most of it is the hand-over between processes, not pixels.
 
 ## Other languages: the protocol
@@ -227,7 +227,7 @@ A request outside your scopes is refused with `not_allowed`.
 ## Trying your add-on
 
 Not possible yet: Ombra installs only through its own approval step, and there is no way yet
-to point it at your folder. That is planned for before 0.3.0.
+to point it at your folder.
 
 ## Versions
 
