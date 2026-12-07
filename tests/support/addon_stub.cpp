@@ -1,4 +1,5 @@
-// ombra-addon-stub.exe: the add-on the tests install (addon_tests.cpp). Never shipped.
+// ombra-addon-stub.exe: the add-on the tests install (addon_tests.cpp). Never shipped. Built on
+// sdk/ombra.h, so the tests run the SDK against the real engine and exporter.
 //
 // It does what `stub.txt` beside it says, one word on the first line, with optional arguments on
 // the next lines:
@@ -24,17 +25,14 @@
 //   abandon                         clip_write: writes its clip in, then exits without finishing
 //   progress                        progress 0.5 "Blurring", then as wait
 //   frames <fps>                    frame_pass at <fps> (the clip's when empty): keeps the frames
-//                                   that rate needs, painted solid blue; then clip_write_finish
+//                                   that rate needs, painted solid blue
+//   frames-late <n>                 frame_pass: hands back nothing for the first <n> frames, then
+//                                   every frame unchanged
 //   frames-hang                     frame_pass, takes the frames, then never answers one
 //   frames-crash                    frame_pass, answers 3 frames, then crashes (as crash)
 // Windows subsystem, so it never opens a console window.
 
-#include "ombra/json.h"
-
-#include <windows.h>
-#include <d3d11_1.h>
-#include <dxgi1_4.h>
-#include <winrt/base.h>
+#include "ombra.h"
 
 #include <cmath>
 #include <cstring>
@@ -43,28 +41,9 @@
 
 namespace {
 
-HANDLE g_pipe = nullptr;
+constexpr int kCrashExit = static_cast<int>(0xC0000005);
 
-bool WriteLine(const std::string& line) {
-    const std::string data = line + "\n";
-    DWORD             wrote = 0;
-    return WriteFile(g_pipe, data.data(), static_cast<DWORD>(data.size()), &wrote, nullptr) && wrote == data.size();
-}
-
-bool ReadLine(std::string& pending, std::string& line) {
-    for (;;) {
-        const size_t nl = pending.find('\n');
-        if (nl != std::string::npos) {
-            line = pending.substr(0, nl);
-            pending.erase(0, nl + 1);
-            return true;
-        }
-        char  buf[4096];
-        DWORD got = 0;
-        if (!ReadFile(g_pipe, buf, sizeof(buf), &got, nullptr) || got == 0) return false;
-        pending.append(buf, got);
-    }
-}
+ombra::Connection g_ombra;
 
 std::wstring Trim(std::wstring s) {
     while (!s.empty() && (s.back() == L'\r' || s.back() == L'\n' || s.back() == L' ')) s.pop_back();
@@ -84,10 +63,7 @@ std::wstring ReadInstructions() {
     DWORD got = 0;
     ReadFile(f, buf, sizeof(buf), &got, nullptr);
     CloseHandle(f);
-    const int n = MultiByteToWideChar(CP_UTF8, 0, buf, static_cast<int>(got), nullptr, 0);
-    std::wstring text(n, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, buf, static_cast<int>(got), text.data(), n);
-    return text;
+    return ombra::Widen(std::string_view(buf, got));
 }
 
 DWORD OpenError(const std::wstring& path, DWORD access) {
@@ -95,38 +71,6 @@ DWORD OpenError(const std::wstring& path, DWORD access) {
     if (h == INVALID_HANDLE_VALUE) return GetLastError();
     CloseHandle(h);
     return 0;
-}
-
-std::string g_pending;
-int         g_next_id = 2;  // the hello is 1
-
-// Sends {"type":type, "id", ...fields} and returns the reply (null when the connection broke).
-ombra::JsonValue Request(const std::string& type, ombra::JsonValue fields = ombra::JsonValue::MakeObject()) {
-    fields.Set("type", ombra::JsonValue::MakeStr(type));
-    fields.Set("id", ombra::JsonValue::MakeNum(g_next_id++));
-    std::string line;
-    if (!WriteLine(ombra::WriteJsonCompact(fields)) || !ReadLine(g_pending, line)) return {};
-    try {
-        return ombra::ParseJson(line);
-    } catch (const std::string&) {
-        return {};
-    }
-}
-
-bool Ok(const ombra::JsonValue& reply) {
-    const ombra::JsonValue* ok = reply.Find("ok");
-    return !ok || ok->type != ombra::JsonValue::Type::Bool || ok->b;
-}
-
-std::string ErrorOf(const ombra::JsonValue& reply) {
-    const ombra::JsonValue* e = reply.Find("error");
-    return e && e->type == ombra::JsonValue::Type::String ? e->str : std::string();
-}
-
-HANDLE HandleOf(const ombra::JsonValue& reply) {
-    const ombra::JsonValue* h = reply.Find("handle");
-    if (!h || h->type != ombra::JsonValue::Type::Number) return nullptr;
-    return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(h->num));
 }
 
 // Copies all of `from` (from its start) into `to`.
@@ -141,210 +85,127 @@ bool Copy(HANDLE from, HANDLE to) {
     return true;
 }
 
-int Hello() {
-    std::string line;
-    if (!WriteLine(R"({"type":"hello","api":1,"id":1})") || !ReadLine(g_pending, line)) return 4;
-    return line.find("\"ok\":true") == std::string::npos ? 4 : 0;
-}
-
-// Opens the clip it was handed, read only; null on any failure.
-HANDLE ReadClip(std::wstring* path = nullptr) {
-    const ombra::JsonValue read = Request("clip_read");
-    if (!Ok(read)) return nullptr;
-    if (path) {
-        const ombra::JsonValue* p = read.Find("path");
-        if (!p || p->type != ombra::JsonValue::Type::String) return nullptr;
-        const int n = MultiByteToWideChar(CP_UTF8, 0, p->str.c_str(), -1, nullptr, 0);
-        path->assign(n, L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, p->str.c_str(), -1, path->data(), n);
-        path->pop_back();
+// Reads until the connection closes.
+void Drain() {
+    ombra::Json event;
+    while (g_ombra.NextEvent(event)) {
     }
-    return HandleOf(read);
-}
-
-HANDLE WriteClip(const std::wstring& label) {
-    ombra::JsonValue fields = ombra::JsonValue::MakeObject();
-    if (!label.empty()) {
-        std::string s(WideCharToMultiByte(CP_UTF8, 0, label.c_str(), -1, nullptr, 0, nullptr, nullptr), '\0');
-        WideCharToMultiByte(CP_UTF8, 0, label.c_str(), -1, s.data(), static_cast<int>(s.size()), nullptr, nullptr);
-        s.pop_back();
-        fields.Set("label", ombra::JsonValue::MakeStr(s));
-    }
-    const ombra::JsonValue reply = Request("clip_write", std::move(fields));
-    return Ok(reply) ? HandleOf(reply) : nullptr;
-}
-
-// The frame connection's lines (frame_pass.h): its own pipe, read like the API's.
-struct FrameLink {
-    HANDLE      pipe = nullptr;
-    std::string pending;
-    bool Send(const std::string& line) const {
-        const std::string data  = line + "\n";
-        DWORD             wrote = 0;
-        return WriteFile(pipe, data.data(), static_cast<DWORD>(data.size()), &wrote, nullptr) && wrote == data.size();
-    }
-    ombra::JsonValue Receive() {
-        for (;;) {
-            const size_t nl = pending.find('\n');
-            if (nl != std::string::npos) {
-                const std::string line = pending.substr(0, nl);
-                pending.erase(0, nl + 1);
-                try {
-                    return ombra::ParseJson(line);
-                } catch (const std::string&) {
-                    return {};
-                }
-            }
-            char  buf[1024];
-            DWORD got = 0;
-            if (!ReadFile(pipe, buf, sizeof(buf), &got, nullptr) || got == 0) return {};
-            pending.append(buf, got);
-        }
-    }
-};
-
-std::string TypeOf(const ombra::JsonValue& msg) {
-    const ombra::JsonValue* t = msg.Find("type");
-    return t && t->type == ombra::JsonValue::Type::String ? t->str : std::string();
-}
-
-double NumOf(const ombra::JsonValue& msg, const char* key) {
-    const ombra::JsonValue* v = msg.Find(key);
-    return v && v->type == ombra::JsonValue::Type::Number ? v->num : -1;
 }
 
 int FramesMode(const std::wstring& mode, const std::wstring& arg) {
-    ombra::JsonValue fields = ombra::JsonValue::MakeObject();
-    fields.Set("label", ombra::JsonValue::MakeStr("Frames"));
-    if (!arg.empty()) fields.Set("fps", ombra::JsonValue::MakeNum(_wtoi(arg.c_str())));
-    const ombra::JsonValue reply = Request("frame_pass", std::move(fields));
-    FrameLink              link{HandleOf(reply)};
-    if (!Ok(reply) || !link.pipe) return 10;
+    ombra::FramePass pass;
+    ombra::FramePassOptions options{"Frames"};
+    if (mode == L"frames" && !arg.empty()) options.fps = _wtoi(arg.c_str());
+    if (!pass.Start(g_ombra, options)) return 10;
 
-    const ombra::JsonValue open = link.Receive();
-    if (TypeOf(open) != "open") return 11;
-    using winrt::com_ptr;
-    const std::string luid_text = open.Find("adapter") ? open.Find("adapter")->str : std::string();
-    const uint64_t    luid_num  = _strtoui64(luid_text.c_str(), nullptr, 16);
-    LUID              luid{static_cast<DWORD>(luid_num & 0xFFFFFFFFu), static_cast<LONG>(luid_num >> 32)};
-    com_ptr<IDXGIFactory4> factory;
-    com_ptr<IDXGIAdapter>  adapter;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))) ||
-        FAILED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(adapter.put()))))
-        return 12;
-    com_ptr<ID3D11Device>        device;
-    com_ptr<ID3D11DeviceContext> context;
-    if (FAILED(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                 nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put())))
-        return 13;
-    com_ptr<ID3D11Device1>   device1 = device.as<ID3D11Device1>();
-    com_ptr<ID3D11Texture2D> in, out;
-    const auto shared = [&](const char* key) {
-        return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(NumOf(open, key)));
-    };
-    if (FAILED(device1->OpenSharedResource1(shared("input"), IID_PPV_ARGS(in.put()))) ||
-        FAILED(device1->OpenSharedResource1(shared("output"), IID_PPV_ARGS(out.put()))))
-        return 14;
-    com_ptr<IDXGIKeyedMutex>        in_mutex = in.as<IDXGIKeyedMutex>(), out_mutex = out.as<IDXGIKeyedMutex>();
-    com_ptr<ID3D11RenderTargetView> target;
-    if (FAILED(device->CreateRenderTargetView(out.get(), nullptr, target.put()))) return 15;
-    if (!link.Send(R"({"type":"open"})")) return 16;
-
-    const double fps = NumOf(open, "fps"), out_fps = NumOf(open, "out_fps");
-    int          answered = 0;
-    for (;;) {
-        const ombra::JsonValue msg  = link.Receive();
-        const std::string      type = TypeOf(msg);
-        if (type == "end") {
-            if (!link.Send(R"({"type":"end","output":false})")) return 17;
-            continue;
-        }
-        if (type == "done") break;
-        if (type != "frame") return 18;
+    ID3D11RenderTargetView* target = nullptr;
+    const int               late   = mode == L"frames-late" ? _wtoi(arg.c_str()) : 0;
+    const double            fps = pass.SourceFps(), out_fps = pass.Fps();
+    int                     answered = 0;
+    using ombra::FrameAnswer;
+    const bool ok = pass.Run([&](const ombra::Frame& f) {
         if (mode == L"frames-hang") {
-            std::string line;
-            while (ReadLine(g_pending, line)) {
-            }
-            return 0;
+            Drain();
+            ExitProcess(0);
         }
-        if (mode == L"frames-crash" && answered == 3) return static_cast<int>(0xC0000005);
-        // Input frame i is kept when it is the first at or past the next output tick.
-        const double i    = NumOf(msg, "index");
-        const bool   keep = std::ceil(i * out_fps / fps) < std::ceil((i + 1) * out_fps / fps);
-        if (in_mutex->AcquireSync(1, 5000) != S_OK) return 19;
-        in_mutex->ReleaseSync(0);
-        if (keep) {
-            if (out_mutex->AcquireSync(0, 5000) != S_OK) return 20;
-            const float blue[4] = {0.f, 0.f, 1.f, 1.f};
-            context->ClearRenderTargetView(target.get(), blue);
-            out_mutex->ReleaseSync(1);
-        }
-        if (!link.Send(keep ? R"({"type":"frame","output":true})" : R"({"type":"frame","output":false})")) return 21;
+        if (mode == L"frames-crash" && answered == 3) ExitProcess(static_cast<UINT>(kCrashExit));
         ++answered;
-    }
-    CloseHandle(link.pipe);
-    return Ok(Request("clip_write_finish")) ? 0 : 22;
+        if (mode == L"frames-late") {
+            if (f.index < late) return FrameAnswer::kSkip;
+            pass.Context()->CopyResource(f.output, f.input);
+            return FrameAnswer::kHandBack;
+        }
+        // Input frame i is kept when it is the first at or past the next output tick.
+        const double i = f.index;
+        if (std::ceil(i * out_fps / fps) >= std::ceil((i + 1) * out_fps / fps)) return FrameAnswer::kSkip;
+        if (!target && FAILED(pass.Device()->CreateRenderTargetView(f.output, nullptr, &target))) return FrameAnswer::kStop;
+        const float blue[4] = {0.f, 0.f, 1.f, 1.f};
+        pass.Context()->ClearRenderTargetView(target, blue);
+        return FrameAnswer::kHandBack;
+    });
+    if (target) target->Release();
+    return ok ? 0 : 11;
 }
 
 int ClipMode(const std::wstring& mode, const std::wstring& arg) {
-    if (const int hello = Hello()) return hello;
+    if (!g_ombra.Hello()) return 4;
     if (mode.rfind(L"frames", 0) == 0) return FramesMode(mode, arg);
     if (mode == L"refused") {
-        std::string type;  // ASCII request names
-        for (const wchar_t c : arg) type += static_cast<char>(c);
-        const ombra::JsonValue reply = Request(type);
-        return !Ok(reply) && ErrorOf(reply) == "not_allowed" ? 0 : 10;
+        const ombra::Json reply = g_ombra.Request(ombra::Narrow(arg));
+        return !ombra::Connection::Ok(reply) && g_ombra.ErrorCode() == "not_allowed" ? 0 : 10;
     }
     if (mode == L"progress") {
-        ombra::JsonValue fields = ombra::JsonValue::MakeObject();
-        fields.Set("fraction", ombra::JsonValue::MakeNum(0.5));
-        fields.Set("text", ombra::JsonValue::MakeStr("Blurring"));
-        if (!Ok(Request("progress", std::move(fields)))) return 10;
-        std::string line;
-        while (ReadLine(g_pending, line)) {
-        }
+        if (!g_ombra.Progress(0.5, "Blurring")) return 10;
+        Drain();
         return 0;
     }
-    std::wstring path;
-    const HANDLE clip = ReadClip(&path);
-    if (!clip) return 10;
+    ombra::ClipInfo clip;
+    if (!g_ombra.ReadClip(clip)) return 10;
     if (mode == L"read") {
         char  head[8]{};
         DWORD got = 0;
-        if (!ReadFile(clip, head, sizeof(head), &got, nullptr) || got != 8 || std::memcmp(head + 4, "ftyp", 4) != 0)
+        if (!ReadFile(clip.file, head, sizeof(head), &got, nullptr) || got != 8 || std::memcmp(head + 4, "ftyp", 4) != 0)
             return 11;
-        CloseHandle(clip);
-        return OpenError(path, GENERIC_READ) == ERROR_ACCESS_DENIED ? 0 : 12;
+        CloseHandle(clip.file);
+        return OpenError(ombra::Widen(clip.path), GENERIC_READ) == ERROR_ACCESS_DENIED ? 0 : 12;
     }
-    const HANDLE out = WriteClip(mode == L"write" ? arg : std::wstring());
+    const HANDLE out = g_ombra.WriteClip(mode == L"write" ? ombra::Narrow(arg) : std::string());
     if (!out) return 13;
     if (mode == L"junk") {
         DWORD wrote = 0;
         WriteFile(out, "not a clip", 10, &wrote, nullptr);
         CloseHandle(out);
-        const ombra::JsonValue finish = Request("clip_write_finish");
-        return !Ok(finish) && ErrorOf(finish) == "not_a_clip" ? 0 : 14;
+        return !g_ombra.FinishClip() && g_ombra.ErrorCode() == "not_a_clip" ? 0 : 14;
     }
     FILE_BASIC_INFO basic{};
     basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
     if (SetFileInformationByHandle(out, FileBasicInfo, &basic, sizeof(basic))) return 18;  // unhid it
     FILE_DISPOSITION_INFO gone{TRUE};
     if (SetFileInformationByHandle(out, FileDispositionInfo, &gone, sizeof(gone))) return 19;  // deleted it
-    if (!Copy(clip, out)) return 15;
-    CloseHandle(clip);
+    if (!Copy(clip.file, out)) return 15;
+    CloseHandle(clip.file);
     if (mode == L"abandon") return 0;
-    const ombra::JsonValue early = Request("clip_write_finish");
-    if (Ok(early) || ErrorOf(early) != "still_open") return 16;
+    if (g_ombra.FinishClip() || g_ombra.ErrorCode() != "still_open") return 16;
     CloseHandle(out);
-    return Ok(Request("clip_write_finish")) ? 0 : 17;
+    return g_ombra.FinishClip() ? 0 : 17;
+}
+
+// `--json-selftest`: the SDK's JSON (the test exe can't include ombra.h: its names would clash
+// with the engine's). 0 when all hold, else the failing check's number.
+int JsonSelfTest() {
+    using ombra::Json;
+    Json j;
+    const char* text = R"( {"a":[1,2.5,-3e2,true,false,null],"s":"q\"\\\/\b\f\n\r\t\u00e9\ud83d\ude00","big":4294967296,)"
+                       R"("o":{},"e":[] } )";
+    if (!Json::Parse(text, j)) return 1;
+    if (j["a"].size() != 6 || j["a"][0].Number() != 1 || j["a"][1].Number() != 2.5 || j["a"][2].Number() != -300) return 2;
+    if (!j["a"][3].Bool() || j["a"][4].Bool(true) || !j["a"][5].IsNull() || !j["a"][6].IsNull()) return 3;
+    if (j["s"].String() != "q\"\\/\b\f\n\r\t\xC3\xA9\xF0\x9F\x98\x80") return 4;
+    if (j["missing"]["deeper"][3].Number(7) != 7 || j["s"].Number(-1) != -1) return 5;
+    const std::string dump = j.Dump();
+    if (dump != R"({"a":[1,2.5,-300,true,false,null],"s":"q\"\\/\u0008\u000c\n\r\t)"
+                "\xC3\xA9\xF0\x9F\x98\x80"
+                R"(","big":4294967296,"o":{},"e":[]})")
+        return 6;
+    Json again;
+    if (!Json::Parse(dump, again) || again.Dump() != dump) return 7;
+    for (const char* bad : {"{", "{\"a\":1}x", "\"\\u12\"", "[1,]", "{\"a\" 1}", "\"a\x01\"", "tru", "-", "\"\\q\""})
+        if (Json::Parse(bad, j)) return 8;
+    std::string deep(100, '[');
+    if (Json::Parse(deep + std::string(100, ']'), j)) return 9;  // nested too deep
+    Json built;
+    built.Set("n", 3u).Set("x", 0.1).Set("t", "a\nb").Set("n", 4);  // Set replaces
+    if (built.Dump() != R"({"n":4,"x":0.1,"t":"a\nb"})") return 10;
+    return 0;
 }
 
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdline, int) {
+    if (std::wcsstr(cmdline, L"--json-selftest")) return JsonSelfTest();
     const wchar_t* arg = std::wcsstr(cmdline, L"--ombra-pipe=");
     if (!arg) return 2;
-    g_pipe = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(_wcstoui64(arg + 13, nullptr, 10)));
+    const HANDLE pipe = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(_wcstoui64(arg + 13, nullptr, 10)));
 
     std::wstring lines[3];
     {
@@ -359,47 +220,29 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdline, int) {
     }
     const std::wstring& mode = lines[0];
 
-    if (mode == L"crash") return static_cast<int>(0xC0000005);
+    if (mode == L"crash") return kCrashExit;
 
-    if (mode == L"probe") {
-        const DWORD pipe_by_name = OpenError(lines[1], GENERIC_READ | GENERIC_WRITE);
-        const DWORD user_file    = OpenError(lines[2], GENERIC_READ);
-        WriteLine("{\"type\":\"probe\",\"pipe_by_name\":" + std::to_string(pipe_by_name) +
-                  ",\"user_file\":" + std::to_string(user_file) + "}");
+    if (mode == L"probe") {  // raw: no hello, one line the test reads on Ombra's side
+        const std::string line = "{\"type\":\"probe\",\"pipe_by_name\":" +
+                                 std::to_string(OpenError(lines[1], GENERIC_READ | GENERIC_WRITE)) +
+                                 ",\"user_file\":" + std::to_string(OpenError(lines[2], GENERIC_READ)) + "}\n";
+        DWORD wrote = 0;
+        WriteFile(pipe, line.data(), static_cast<DWORD>(line.size()), &wrote, nullptr);
     }
+    if (!g_ombra.Open()) return 2;
 
     if (mode == L"exit") return 0;
     if (mode == L"read" || mode == L"refused" || mode == L"write" || mode == L"junk" || mode == L"abandon" ||
-        mode == L"progress" || mode == L"frames" || mode == L"frames-hang" || mode == L"frames-crash")
+        mode == L"progress" || mode.rfind(L"frames", 0) == 0)
         return ClipMode(mode, lines[1]);
 
-    std::string pending, line;
     if (mode == L"hello") {
-        if (!WriteLine(R"({"type":"hello","api":1,"id":1})") || !ReadLine(pending, line)) return 4;
-        ombra::JsonValue reply;
-        try {
-            reply = ombra::ParseJson(line);
-        } catch (const std::string&) {
-            return 4;
-        }
-        const ombra::JsonValue* ok  = reply.Find("ok");
-        const ombra::JsonValue* run = reply.Find("run");
-        if (!ok || !ok->b || !run) return 4;
-        auto str = [&](const char* key) {
-            const ombra::JsonValue* v = run->Find(key);
-            return v && v->type == ombra::JsonValue::Type::String ? v->str : std::string();
-        };
-        auto narrow = [](const std::wstring& w) {
-            std::string s(WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr), '\0');
-            WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, s.data(), static_cast<int>(s.size()), nullptr, nullptr);
-            s.pop_back();
-            return s;
-        };
-        return str("trigger") == "clip_action" && str("action") == narrow(lines[1]) && str("path") == narrow(lines[2])
+        ombra::Run run;
+        if (!g_ombra.Hello(&run) || run.trigger.empty()) return 4;
+        return run.trigger == "clip_action" && run.action == ombra::Narrow(lines[1]) && run.path == ombra::Narrow(lines[2])
                    ? 0
                    : 3;
     }
-    while (ReadLine(pending, line)) {
-    }
+    Drain();
     return 0;
 }

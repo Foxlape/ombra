@@ -20,6 +20,8 @@
 #include <sddl.h>
 #include <tlhelp32.h>
 
+#include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -208,6 +210,27 @@ InstalledAddon InstallStub(const std::string& id, const std::string& instruction
     FAIL("the stub add-on didn't scan");
     return {};
 }
+
+}  // namespace
+
+// sdk/ombra.h's JSON, checked inside the stub that is built on it (addon_stub.cpp JsonSelfTest).
+TEST_CASE("addons: the SDK's JSON parses and writes what Ombra's messages need") {
+    wchar_t self[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    const std::wstring exe = (fs::path(self).parent_path() / L"ombra-addon-stub.exe").wstring();
+    std::wstring       cmd = L"\"" + exe + L"\" --json-selftest";
+    STARTUPINFOW        si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    REQUIRE(CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi));
+    WaitForSingleObject(pi.hProcess, 10000);
+    DWORD code = STILL_ACTIVE;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CHECK(code == 0);  // else the number of the check that failed
+}
+
+namespace {
 
 // One line from an overlapped pipe handle, or "" after `timeout_ms` or a closed pipe.
 std::string ReadLineFrom(HANDLE pipe, DWORD timeout_ms) {
@@ -786,6 +809,43 @@ TEST_CASE("gpu: an add-on's frame pass writes the frames it hands back, at its r
         CHECK(px[0] > 230);  // B: the stub's blue, not the source
         CHECK(px[1] < 25);
         CHECK(px[2] < 25);
+    }
+    CHECK(PartFiles() == 0);
+    CHECK(ChildProcesses() == 0);
+}
+
+TEST_CASE("gpu: a frame pass that holds back its first frames starts the clip at the first one it hands back" *
+          doctest::test_suite("gpu")) {
+    const ContainerCleanup cleanup{"stub-frames-late"};
+    const std::wstring     clip  = AClip(L"addons-frames-late.mp4");
+    const H264Fixture&     fx    = StandardFixture();
+    constexpr size_t       kLate = 30;  // half a second at the fixture's 60 fps
+    const InstalledAddon   addon =
+        InstallStub("stub-frames-late", "frames-late\n" + std::to_string(kLate) + "\n", false, kClipTools);
+    HostRig rig;
+    UseBuiltExporter(rig);
+    const std::optional<AddonRunEnd> end = RunToEnd(rig, addon, clip, 0);
+    REQUIRE(end);
+    CHECK(end->exit_code == 0);
+    REQUIRE(!end->written.empty());
+
+    ClipInfo info;
+    REQUIRE(ReadClipInfo(end->written, info));
+    CHECK(std::fabs(info.duration_s - double(fx.aus.size() - kLate) / fx.fps) < 1.5 / fx.fps);
+    const VideoBgra src = DecodeVideoBgra(clip);
+    const VideoBgra out = DecodeVideoBgra(end->written);
+    REQUIRE(src.FrameCount() == fx.aus.size());
+    REQUIRE(out.FrameCount() == fx.aus.size() - kLate);
+    // The new clip's first frame is source frame kLate (testsrc2 moves every frame), not frame 0.
+    const auto difference = [&](size_t s) {
+        const size_t bytes = size_t(src.width) * src.height * 4;
+        uint64_t     sum   = 0;
+        for (size_t b = 0; b < bytes; ++b) sum += std::abs(int(src.Frame(s)[b]) - int(out.Frame(0)[b]));
+        return sum;
+    };
+    for (size_t s : {size_t{0}, kLate - 1, kLate + 1}) {
+        CAPTURE(s);
+        CHECK(difference(kLate) < difference(s));
     }
     CHECK(PartFiles() == 0);
     CHECK(ChildProcesses() == 0);
