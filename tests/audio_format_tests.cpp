@@ -32,7 +32,7 @@ WAVEFORMATEXTENSIBLE Extensible(DWORD subformat, WORD channels, WORD bits) {
 template <typename T>
 std::vector<int16_t> Convert(const WAVEFORMATEX& f, const std::vector<T>& samples, uint32_t frames) {
     FormatConverter c;
-    REQUIRE(c.Configure(&f));
+    REQUIRE(c.Configure(&f, true));
     std::vector<int16_t> out;
     c.Convert(reinterpret_cast<const uint8_t*>(samples.data()), frames, out);
     return out;
@@ -130,16 +130,35 @@ TEST_CASE("audio format: an odd channel count with no layout still averages") {
     CHECK(out[1] == 9830);
 }
 
+TEST_CASE("audio format: four channels fold by speaker on loopback, but a mic array averages") {
+    // Every capsule of a mic array hears the same voice: summing by speaker would raise it ~4.6 dB.
+    const auto quad = Plain(WAVE_FORMAT_IEEE_FLOAT, 4, 32);
+    const std::vector<float> voice{0.5f, 0.5f, 0.5f, 0.5f};
+    auto run = [&](bool loopback) {
+        FormatConverter c;
+        REQUIRE(c.Configure(&quad, loopback));
+        std::vector<int16_t> out;
+        c.Convert(reinterpret_cast<const uint8_t*>(voice.data()), 1, out);
+        return out;
+    };
+    const auto mic = run(false);
+    CHECK(mic[0] == 16384);
+    CHECK(mic[1] == 16384);
+    const auto loopback = run(true);
+    CHECK(loopback[0] == 27968);  // FL + BL at -3 dB
+    CHECK(loopback[1] == 27968);
+}
+
 TEST_CASE("audio format: an unknown format fails the source, without dying") {
     FormatConverter c;
     auto eight_bit = Plain(WAVE_FORMAT_PCM, 2, 8);
-    CHECK_FALSE(c.Configure(&eight_bit));
+    CHECK_FALSE(c.Configure(&eight_bit, true));
     auto float16 = Plain(WAVE_FORMAT_IEEE_FLOAT, 2, 16);
-    CHECK_FALSE(c.Configure(&float16));
+    CHECK_FALSE(c.Configure(&float16, true));
     auto adpcm = Plain(WAVE_FORMAT_ADPCM, 2, 16);
-    CHECK_FALSE(c.Configure(&adpcm));
+    CHECK_FALSE(c.Configure(&adpcm, true));
     auto no_channels = Plain(WAVE_FORMAT_PCM, 0, 16);
-    CHECK_FALSE(c.Configure(&no_channels));
+    CHECK_FALSE(c.Configure(&no_channels, true));
     auto unknown_sub = Extensible(0x7777, 2, 16);
-    CHECK_FALSE(c.Configure(&unknown_sub.Format));
+    CHECK_FALSE(c.Configure(&unknown_sub.Format, true));
 }

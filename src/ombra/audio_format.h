@@ -1,9 +1,10 @@
 // Converts one WASAPI packet, in whatever format GetMixFormat negotiated, to interleaved s16 stereo
 // at 48 kHz, appending onto `out`. Handles integer PCM (16, packed 24, 32 bits) and IEEE float (32,
 // 64 bits), each with or without WAVEFORMATEXTENSIBLE. Any channel count goes to stereo: mono is
-// duplicated, a known surround layout (the channel mask, or the standard one for 4, 6 and 8
-// channels) is folded down left to left and right to right, anything else is averaged. Rates other
-// than 48 kHz resample with linear interpolation.
+// duplicated; on a loopback (playback) endpoint a known surround layout (the channel mask, or the
+// standard one for 4, 6 and 8 channels) is folded down left to left and right to right; anything
+// else, and every microphone, is averaged. Rates other than 48 kHz resample with linear
+// interpolation.
 //
 // Configure returns false on a format it can't read. That fails one audio source and never the
 // engine: the mix format comes from the user's driver, so no value of it may die().
@@ -26,7 +27,8 @@ namespace ombra {
 
 class FormatConverter {
 public:
-    [[nodiscard]] bool Configure(const WAVEFORMATEX* fmt) {
+    // `loopback`: the format is a playback endpoint's mix (desktop audio), not a microphone's.
+    [[nodiscard]] bool Configure(const WAVEFORMATEX* fmt, bool loopback) {
         channels_    = fmt->nChannels;
         sample_rate_ = fmt->nSamplesPerSec;
         bits_        = fmt->wBitsPerSample;
@@ -54,7 +56,7 @@ public:
         needs_resample_ = (sample_rate_ != AudioCapture::kSampleRateHz);
         frac_           = 0.0;
         prev_frame_.assign(AudioCapture::kChannels, 0);
-        BuildDownmix(channel_mask);
+        BuildDownmix(channel_mask, loopback);
         return true;
     }
 
@@ -165,12 +167,15 @@ private:
     // stereo app on a 7.1 headset plays only into front left and right, which must come through at
     // full level: averaging all eight cost it 18 dB and made it mono. Centre and the rear and side
     // pairs go in at -3 dB, LFE is left out, as in the usual ITU fold-down without its normalising
-    // (so stereo isn't turned down); the clamp in to_s16 catches the rare full-scale sum.
-    void BuildDownmix(DWORD mask) {
+    // (so stereo isn't turned down); the clamp in to_s16 catches the rare full-scale sum. A
+    // microphone array is different: every capsule hears the same voice, so summing by speaker
+    // would raise it about 4.6 dB and clip loud speech. Its channels are averaged, as before.
+    void BuildDownmix(DWORD mask, bool loopback) {
         gain_l_.fill(0.0f);
         gain_r_.fill(0.0f);
         average_ = false;
         if (channels_ <= 2) return;
+        if (!loopback) { average_ = true; return; }
         if (mask == 0 || static_cast<uint32_t>(std::popcount(static_cast<uint32_t>(mask))) < channels_) {
             switch (channels_) {
                 case 4: mask = 0x33; break;   // KSAUDIO_SPEAKER_QUAD: FL FR BL BR
