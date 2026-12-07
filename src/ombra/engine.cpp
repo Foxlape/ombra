@@ -1796,7 +1796,8 @@ int RunEngine(int argc, wchar_t** argv) {
     // The buffer toggle and Record may have no shortcut: no default_spec, so empty or unparseable binds
     // nothing rather than a combo that another action may hold.
     hotkey_actions.push_back({3, "hotkeys.toggle_buffer", "", toggle_replay});
-    // The user's own recording, from now; pressed again, it stops. Never waits: this is the pump.
+    // The user's own recording, from now or from the Record card's last "N s ago" pick
+    // (record.start_back); pressed again, it stops. Never waits: this is the pump.
     hotkey_actions.push_back({5, "hotkeys.toggle_record", "", [&] {
         if (!recordings.List(kUserRecordingApp).empty()) {
             recordings.Stop(kUserRecordingApp, 0);
@@ -1804,6 +1805,8 @@ int RunEngine(int argc, wchar_t** argv) {
         }
         RecordRequest request;
         request.start_qpc = QpcNow();
+        if (ReadLiveConfig(cfg, [](const Config& c) { return c.record_start_back; }))
+            request.before_seconds = kRecordStartBackSeconds;
         StartHeldRecording(recordings, controller, all_save_ctxs, kUserRecordingApp, std::move(request),
                            pipe_api.user_record_feedback());
     }});

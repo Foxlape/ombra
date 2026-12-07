@@ -169,7 +169,14 @@ struct SettingMeta {
       "Records " OMBRA_PRODUCT_NAME "'s own memory, CPU, GPU and frame-pacing numbers every 30 seconds, plus events " \
       "like saves and restarts, to CSV files in %LOCALAPPDATA%\\" OMBRA_INSTALL_ID "\\telemetry. Nothing leaves " \
       "your machine.", \
-      "A few MB of disk per day, capped at 50 MB total.")
+      "A few MB of disk per day, capped at 50 MB total.") \
+    /* Written by the Record card's Now / N s ago picker, not a Settings row (screens.cpp). */ \
+    X(record_start_back, "record.start_back", false, Tier::Common, "Recording", \
+      "", "", ApplyTier::Free, true, \
+      "Start recordings in the past", \
+      "Record, from the overlay or its hotkey, starts 30 seconds back, from what Instant Replay holds. " \
+      "Set by the Record card's picker.", \
+      "")
 
 // field, key, default, min, max, tier, group, presets, unit, apply, implemented, title, help, tradeoff
 #define OMBRA_CONFIG_INTS(X) \
@@ -494,6 +501,10 @@ inline constexpr double kAv1BitrateFactor = 0.8;
 // Equal-VMAF savings: 5-17% on NVENC, 30-35% on the 780M's AMF (CSGO saturates near VMAF 97.5 at
 // every rate and says nothing). NVENC records most clips, so its parity sets the factor.
 inline constexpr double kHevcBitrateFactor = 0.9;
+
+// How far back Record starts with record.start_back on (the overlay's "30 s ago" and the hotkey).
+// The recording itself clamps to buffer.seconds and to what the ring holds (recording.cpp).
+inline constexpr int kRecordStartBackSeconds = 30;
 
 // The size a pipeline encodes at for a capture.resolution value, given the captured size. The preset
 // names the short side and the long side follows the source's aspect: at 1080p, 3440x1440 ->

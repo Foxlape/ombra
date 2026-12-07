@@ -430,7 +430,8 @@ private:
     double      my_seconds_left_ = -1;    // until the disk runs low; -1 before the first check
     uint64_t    my_seconds_left_ms_ = 0;  // when the engine said so: it counts down from there
     int         buffer_seconds_ = 0;      // buffer.seconds: how far back "N s ago" reaches
-    int         record_from_ = 0;         // the segment's pick, kept while it is disabled
+    int         record_from_ = 0;         // the segment's pick (record.start_back), kept while it is disabled
+    bool        record_from_picked_ = false;  // picked on this screen: config no longer overrides it
     bool        record_request_pending_ = false;
     uint64_t    record_changed_ms_ = 0;   // the last click's start or stop, answered
 };

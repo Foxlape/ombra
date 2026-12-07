@@ -2030,6 +2030,13 @@ TEST_CASE("ui: Home's Record tile starts from now or seconds back, and shows the
     CHECK(tile.detail == L"Click to start");
     tile.from.on_change(1);
     CHECK(screen.RecordTileForTest().detail == L"Starts 20 s back");
+    // The pick is remembered in config, which the Record hotkey reads too.
+    REQUIRE(host.sent.size() == 1);
+    CHECK(host.sent[0].Find("type")->str == "set_config");
+    REQUIRE(host.sent[0].Find("config"));
+    REQUIRE(host.sent[0].Find("config")->Find("record.start_back"));
+    CHECK(host.sent[0].Find("config")->Find("record.start_back")->b);
+    host.sent.clear();
 
     tile.on_click();
     REQUIRE(host.sent.size() == 1);
@@ -2080,6 +2087,53 @@ TEST_CASE("ui: Home's Record tile starts from now or seconds back, and shows the
     status.Set("armed", JsonValue::MakeBool(true));
     screen.UpdateState(&status, nullptr);
     CHECK(screen.RecordTileForTest().from.selected == 1);  // the pick came back with the replay
+}
+
+TEST_CASE("ui: Home's Record tile opens on the last pick, and a config older than a pick doesn't undo it") {
+    struct RecHost : FakeScreenHost {
+        std::vector<JsonValue> sent;
+        std::vector<std::function<void(std::optional<JsonValue>)>> waiting;
+        void RequestAsync(JsonValue req, DWORD, std::function<void(std::optional<JsonValue>)> cb) override {
+            sent.push_back(req);
+            waiting.push_back(std::move(cb));
+        }
+    } host;
+    const auto config_with = [](bool back) {
+        JsonValue cfg = JsonValue::MakeObject();
+        cfg.Set("buffer.seconds", JsonValue::MakeNum(120));
+        cfg.Set("record.start_back", JsonValue::MakeBool(back));
+        JsonValue config = JsonValue::MakeObject();
+        config.Set("config", std::move(cfg));
+        return config;
+    };
+    JsonValue status = JsonValue::MakeObject();
+    status.Set("enabled", JsonValue::MakeBool(true));
+    status.Set("armed", JsonValue::MakeBool(true));
+
+    HomeScreen screen(&host);
+    JsonValue on = config_with(true);
+    screen.UpdateState(&status, &on);
+    CHECK(screen.RecordTileForTest().from.selected == 1);
+    CHECK(screen.RecordTileForTest().from.options[1] == L"30 s ago");
+    CHECK(host.sent.empty());  // reading the pick writes nothing
+
+    // Picked Now; a config fetched before that write was answered still says 30 s ago.
+    screen.RecordTileForTest().from.on_change(0);
+    REQUIRE(host.sent.size() == 1);
+    CHECK_FALSE(host.sent[0].Find("config")->Find("record.start_back")->b);
+    screen.UpdateState(nullptr, &on);
+    CHECK(screen.RecordTileForTest().from.selected == 0);
+    JsonValue ok = JsonValue::MakeObject();
+    ok.Set("ok", JsonValue::MakeBool(true));
+    host.waiting[0](ok);
+    screen.UpdateState(nullptr, &on);  // answered on its own connection after the write's reply
+    CHECK(screen.RecordTileForTest().from.selected == 0);
+    JsonValue off = config_with(false);
+
+    // A fresh overlay with the pick off starts on Now.
+    HomeScreen fresh(&host);
+    fresh.UpdateState(&status, &off);
+    CHECK(fresh.RecordTileForTest().from.selected == 0);
 }
 
 TEST_CASE("ui: HomeScreen lays its three tiles on one centered row, stats clear of the toggle") {

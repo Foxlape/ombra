@@ -313,6 +313,7 @@ const FieldFormEntry kFieldForms[] = {
     { "buffer.max_bytes",          FieldForm::Hidden },    // the age cap made it useless or harmful
     { "log.max_bytes",             FieldForm::Hidden },
     { "save.overlap_policy",       FieldForm::Hidden },
+    { "record.start_back",         FieldForm::Hidden },    // the Record card's Now / N s ago picker, on Home
 };
 
 }  // namespace
@@ -535,7 +536,13 @@ HomeScreen::HomeScreen(ScreenHost* host) : host_(host) {
     record_card_.from.on_change = [this](int i) {
         record_from_ = i;
         RefreshRecordTile();
-        if (host_) host_->RequestRepaint();
+        if (!host_) return;
+        host_->RequestRepaint();
+        // Remembered in config, so the next overlay and the Record hotkey start from it as well.
+        ombra::JsonValue patch = ombra::JsonValue::MakeObject();
+        patch.Set("record.start_back", ombra::JsonValue::MakeBool(i == 1));
+        record_from_picked_ = true;
+        host_->RequestSetConfigAsync(patch, [](std::optional<ombra::JsonValue>) {});
     };
     RefreshRecordTile();
 
@@ -553,7 +560,7 @@ namespace {
 // Under this much room left, the Record tile says so in the warning colour.
 constexpr double kLowSpaceSeconds = 10 * 60;
 // How far back the Record tile's "N s ago" starts, at most.
-constexpr int kRecordBackSeconds = 30;
+constexpr int kRecordBackSeconds = ombra::kRecordStartBackSeconds;
 
 // A replay length: "45 s", "2 min", "1 min 30 s".
 std::wstring LengthLabel(int s) {
@@ -812,6 +819,12 @@ void HomeScreen::UpdateState(const ombra::JsonValue* status_resp, const ombra::J
             }
             if (const auto* v = cfg->Find("hotkeys.toggle_record"); v && v->type == ombra::JsonValue::Type::String) {
                 record_card_.stop_keys = Utf8ToWide(v->str);
+            }
+            // The last pick, which the Record hotkey follows too. Not once picked here: each request
+            // has its own connection, so this config may predate that pick's write.
+            if (const auto* v = cfg->Find("record.start_back");
+                v && v->type == ombra::JsonValue::Type::Bool && !record_from_picked_) {
+                record_from_ = v->b ? 1 : 0;
             }
             if (const auto* v = cfg->Find("hotkeys.toggle_buffer"); v && v->type == ombra::JsonValue::Type::String) {
                 replay_card_.foot_keys = Utf8ToWide(v->str);
