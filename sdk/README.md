@@ -1,0 +1,236 @@
+# Ombra add-on SDK (draft)
+
+> **Draft.** Add-ons arrive with Ombra 0.3.0. Until then the API, the manifest and this guide may
+> still change, and there is no way yet to install your own add-on (see
+> [Trying your add-on](#trying-your-add-on)).
+
+An add-on is a program Ombra starts to do one job, for example "Motion blur..." on a clip. It
+runs only when the user asks. Installed but idle, it costs nothing: no process, no thread. It
+talks to Ombra through a connection Ombra hands it, and it can do only what its manifest asked
+for and the user approved at install.
+
+This folder holds:
+
+- `ombra.h`: everything a C++ add-on needs, in one header (C++17, Windows SDK only).
+- This guide, which also documents the wire protocol for add-ons written in other languages.
+
+`ombra.h` and this guide are MIT-licensed (`LICENSE`), so you can build them into an add-on
+under any licence you like. An add-on is a separate program that talks to Ombra over a pipe, not
+a part of Ombra. This isn't legal advice.
+
+## The package
+
+An add-on is a folder with `addon.json` and its files. Ombra installs it to
+`%LOCALAPPDATA%\Ombra\addons\<id>\<version>\`.
+
+```json
+{
+  "id": "mirror",
+  "name": "Mirror",
+  "version": "1.0.0",
+  "author": "You",
+  "description": "Flips a clip left to right.",
+  "api": 1,
+  "entry": "mirror.exe",
+  "scopes": ["clip_read", "clip_write", "progress"],
+  "triggers": ["clip_action"],
+  "clip_actions": [{ "id": "mirror", "title": "Mirror" }]
+}
+```
+
+| Field | |
+|---|---|
+| `id` | Lowercase letters and digits, in parts joined by single dots or hyphens; at most 40 characters. |
+| `name`, `author` | 1-64 bytes of visible UTF-8. |
+| `version` | `MAJOR.MINOR.PATCH`. |
+| `description` | Optional, at most 500 bytes. |
+| `api` | The lowest API version the add-on needs (`ombra::kApiVersion`). An Ombra too old for it skips the add-on. |
+| `entry` | The exe, as a path inside the folder. |
+| `scopes` | What it may ask Ombra for (below). |
+| `access` | `"confined"` (default) or `"full"` (below). |
+| `triggers` | What starts it. Today only `"clip_action"` does. |
+| `clip_actions` | With the `clip_action` trigger: the clip menu items, each an `id` and a `title`. |
+
+Ombra refuses a manifest with an unknown scope, trigger or access value instead of guessing.
+Fields it doesn't know are ignored.
+
+### Scopes
+
+| Scope | Allows |
+|---|---|
+| `clip_read` | Reading the clip the add-on was started for (`ReadClip`). |
+| `clip_write` | Writing one new clip beside it (`WriteClip`, `FinishClip`). |
+| `progress` | Showing progress on the clip while it works (`Progress`). |
+
+A frame pass needs both `clip_read` and `clip_write`.
+
+### Access
+
+A **confined** add-on runs in an AppContainer: it can't open the user's files, Ombra's pipe or
+the network. Ombra hands it what it needs as handles: the clip to read, the file to write, and
+GPU textures. Stay confined if you can; most clip work can.
+
+A **full** add-on runs with the user's rights. At install the user sees "full access to your
+files and network, like any program you install", with a stronger confirmation.
+
+## How a run goes
+
+1. The user picks your clip action. Ombra starts your entry exe below normal priority, in a job
+   that ends it with the run, without a console window (build a Windows-subsystem exe). The
+   command line carries `--ombra-pipe=<handle>`: an open, inherited connection.
+2. You say hello. The reply says why you were started: the action's id and the clip.
+3. You do the work through requests and report progress. The user can cancel at any time, which
+   ends your process at once. Whatever you were writing is deleted.
+4. You finish your clip, and Ombra lists it in Clips as `<clip> (<label>).mp4`. Then you exit.
+
+A run that crashes fails and isn't retried. Three crashes within a few minutes disable the
+add-on until the user turns it back on.
+
+## C++ with `ombra.h`
+
+Copy `ombra.h` into your project. A clip action that changes every frame on the GPU:
+
+```cpp
+#include "ombra.h"
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    ombra::Connection ombra;
+    ombra::Run run;
+    if (!ombra.Open() || !ombra.Hello(&run)) return 1;
+
+    ombra::FramePass pass;
+    if (!pass.Start(ombra, {"Mirrored"})) return 1;
+    // Create shaders, views and buffers on pass.Device() here. Run must begin within 10 s.
+
+    const bool ok = pass.Run([&](const ombra::Frame& f) {
+        if (f.index % 30 == 0) ombra.Progress(double(f.index) / pass.FrameCount());
+        // ...draw f.input, mirrored, into f.output...
+        return ombra::FrameAnswer::kHandBack;
+    });
+    return ok ? 0 : 1;
+}
+```
+
+Everything blocks, and nothing is thread-safe. Each call returns `false` (or null) on failure,
+and `ErrorCode()` / `ErrorMessage()` say why. Codes are stable: `not_allowed`, `busy`,
+`still_open`, `not_a_clip`, `failed`, `disconnected` and the others below.
+
+### Reading and writing a clip yourself
+
+If your add-on encodes its own file instead of using the frame pass:
+
+```cpp
+ombra::ClipInfo clip;
+if (!ombra.ReadClip(clip)) return 1;        // clip.file: read-only handle; codec, size, fps, duration
+HANDLE out = ombra.WriteClip("Trimmed");    // a new hidden file beside the clip
+// ...write an MP4 into out...
+CloseHandle(out);                           // finishing with it open is "still_open"
+CloseHandle(clip.file);
+std::string path;
+if (!ombra.FinishClip(&path)) return 1;     // checked to be a clip, then listed in Clips
+```
+
+A confined add-on can't open `clip.path` itself. Use the handle. `FinishClip` refuses (and
+deletes) a file that isn't a playable clip (`not_a_clip`). A run that ends without finishing
+leaves no file.
+
+### The frame pass
+
+Ombra decodes the clip on the GPU and hands you each frame. For each one you hand back a frame
+or nothing, and Ombra encodes what you hand back into the new clip, keeping the audio tracks and
+markers. You never touch a decoder or an encoder.
+
+- `pass.Start(ombra, {label, fps})` asks for the pass. `fps` is the new clip's frame rate, a
+  whole number no higher than the source's (0 means the source's). Start then creates a D3D11
+  device on the GPU that decodes the clip: `Device()`, `Context()`.
+- `Width()`, `Height()`, `SourceFps()`, `Fps()` (the new clip's) and `FrameCount()` (about how
+  many frames come) are known after Start.
+- `Run(on_frame, on_flush)` calls `on_frame` once per frame in order. `Frame::input` holds the
+  decoded frame and `Frame::output` is where to draw one to hand back. Both are
+  `Width() x Height()` `DXGI_FORMAT_B8G8R8A8_UNORM` textures that you can bind as shader
+  resources and render targets. They are yours **only during the call**: copy whatever you
+  need to keep (a blend window, say) into your own textures before returning. Views you create
+  on them once stay valid for the whole pass.
+- Answer `kHandBack` to encode what is in `output` now, `kSkip` to hand back nothing for this
+  frame, or `kStop` to end the pass and discard the clip.
+- **Timing.** Frames you hand back are laid end to end, `1 / Fps()` apart, starting from the
+  source time of the first one you hand back. Skip the first frames and the clip starts later,
+  with its audio. Hand back at most `Fps()` frames per second of source. Hand back more and
+  the video plays slower than the source and runs past its audio. Hand back none at all and the
+  pass fails.
+- After the last frame, `on_flush(output)` is called for frames you still hold (a centred
+  window, for example). It is called again after each `kHandBack`, at most `SourceFps()` times.
+  Answer `kSkip` when nothing is left.
+- When the encoder is done, Run lists the new clip in Clips (as `FinishClip` does) and returns
+  true. Don't call `FinishClip` yourself.
+- Ombra waits **10 seconds** for each answer. An add-on that takes longer fails the clip.
+
+Measured on an RTX 5060 Laptop GPU, a 10 s 1080p60 export took 2.1 s alone and 2.6 s through a
+pass that only paints each frame. That is about 0.9 ms per frame, including the add-on's start
+and its device. Most of it is the hand-over between processes, not pixels.
+
+## Other languages: the protocol
+
+Anything that can read and write a Windows pipe handle works. The connection carries
+newline-delimited JSON: one compact object per line, UTF-8. Each request has a `"type"` and an
+`"id"` (number or string) that the reply echoes, along with `"ok"`. A refusal is
+`"ok":false` with an `"error"` code and a `"message"`. Ignore fields you don't know, and skip
+lines with `"type":"event"` while you wait for a reply.
+
+```
+-> {"type":"hello","id":1,"api":1}
+<- {"type":"hello","id":1,"ok":true,"api":1,"engine":"0.3.0",
+    "run":{"trigger":"clip_action","action":"mirror","path":"C:\\...\\clip.mp4"}}
+```
+
+Handles in replies are Win32 handle values in your own process, as numbers. Close them when
+you're done with them.
+
+| Request (scope) | Fields | Reply |
+|---|---|---|
+| `clip_read` (clip_read) | none | `path`, `handle` (read only), `codec`, `width`, `height`, `fps`, `duration` (seconds), `audio_tracks` |
+| `clip_write` (clip_write) | `label`? (1-32 bytes; default the add-on's name) | `handle` (read and write, no delete or rename). `busy` if the run already writes one |
+| `clip_write_finish` (clip_write) | none | `path`. Errors: `still_open`, `not_a_clip`, `failed` |
+| `progress` (progress) | `fraction`? (0..1), `text`? (at most 128 bytes) | `{}` |
+| `frame_pass` (clip_read, clip_write) | `label`?, `fps`? | `handle`: a pipe to Ombra's exporter |
+
+A request outside your scopes is refused with `not_allowed`.
+
+### The frame pipe
+
+`frame_pass`'s handle is a second pipe with the same framing, where the exporter speaks first:
+
+```
+-> {"type":"open","adapter":"0000000000012345","width":1920,"height":1080,"fps":120,
+    "out_fps":60,"frames":7200,"input":1234,"output":1238}
+<- {"type":"open"}
+-> {"type":"frame","index":0,"time":0}
+<- {"type":"frame","output":true}
+   ... one answer per frame ...
+-> {"type":"end"}
+<- {"type":"end","output":false}
+-> {"type":"done"}        (or {"type":"error","message":"..."}), then it closes
+```
+
+- `adapter` is the GPU's LUID: 16 hex digits, high part first. Create your D3D11 device on that
+  adapter (`IDXGIFactory4::EnumAdapterByLuid`).
+- `input` and `output` are NT handles to two shared textures with keyed mutexes. Open them with
+  `ID3D11Device1::OpenSharedResource1`.
+- For each `frame`: `AcquireSync(1)` on input, use it, `ReleaseSync(0)`. To hand a frame back,
+  `AcquireSync(0)` on output, draw, `ReleaseSync(1)`, then answer `"output":true`. Otherwise
+  answer `false`.
+- After the last frame, `end` repeats while you answer `true`, at most `fps` times.
+- After `done`, close the frame pipe, then send `clip_write_finish` on the main connection. It
+  waits for the exporter to finish writing.
+- Closing the frame pipe early, any other answer, or no answer within 10 seconds fails the clip.
+
+## Trying your add-on
+
+Not possible yet: Ombra installs only through its own approval step, and there is no way yet
+to point it at your folder. That is planned for before 0.3.0.
+
+## Versions
+
+`api` is 1. Adding fields, requests or events keeps the version, so ignore what you don't know.
+Only a breaking change raises it, and an add-on whose `api` is newer than the Ombra it meets is
+not started.
