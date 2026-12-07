@@ -47,6 +47,8 @@ public:
     // The server end of its connection (overlapped, already connected). Whoever serves it takes
     // it: TakePipe leaves this object without one.
     HANDLE TakePipe();
+    // Ends the process (and anything it started) with `exit_code`, keeping the handles.
+    void Terminate(UINT exit_code) const;
     // Ends the process now (the job's TerminateJobObject), then closes everything.
     void Close();
 

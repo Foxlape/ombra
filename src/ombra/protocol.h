@@ -126,6 +126,28 @@
 //                      A connection more than kMaxQueuedEvents behind, or one whose events can't
 //                      be written within 5 s, is closed (catch up with status after reconnecting).
 //
+// Add-ons (addon_host.h) speak this API over the connection Ombra hands them; their hello reply
+// adds "run":{"trigger":"clip_action", "action":string, "path"?:string (with clip_read)}. Each
+// request below is an add-on's alone, under the scope named; anything not listed in pipe.cpp's
+// AddonRefusal is refused (not_allowed). "handle" is a Win32 handle in the add-on's own process,
+// as a number, synchronous; the add-on closes it.
+//
+//   clip_read       -> {}                                     (scope clip_read)
+//                   <- {"path":string, "handle":number (read only), "codec":string, "width":number,
+//                       "height":number, "fps":number, "duration":number (seconds),
+//                       "audio_tracks":[string]}   the clip it was started for, nothing else
+//   clip_write      -> {"label"?:string (1-32 bytes; default the add-on's name)}  (scope clip_write)
+//                   <- {"handle":number (read and write; no delete or rename)}
+//                      A new hidden file beside the clip, one per run. Errors: busy (one already).
+//   clip_write_finish -> {}                                   (scope clip_write)
+//                   <- {"path":string}   "<clip> (<label>).mp4" beside the clip, listed in Clips.
+//                      Close the handle first. Errors: still_open (a handle with write access is
+//                      open: close it and ask again), not_a_clip (the file is deleted), failed.
+//                      A run that ends without finishing leaves no file.
+//   progress        -> {"fraction"?:number (0..1), "text"?:string (at most 128 bytes)}  (scope progress)
+//                   <- {}   what the run's progress shows; the user may cancel it, which ends the
+//                       add-on's process at once
+//
 // Internal (ombra-ui only): {"type":"hello","id":1,"v":kProtocolVersion}, accepted only from
 // ombra-ui.exe beside the engine (PipeServer's internal gate), so apps can't reach set_config,
 // shutdown or update_install around the public API. Exact version match: both ship together.
@@ -221,6 +243,16 @@
 //                      One entry per recording source (audio.sources after filtering), by id.
 //                      A configured source missing here isn't recording (disabled, or staged
 //                      and not yet saved).
+//
+//   addon_run       -> {"addon":string, "action":string, "path":string}
+//                   <- {"ok":true} | {"ok":false, "error":string}
+//                      Starts an allowed add-on's clip action on a clip inside output.root.
+//   addon_runs      -> {}
+//                   <- {"ok":true, "runs":[{"addon", "name", "action", "path", "fraction":number|null,
+//                       "text":string}]}
+//   addon_cancel    -> {"addon":string}
+//                   <- {"ok":true} | {"ok":false, "error":string}
+//                      Ends that add-on's run at once; what it was writing is deleted.
 //
 //   shutdown        -> {}
 //                   <- {"ok":true} | {"ok":false, "error":string}

@@ -494,6 +494,12 @@ struct PipeRequest {
     JsonValue OnUpdateCheck();
     JsonValue OnUploadSoon();
     JsonValue OnAddonRun();
+    JsonValue OnAddonRuns();
+    JsonValue OnAddonCancel();
+    JsonValue OnApiClipRead();
+    JsonValue OnApiClipWrite();
+    JsonValue OnApiClipWriteFinish();
+    JsonValue OnApiProgress();
     JsonValue OnUpdateInstall();
 };
 
@@ -1600,6 +1606,56 @@ JsonValue PipeRequest::OnAddonRun() {
     return InternalResult(started, started ? nullptr : error.c_str());
 }
 
+JsonValue PipeRequest::OnAddonRuns() {
+    JsonValue resp = JsonValue::MakeObject();
+    JsonValue runs = JsonValue::MakeArray();
+    if (api && api->addons) {
+        for (const AddonRunInfo& r : api->addons->Runs()) {
+            JsonValue run = JsonValue::MakeObject();
+            run.Set("addon", JsonValue::MakeStr(r.id));
+            run.Set("name", JsonValue::MakeStr(r.name));
+            run.Set("action", JsonValue::MakeStr(r.action));
+            run.Set("path", JsonValue::MakeStr(NarrowUtf8(r.clip)));
+            run.Set("fraction", r.fraction < 0 ? JsonValue() : JsonValue::MakeNum(r.fraction));
+            run.Set("text", JsonValue::MakeStr(r.text));
+            runs.arr.push_back(std::move(run));
+        }
+    }
+    resp.Set("ok", JsonValue::MakeBool(true));
+    resp.Set("runs", std::move(runs));
+    return resp;
+}
+
+JsonValue PipeRequest::OnAddonCancel() {
+    if (!api || !api->addons) return InternalResult(false, "this engine runs no add-ons");
+    const JsonValue* addon = req.Find("addon");
+    if (!addon || addon->type != JsonValue::Type::String) return InternalResult(false, "expected {\"addon\"}");
+    const bool cancelled = api->addons->Cancel(addon->str);
+    return InternalResult(cancelled, cancelled ? nullptr : "that add-on isn't running");
+}
+
+// An add-on's requests about the run it was started for. The scope was checked by the transport
+// (pipe.cpp AddonRefusal); an app has no run.
+JsonValue PipeRequest::OnApiClipRead() {
+    if (!api || !api->addons || !caller || !caller->addon_run_id) return ApiError("not_allowed", "only an add-on has a clip");
+    return api->addons->ClipRead(caller->addon_run_id, req);
+}
+
+JsonValue PipeRequest::OnApiClipWrite() {
+    if (!api || !api->addons || !caller || !caller->addon_run_id) return ApiError("not_allowed", "only an add-on has a clip");
+    return api->addons->ClipWrite(caller->addon_run_id, req);
+}
+
+JsonValue PipeRequest::OnApiClipWriteFinish() {
+    if (!api || !api->addons || !caller || !caller->addon_run_id) return ApiError("not_allowed", "only an add-on has a clip");
+    return api->addons->ClipWriteFinish(caller->addon_run_id, req);
+}
+
+JsonValue PipeRequest::OnApiProgress() {
+    if (!api || !api->addons || !caller || !caller->addon_run_id) return ApiError("not_allowed", "only an add-on has a run");
+    return api->addons->Progress(caller->addon_run_id, req);
+}
+
 JsonValue PipeRequest::OnPreviewConfig() {
     const JsonValue* patch_v = req.Find("config");
     if (!patch_v || patch_v->type != JsonValue::Type::Object) {
@@ -1948,6 +2004,8 @@ constexpr PipeCommand kPipeCommands[] = {
     {"update_install",            false, &PipeRequest::OnUpdateInstall},
     {"upload_soon",               false, &PipeRequest::OnUploadSoon},
     {"addon_run",                 false, &PipeRequest::OnAddonRun},  // a launch: hashes the entry
+    {"addon_runs",                false, &PipeRequest::OnAddonRuns},
+    {"addon_cancel",              false, &PipeRequest::OnAddonCancel},
 };
 
 // The public API (protocol.h): its own names and shapes, a compatibility promise once released.
@@ -1959,6 +2017,11 @@ constexpr PipeCommand kApiCommands[] = {
     {"record_stop",  false, &PipeRequest::OnApiRecordStop},   // waits for the files
     {"replay", false, &PipeRequest::OnApiReplay},  // as set_armed: the controller serializes it
     {"exit",   false, &PipeRequest::OnApiExit},    // as shutdown
+    // An add-on's own (addon_host.h), each run's lock: a clip check reads the file.
+    {"clip_read",         false, &PipeRequest::OnApiClipRead},
+    {"clip_write",        false, &PipeRequest::OnApiClipWrite},
+    {"clip_write_finish", false, &PipeRequest::OnApiClipWriteFinish},
+    {"progress",          false, &PipeRequest::OnApiProgress},
 };
 
 }  // namespace

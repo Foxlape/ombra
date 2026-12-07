@@ -10,6 +10,11 @@
 // than was allowed, doesn't start. It is granted the scopes its manifest asks for (never one it
 // stopped declaring). An add-on that crashes kAddonStrikes times within kAddonStrikeWindowMs is
 // turned off (saved with its approval) until it is allowed again.
+//
+// A clip action runs on one clip inside the clips folder, held busy for the run (ClipBusyLock). A
+// confined add-on can't open it by path: clip_read hands it a read-only handle, clip_write a handle
+// to a hidden file beside it (DerivedClip) that becomes a clip only when finished and readable;
+// whatever a run leaves unfinished is deleted. Cancel ends the process (kAddonCancelledExit).
 #pragma once
 
 #include "ombra/addon_manifest.h"
@@ -31,6 +36,8 @@ namespace ombra {
 inline constexpr int       kAddonStrikes        = 3;
 inline constexpr ULONGLONG kAddonStrikeWindowMs = 5 * 60 * 1000;
 inline constexpr size_t    kMaxRunningAddons    = 4;  // at once, one run per add-on
+inline constexpr size_t    kAddonLabelMaxBytes  = 32;   // clip_write's "label"
+inline constexpr size_t    kAddonProgressTextMaxBytes = 128;
 
 struct AddonApproval {
     std::string id;
@@ -60,7 +67,22 @@ struct AddonRunEnd {
     DWORD exit_code = 0;
     bool  crashed   = false;  // AddonExitIsCrash: a strike
     bool  disabled  = false;  // that strike turned it off
+    bool  cancelled = false;  // the user ended it (Cancel): never a strike
+    std::wstring written;     // the clip it made (clip_write), if it finished one
 };
+
+// A run in progress, as the overlay shows it.
+struct AddonRunInfo {
+    std::string  id;
+    std::string  name;
+    std::string  action;
+    std::wstring clip;
+    double       fraction = -1;  // 0..1 from its last `progress`, -1 when it gave none
+    std::string  text;           // from its last `progress`
+};
+
+// The exit code of a run the user cancelled.
+inline constexpr DWORD kAddonCancelledExit = ERROR_CANCELLED;
 
 class AddonHost {
 public:
@@ -68,8 +90,11 @@ public:
     using Serve = std::function<bool(HANDLE pipe, PipeCaller caller)>;
     // A run ended (on a thread-pool thread). Not called for runs ended by Stop.
     using OnEnd = std::function<void(const std::string& id, const AddonRunEnd& end)>;
+    // The clips folder (output.root resolved), read at each start: a clip action runs only on a
+    // file inside it.
+    using ClipsRoot = std::function<std::wstring()>;
 
-    explicit AddonHost(Serve serve, OnEnd on_end = nullptr);
+    AddonHost(Serve serve, ClipsRoot clips_root, OnEnd on_end = nullptr);
     ~AddonHost();  // Stop()
     AddonHost(const AddonHost&)            = delete;
     AddonHost& operator=(const AddonHost&) = delete;
@@ -84,18 +109,40 @@ public:
                        std::string& error);
 
     size_t Running() const;
+    std::vector<AddonRunInfo> Runs() const;
+    // Ends add-on `id`'s run at once; what it was writing is deleted. False when it isn't running.
+    bool Cancel(const std::string& id);
     // Ends every running add-on and waits until none of its callbacks run. Further runs are refused.
     void Stop();
 
+    // A run's requests over its connection (PipeCaller::addon_run_id), as the reply's fields:
+    // "ok" false with "error" and "message" when refused. The scope each needs is checked before
+    // (pipe.cpp AddonRefusal).
+    // clip_read: the clip's path and facts, and a read-only handle to it in the add-on's process.
+    JsonValue ClipRead(uint64_t run_id, const JsonValue& req);
+    // clip_write {"label"}: a handle to a new file it writes the derived clip into (DerivedClip).
+    JsonValue ClipWrite(uint64_t run_id, const JsonValue& req);
+    // clip_write_finish: that file becomes a clip beside the source; its path.
+    JsonValue ClipWriteFinish(uint64_t run_id, const JsonValue& req);
+    // progress {"fraction", "text"}: what the run's toast shows.
+    JsonValue Progress(uint64_t run_id, const JsonValue& req);
+
 private:
     struct Run;
+    struct RunState;
     static void CALLBACK OnProcessExit(PTP_CALLBACK_INSTANCE, void* context, PTP_WAIT, TP_WAIT_RESULT);
     void Exited(Run* run);
     // Counts a crash of `id`; true when that turned it off.
     bool Strike(const std::string& id);
+    std::shared_ptr<RunState> StateOf(uint64_t run_id) const;
+    // Ends a run's requests: deletes an unfinished clip, lets go of its source.
+    static std::wstring EndState(RunState& state);
 
     Serve                                         serve_;
+    ClipsRoot                                     clips_root_;
     OnEnd                                         on_end_;
+    uint64_t                                      next_run_id_ = 1;
+    std::map<uint64_t, std::shared_ptr<RunState>> states_;  // by run id, from before its connection is served
     mutable std::mutex                            mutex_;
     std::condition_variable                       ended_;       // ending_ or starting_ dropped
     int                                           ending_ = 0;  // exits being reported (Exited)

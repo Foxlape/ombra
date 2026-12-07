@@ -29,8 +29,12 @@ public:
     ClipBusyLock(const ClipBusyLock&) = delete;
     ClipBusyLock& operator=(const ClipBusyLock&) = delete;
 
+    // This lock made the clip busy: no other was held (a ClipBusy check and the lock in one step).
+    bool Alone() const { return alone_; }
+
 private:
     HANDLE mutex_ = nullptr;
+    bool   alone_ = false;
 };
 
 // Whether some process holds a ClipBusyLock on `clip`.

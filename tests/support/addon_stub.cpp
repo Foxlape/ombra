@@ -11,12 +11,25 @@
 //   wait                            reads until the connection closes, then exits 0
 //   hello <action> <clip path>      says hello and exits 0 if the reply's "run" is that clip
 //                                   action on that clip, 3 if it names another, 4 if no good reply
+// The rest say hello first (4 when that fails) and exit 0 when all went as described, else the
+// step's number (10 and up):
+//   read                            clip_read: reads "ftyp" through the handle; the path itself
+//                                   won't open
+//   refused <type>                  <type> is refused with not_allowed
+//   write <label>                   clip_write: can't unhide or delete the file; copies its clip
+//                                   through the handles; finishing with
+//                                   the handle open is still_open; finishing after closing it works
+//   junk                            clip_write of something that isn't a clip: finishing is
+//                                   not_a_clip
+//   abandon                         clip_write: writes its clip in, then exits without finishing
+//   progress                        progress 0.5 "Blurring", then as wait
 // Windows subsystem, so it never opens a console window.
 
 #include "ombra/json.h"
 
 #include <windows.h>
 
+#include <cstring>
 #include <cwchar>
 #include <string>
 
@@ -76,6 +89,135 @@ DWORD OpenError(const std::wstring& path, DWORD access) {
     return 0;
 }
 
+std::string g_pending;
+int         g_next_id = 2;  // the hello is 1
+
+// Sends {"type":type, "id", ...fields} and returns the reply (null when the connection broke).
+ombra::JsonValue Request(const std::string& type, ombra::JsonValue fields = ombra::JsonValue::MakeObject()) {
+    fields.Set("type", ombra::JsonValue::MakeStr(type));
+    fields.Set("id", ombra::JsonValue::MakeNum(g_next_id++));
+    std::string line;
+    if (!WriteLine(ombra::WriteJsonCompact(fields)) || !ReadLine(g_pending, line)) return {};
+    try {
+        return ombra::ParseJson(line);
+    } catch (const std::string&) {
+        return {};
+    }
+}
+
+bool Ok(const ombra::JsonValue& reply) {
+    const ombra::JsonValue* ok = reply.Find("ok");
+    return !ok || ok->type != ombra::JsonValue::Type::Bool || ok->b;
+}
+
+std::string ErrorOf(const ombra::JsonValue& reply) {
+    const ombra::JsonValue* e = reply.Find("error");
+    return e && e->type == ombra::JsonValue::Type::String ? e->str : std::string();
+}
+
+HANDLE HandleOf(const ombra::JsonValue& reply) {
+    const ombra::JsonValue* h = reply.Find("handle");
+    if (!h || h->type != ombra::JsonValue::Type::Number) return nullptr;
+    return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(h->num));
+}
+
+// Copies all of `from` (from its start) into `to`.
+bool Copy(HANDLE from, HANDLE to) {
+    SetFilePointer(from, 0, nullptr, FILE_BEGIN);
+    char  buf[64 * 1024];
+    DWORD got = 0;
+    while (ReadFile(from, buf, sizeof(buf), &got, nullptr) && got) {
+        DWORD wrote = 0;
+        if (!WriteFile(to, buf, got, &wrote, nullptr) || wrote != got) return false;
+    }
+    return true;
+}
+
+int Hello() {
+    std::string line;
+    if (!WriteLine(R"({"type":"hello","api":1,"id":1})") || !ReadLine(g_pending, line)) return 4;
+    return line.find("\"ok\":true") == std::string::npos ? 4 : 0;
+}
+
+// Opens the clip it was handed, read only; null on any failure.
+HANDLE ReadClip(std::wstring* path = nullptr) {
+    const ombra::JsonValue read = Request("clip_read");
+    if (!Ok(read)) return nullptr;
+    if (path) {
+        const ombra::JsonValue* p = read.Find("path");
+        if (!p || p->type != ombra::JsonValue::Type::String) return nullptr;
+        const int n = MultiByteToWideChar(CP_UTF8, 0, p->str.c_str(), -1, nullptr, 0);
+        path->assign(n, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, p->str.c_str(), -1, path->data(), n);
+        path->pop_back();
+    }
+    return HandleOf(read);
+}
+
+HANDLE WriteClip(const std::wstring& label) {
+    ombra::JsonValue fields = ombra::JsonValue::MakeObject();
+    if (!label.empty()) {
+        std::string s(WideCharToMultiByte(CP_UTF8, 0, label.c_str(), -1, nullptr, 0, nullptr, nullptr), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, label.c_str(), -1, s.data(), static_cast<int>(s.size()), nullptr, nullptr);
+        s.pop_back();
+        fields.Set("label", ombra::JsonValue::MakeStr(s));
+    }
+    const ombra::JsonValue reply = Request("clip_write", std::move(fields));
+    return Ok(reply) ? HandleOf(reply) : nullptr;
+}
+
+int ClipMode(const std::wstring& mode, const std::wstring& arg) {
+    if (const int hello = Hello()) return hello;
+    if (mode == L"refused") {
+        std::string type;  // ASCII request names
+        for (const wchar_t c : arg) type += static_cast<char>(c);
+        const ombra::JsonValue reply = Request(type);
+        return !Ok(reply) && ErrorOf(reply) == "not_allowed" ? 0 : 10;
+    }
+    if (mode == L"progress") {
+        ombra::JsonValue fields = ombra::JsonValue::MakeObject();
+        fields.Set("fraction", ombra::JsonValue::MakeNum(0.5));
+        fields.Set("text", ombra::JsonValue::MakeStr("Blurring"));
+        if (!Ok(Request("progress", std::move(fields)))) return 10;
+        std::string line;
+        while (ReadLine(g_pending, line)) {
+        }
+        return 0;
+    }
+    std::wstring path;
+    const HANDLE clip = ReadClip(&path);
+    if (!clip) return 10;
+    if (mode == L"read") {
+        char  head[8]{};
+        DWORD got = 0;
+        if (!ReadFile(clip, head, sizeof(head), &got, nullptr) || got != 8 || std::memcmp(head + 4, "ftyp", 4) != 0)
+            return 11;
+        CloseHandle(clip);
+        return OpenError(path, GENERIC_READ) == ERROR_ACCESS_DENIED ? 0 : 12;
+    }
+    const HANDLE out = WriteClip(mode == L"write" ? arg : std::wstring());
+    if (!out) return 13;
+    if (mode == L"junk") {
+        DWORD wrote = 0;
+        WriteFile(out, "not a clip", 10, &wrote, nullptr);
+        CloseHandle(out);
+        const ombra::JsonValue finish = Request("clip_write_finish");
+        return !Ok(finish) && ErrorOf(finish) == "not_a_clip" ? 0 : 14;
+    }
+    FILE_BASIC_INFO basic{};
+    basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+    if (SetFileInformationByHandle(out, FileBasicInfo, &basic, sizeof(basic))) return 18;  // unhid it
+    FILE_DISPOSITION_INFO gone{TRUE};
+    if (SetFileInformationByHandle(out, FileDispositionInfo, &gone, sizeof(gone))) return 19;  // deleted it
+    if (!Copy(clip, out)) return 15;
+    CloseHandle(clip);
+    if (mode == L"abandon") return 0;
+    const ombra::JsonValue early = Request("clip_write_finish");
+    if (Ok(early) || ErrorOf(early) != "still_open") return 16;
+    CloseHandle(out);
+    return Ok(Request("clip_write_finish")) ? 0 : 17;
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdline, int) {
@@ -106,6 +248,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdline, int) {
     }
 
     if (mode == L"exit") return 0;
+    if (mode == L"read" || mode == L"refused" || mode == L"write" || mode == L"junk" || mode == L"abandon" ||
+        mode == L"progress")
+        return ClipMode(mode, lines[1]);
 
     std::string pending, line;
     if (mode == L"hello") {

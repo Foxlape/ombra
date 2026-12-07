@@ -113,7 +113,10 @@ bool ReplaceWithEdited(const std::wstring& src, const std::wstring& edited) {
     return false;
 }
 
-ClipBusyLock::ClipBusyLock(const std::wstring& clip) : mutex_(CreateMutexW(nullptr, FALSE, LockName(clip).c_str())) {}
+ClipBusyLock::ClipBusyLock(const std::wstring& clip) {
+    mutex_ = CreateMutexW(nullptr, FALSE, LockName(clip).c_str());
+    alone_ = mutex_ && GetLastError() != ERROR_ALREADY_EXISTS;
+}
 
 ClipBusyLock::~ClipBusyLock() {
     if (mutex_) CloseHandle(mutex_);

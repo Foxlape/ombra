@@ -1636,9 +1636,9 @@ int RunEngine(int argc, wchar_t** argv) {
             },
             nullptr, &events);
         // Installed add-ons cost nothing until one runs: no thread, no handle (addon_host.h).
-        addon_host = std::make_unique<AddonHost>([server = pipe_server.get()](HANDLE pipe, PipeCaller caller) {
-            return server->ServeAddon(pipe, std::move(caller));
-        });
+        addon_host = std::make_unique<AddonHost>(
+            [server = pipe_server.get()](HANDLE pipe, PipeCaller caller) { return server->ServeAddon(pipe, std::move(caller)); },
+            [&cfg] { return ResolveOutputRoot(ReadLiveConfig(cfg, [](const Config& c) { return c.output_root; })); });
         addon_host->Scan();
         pipe_api.addons = addon_host.get();
         // A failed Start() here means another ombra.exe instance already owns the pipe's single-

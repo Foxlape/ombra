@@ -448,13 +448,24 @@ TEST_CASE("engine pipe: addon_run goes to the add-on host, internal only") {
     run.Set("path", JsonValue::MakeStr("C:\\clips\\a.mp4"));
     CHECK(rig.Request("addon_run", run).Find("error")->str == "this engine runs no add-ons");
 
-    AddonHost host([](HANDLE pipe, PipeCaller) { CloseHandle(pipe); return false; });
+    AddonHost host([](HANDLE pipe, PipeCaller) { CloseHandle(pipe); return false; }, [] { return std::wstring(); });
     rig.api.addons = &host;
     const JsonValue refused = rig.Request("addon_run", run);
     CHECK(IsBool(refused.Find("ok"), false));
     CHECK(refused.Find("error")->str == "that add-on isn't installed");
     CHECK(rig.Request("addon_run").Find("error")->str == "expected {\"addon\", \"action\", \"path\"} strings");
     CHECK(IsBool(rig.ApiRequest("addon_run", run).Find("ok"), false));
+
+    // Runs and cancelling are the overlay's; an app has no clip of its own to read or write.
+    CHECK(rig.Request("addon_runs").Find("runs")->arr.empty());
+    JsonValue cancel = JsonValue::MakeObject();
+    cancel.Set("addon", JsonValue::MakeStr("not-running"));
+    CHECK(rig.Request("addon_cancel", cancel).Find("error")->str == "that add-on isn't running");
+    CHECK(IsBool(rig.ApiRequest("addon_cancel", cancel).Find("ok"), false));
+    for (const char* type : {"clip_read", "clip_write", "clip_write_finish", "progress"}) {
+        CAPTURE(type);
+        CHECK(rig.ApiRequest(type).Find("error")->str == "not_allowed");
+    }
 }
 
 // Turning replay off discards the user's buffer: only Ombra's command line may, and every change

@@ -2,11 +2,15 @@
 
 #include <doctest/doctest.h>
 
+#include "support/h264_fixture.h"
 #include "support/test_env.h"
 
 #include "ombra/addon_host.h"
 #include "ombra/addon_launch.h"
 #include "ombra/addon_manifest.h"
+#include "ombra/clip_file.h"
+#include "ombra/derived_clip.h"
+#include "ombra/mux.h"
 #include "ombra/paths.h"
 #include "ombra/pipe.h"
 #include "ombra/util.h"
@@ -330,15 +334,29 @@ namespace {
 
 constexpr char kClipActionTriggers[] =
     R"("triggers":["clip_action"],"clip_actions":[{"id":"blur","title":"Blur"}],"scopes":["observe"])";
+// The same, granted every clip scope.
+constexpr char kClipTools[] =
+    R"("triggers":["clip_action"],"clip_actions":[{"id":"blur","title":"Blur"}],"scopes":["clip_read","clip_write","progress"])";
 
 // A real pipe server serving the host's add-ons, and every run's end.
 struct HostRig {
+    std::wstring root = TestRoot();  // the clips folder
+    // An add-on's requests go to the host as engine_pipe.cpp sends them; the rest answer {}.
     PipeServer server{[](const JsonValue&) { return JsonValue::MakeObject(); },
-                      [](const JsonValue&, const PipeCaller&) { return JsonValue::MakeObject(); }};
+                      [this](const JsonValue& req, const PipeCaller& caller) {
+                          const JsonValue*   type = req.Find("type");
+                          const std::string  t    = type ? type->str : std::string();
+                          if (t == "clip_read") return host.ClipRead(caller.addon_run_id, req);
+                          if (t == "clip_write") return host.ClipWrite(caller.addon_run_id, req);
+                          if (t == "clip_write_finish") return host.ClipWriteFinish(caller.addon_run_id, req);
+                          if (t == "progress") return host.Progress(caller.addon_run_id, req);
+                          return JsonValue::MakeObject();
+                      }};
     std::mutex               mutex;
     std::vector<std::string> ended_ids;
     std::vector<AddonRunEnd> ends;
     AddonHost                host{[this](HANDLE pipe, PipeCaller caller) { return server.ServeAddon(pipe, std::move(caller)); },
+                   [this] { return root; },
                    [this](const std::string& id, const AddonRunEnd& end) {
                        std::lock_guard<std::mutex> lock(mutex);
                        ended_ids.push_back(id);
@@ -365,9 +383,13 @@ struct HostRig {
     }
 };
 
-std::wstring AClip() {
-    const std::wstring clip = TestOutputPath(L"addons-clip.mp4");
-    WriteText(clip, "not really a clip");
+// A real clip in the clips folder (the test root): the fixture's video, no audio.
+std::wstring AClip(const std::wstring& name = L"addons-clip.mp4") {
+    const std::wstring clip = TestOutputPath(name);
+    const H264Fixture& fx   = StandardFixture();
+    std::vector<MuxAu> aus;
+    for (size_t i = 0; i < fx.aus.size(); ++i) aus.push_back({fx.aus[i].annexb, fx.aus[i].idr, i});
+    REQUIRE(MuxWriteMp4(clip, fx.sps_pps, fx.width, fx.height, fx.fps, aus));
     return clip;
 }
 
@@ -399,7 +421,7 @@ TEST_CASE("addons host: an allowed clip action starts confined and hears its cli
     const ContainerCleanup cleanup{"stub-hello"};
     const std::wstring     clip  = AClip();
     const InstalledAddon   addon = InstallStub("stub-hello", "hello\nblur\n" + NarrowUtf8(clip) + "\n", false,
-                                               kClipActionTriggers);
+                                               kClipTools);
     HostRig rig;
     rig.host.Scan();
     std::string error;
@@ -479,7 +501,7 @@ TEST_CASE("addons host: three crashes turn an add-on off, and it stays off for a
         CHECK(error == "this add-on was turned off after it crashed repeatedly");
 
         // The approvals file outlives the host (HostRig's start would clear it).
-        AddonHost fresh([](HANDLE pipe, PipeCaller) { CloseHandle(pipe); return false; });
+        AddonHost fresh([](HANDLE pipe, PipeCaller) { CloseHandle(pipe); return false; }, [] { return TestRoot(); });
         fresh.Scan();
         CHECK_FALSE(fresh.RunClipAction("stub-crashy", "blur", clip, error));
         CHECK(error == "this add-on was turned off after it crashed repeatedly");
@@ -546,7 +568,7 @@ TEST_CASE("addons host: installed add-ons cost no thread and no handle until one
     GetProcessHandleCount(GetCurrentProcess(), &handles_before);
     const size_t threads_before = ThreadsOfThisProcess();
     {
-        AddonHost host([](HANDLE pipe, PipeCaller) { CloseHandle(pipe); return false; });
+        AddonHost host([](HANDLE pipe, PipeCaller) { CloseHandle(pipe); return false; }, [] { return TestRoot(); });
         host.Scan();
         REQUIRE(host.Installed().size() >= 1);
         DWORD handles = 0;
@@ -555,6 +577,158 @@ TEST_CASE("addons host: installed add-ons cost no thread and no handle until one
         CHECK(ThreadsOfThisProcess() == threads_before);
     }
     fs::remove(AddonApprovalsPath());
+}
+
+namespace {
+
+// Unfinished derived clips (DerivedClip's hidden temp files) left in the clips folder.
+size_t PartFiles() {
+    size_t n = 0;
+    for (const fs::directory_entry& e : fs::directory_iterator(TestRoot()))
+        if (e.path().extension() == kDerivedClipPartExt) ++n;
+    return n;
+}
+
+// Starts allowed add-on `id` on `clip` and returns its end (the n-th of the rig).
+std::optional<AddonRunEnd> RunToEnd(HostRig& rig, const InstalledAddon& addon, const std::wstring& clip, size_t n) {
+    std::string error;
+    REQUIRE(ApproveAddon(addon, error));
+    rig.host.Scan();
+    REQUIRE_MESSAGE(rig.host.RunClipAction(addon.manifest.id, "blur", clip, error), error);
+    return rig.End(n);
+}
+
+}  // namespace
+
+TEST_CASE("addons host: a clip action runs only on a clip inside the clips folder") {
+    const ContainerCleanup cleanup{"stub-where"};
+    const InstalledAddon   addon = InstallStub("stub-where", "exit\n", false, kClipTools);
+    HostRig rig;
+    std::string error;
+    REQUIRE(ApproveAddon(addon, error));
+    rig.host.Scan();
+
+    const std::wstring sibling = TestOutputPath(L"addons-clips-other\\a.mp4");
+    fs::create_directories(fs::path(sibling).parent_path());
+    fs::copy_file(AClip(), sibling, fs::copy_options::overwrite_existing);
+    rig.root = TestOutputPath(L"addons-clips");  // a prefix of the sibling's folder, not its parent
+    fs::create_directories(rig.root);
+    CHECK_FALSE(rig.host.RunClipAction("stub-where", "blur", sibling, error));
+    CHECK(error == "that file isn't in Ombra's clips folder");
+
+    rig.root = TestRoot();
+    const std::wstring text = TestOutputPath(L"addons-not-a-clip.mp4");
+    WriteText(text, "not really a clip");
+    CHECK_FALSE(rig.host.RunClipAction("stub-where", "blur", text, error));
+    CHECK(error == "that file isn't a clip Ombra can read");
+    CHECK_MESSAGE(rig.host.RunClipAction("stub-where", "blur", sibling, error), error);
+    REQUIRE(rig.End(0));
+}
+
+TEST_CASE("addons host: a confined add-on reads its clip through the handle Ombra gives it") {
+    const ContainerCleanup cleanup{"stub-read"};
+    const InstalledAddon   addon = InstallStub("stub-read", "read\n", false, kClipTools);
+    HostRig rig;
+    const std::optional<AddonRunEnd> end = RunToEnd(rig, addon, AClip(L"addons-read.mp4"), 0);
+    REQUIRE(end);
+    CHECK(end->exit_code == 0);  // 11: the handle didn't read, 12: the path opened
+}
+
+TEST_CASE("addons host: each clip request needs its scope") {
+    const ContainerCleanup cleanup{"stub-refused"};
+    InstalledAddon addon = InstallStub("stub-refused", "refused\nclip_read\n", false, kClipActionTriggers);
+    HostRig rig;
+    const std::wstring clip = AClip(L"addons-refused.mp4");
+    size_t n = 0;
+    for (const char* type : {"clip_read", "clip_write", "clip_write_finish", "progress"}) {
+        CAPTURE(type);
+        WriteText(fs::path(addon.dir) / "stub.txt", std::string("refused\n") + type + "\n");
+        const std::optional<AddonRunEnd> end = RunToEnd(rig, addon, clip, n++);
+        REQUIRE(end);
+        CHECK(end->exit_code == 0);
+    }
+}
+
+TEST_CASE("addons host: a derived clip appears beside its source only once finished and valid") {
+    const ContainerCleanup cleanup{"stub-write"};
+    const std::wstring     clip  = AClip(L"addons-write.mp4");
+    const InstalledAddon   addon = InstallStub("stub-write", "write\nBlur\n", false, kClipTools);
+    HostRig rig;
+    for (size_t i = 0; i < 2; ++i) {
+        CAPTURE(i);
+        const std::optional<AddonRunEnd> end = RunToEnd(rig, addon, clip, i);
+        REQUIRE(end);
+        CHECK(end->exit_code == 0);  // 16: finishing with the handle open worked, 17: finishing failed
+        const std::wstring expected = TestOutputPath(i == 0 ? L"addons-write (Blur).mp4" : L"addons-write (Blur 2).mp4");
+        REQUIRE(!end->written.empty());
+        CHECK(fs::equivalent(end->written, expected));
+        ClipInfo info;
+        CHECK(ReadClipInfo(expected, info));
+        CHECK((GetFileAttributesW(expected.c_str()) & FILE_ATTRIBUTE_HIDDEN) == 0);
+    }
+    CHECK(PartFiles() == 0);
+}
+
+TEST_CASE("addons host: what isn't a clip, or isn't finished, is deleted") {
+    const ContainerCleanup cleanup{"stub-junk"};
+    const std::wstring     clip  = AClip(L"addons-junk.mp4");
+    InstalledAddon         addon = InstallStub("stub-junk", "junk\n", false, kClipTools);
+    HostRig rig;
+    std::optional<AddonRunEnd> end = RunToEnd(rig, addon, clip, 0);
+    REQUIRE(end);
+    CHECK(end->exit_code == 0);  // 14: finishing didn't say not_a_clip
+    CHECK(end->written.empty());
+
+    WriteText(fs::path(addon.dir) / "stub.txt", "abandon\n");
+    end = RunToEnd(rig, addon, clip, 1);
+    REQUIRE(end);
+    CHECK(end->exit_code == 0);
+    CHECK(end->written.empty());
+
+    CHECK_FALSE(fs::exists(TestOutputPath(L"addons-junk (Stub).mp4")));
+    CHECK(PartFiles() == 0);
+}
+
+TEST_CASE("addons host: a run shows its progress, holds its clip, and cancelling it is no strike") {
+    const ContainerCleanup cleanup{"stub-progress"};
+    const ContainerCleanup other_cleanup{"stub-other"};
+    const std::wstring     clip  = AClip(L"addons-progress.mp4");
+    const InstalledAddon   addon = InstallStub("stub-progress", "progress\n", false, kClipTools);
+    const InstalledAddon   other = InstallStub("stub-other", "exit\n", false, kClipTools);
+    HostRig rig;
+    std::string error;
+    REQUIRE(ApproveAddon(addon, error));
+    REQUIRE(ApproveAddon(other, error));
+    rig.host.Scan();
+    REQUIRE_MESSAGE(rig.host.RunClipAction("stub-progress", "blur", clip, error), error);
+
+    std::vector<AddonRunInfo> runs;
+    for (int i = 0; i < 1000; ++i) {
+        runs = rig.host.Runs();
+        if (runs.size() == 1 && runs[0].fraction >= 0) break;
+        Sleep(10);
+    }
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0].id == "stub-progress");
+    CHECK(runs[0].action == "blur");
+    CHECK(runs[0].fraction == 0.5);
+    CHECK(runs[0].text == "Blurring");
+    CHECK(fs::equivalent(runs[0].clip, clip));
+
+    CHECK_FALSE(rig.host.RunClipAction("stub-other", "blur", clip, error));
+    CHECK(error == "that clip is being edited");
+
+    CHECK(rig.host.Cancel("stub-progress"));
+    const std::optional<AddonRunEnd> end = rig.End(0);
+    REQUIRE(end);
+    CHECK(end->cancelled);
+    CHECK_FALSE(end->crashed);
+    CHECK(end->exit_code == kAddonCancelledExit);
+    CHECK_FALSE(rig.host.Cancel("stub-progress"));
+    CHECK(rig.host.Runs().empty());
+
+    CHECK_MESSAGE(rig.host.RunClipAction("stub-other", "blur", clip, error), error);  // let go of
+    REQUIRE(rig.End(1));
 }
 
 }  // namespace ombra::test

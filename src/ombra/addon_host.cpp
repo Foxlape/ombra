@@ -1,12 +1,19 @@
 #include "ombra/addon_host.h"
 
 #include "ombra/addon_launch.h"
+#include "ombra/app_name.h"
+#include "ombra/clip_file.h"
+#include "ombra/clip_ops.h"
+#include "ombra/derived_clip.h"
 #include "ombra/json.h"
 #include "ombra/log.h"
+#include "ombra/save.h"
 #include "ombra/update.h"
 #include "ombra/util.h"
+#include "ombra/video_codec.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -163,14 +170,60 @@ const char* AddonApprovalProblem(const AddonManifest& manifest, const AddonAppro
     return nullptr;
 }
 
-struct AddonHost::Run {
-    AddonHost*   host = nullptr;
-    std::string  id;
-    AddonProcess process;
-    PTP_WAIT     wait = nullptr;
+// What a run's requests use, apart from the run itself: a request may still hold it while the run
+// ends, and finds it `ended`.
+struct AddonHost::RunState {
+    std::mutex                  mutex;  // the clip requests' (disk work under it)
+    std::atomic<bool>           ended = false;  // set under `mutex`
+    std::string                 id, name, action;
+    std::wstring                clip;  // ClipInsideRoot's path
+    ClipInfo                    info;
+    std::optional<ClipBusyLock> busy;              // the overlay leaves the clip alone meanwhile
+    HANDLE                      process = nullptr;  // PROCESS_DUP_HANDLE: handles go into it
+    DerivedClip                 derived;
+    std::wstring                written;  // the clip it finished
+    // Its own lock, so the overlay's poll (Runs) never waits behind a clip request's disk work.
+    std::mutex                  progress_mutex;
+    double                      fraction = -1;
+    std::string                 text;
 };
 
-AddonHost::AddonHost(Serve serve, OnEnd on_end) : serve_(std::move(serve)), on_end_(std::move(on_end)) {}
+struct AddonHost::Run {
+    AddonHost*                host = nullptr;
+    std::string               id;
+    uint64_t                  run_id = 0;
+    std::shared_ptr<RunState> state;
+    bool                      cancelled = false;  // under the host's mutex
+    AddonProcess              process;
+    PTP_WAIT                  wait = nullptr;
+};
+
+namespace {
+
+JsonValue Refused(const char* code, const std::string& message) {
+    JsonValue resp = JsonValue::MakeObject();
+    resp.Set("ok", JsonValue::MakeBool(false));
+    resp.Set("error", JsonValue::MakeStr(code));
+    resp.Set("message", JsonValue::MakeStr(message));
+    return resp;
+}
+
+// `local` (closed either way) as a handle in `process`, with `access` (0: the same), as the number
+// the add-on uses; 0 when it couldn't be.
+uint64_t HandOver(HANDLE local, HANDLE process, DWORD access) {
+    HANDLE remote = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), local, process, &remote, access, FALSE,
+                         DUPLICATE_CLOSE_SOURCE | (access ? 0 : DUPLICATE_SAME_ACCESS))) {
+        Log::Warn("addons: couldn't hand a file over (%lu)", GetLastError());
+        return 0;
+    }
+    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(remote));
+}
+
+}  // namespace
+
+AddonHost::AddonHost(Serve serve, ClipsRoot clips_root, OnEnd on_end)
+    : serve_(std::move(serve)), clips_root_(std::move(clips_root)), on_end_(std::move(on_end)) {}
 
 AddonHost::~AddonHost() { Stop(); }
 
@@ -189,6 +242,140 @@ std::vector<InstalledAddon> AddonHost::Installed() const {
 size_t AddonHost::Running() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return runs_.size();
+}
+
+std::vector<AddonRunInfo> AddonHost::Runs() const {
+    std::vector<std::shared_ptr<RunState>> states;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const std::unique_ptr<Run>& run : runs_) states.push_back(run->state);
+    }
+    std::vector<AddonRunInfo> out;
+    for (const std::shared_ptr<RunState>& s : states) {
+        std::lock_guard<std::mutex> lock(s->progress_mutex);
+        if (s->ended) continue;
+        out.push_back({s->id, s->name, s->action, s->clip, s->fraction, s->text});
+    }
+    return out;
+}
+
+bool AddonHost::Cancel(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);  // keeps the run (and its job) from Exited meanwhile
+    for (const std::unique_ptr<Run>& run : runs_) {
+        if (run->id != id) continue;
+        run->cancelled = true;
+        run->process.Terminate(kAddonCancelledExit);
+        Log::Info("addons: %s cancelled", id.c_str());
+        return true;
+    }
+    return false;
+}
+
+std::shared_ptr<AddonHost::RunState> AddonHost::StateOf(uint64_t run_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = states_.find(run_id);
+    return it == states_.end() ? nullptr : it->second;
+}
+
+std::wstring AddonHost::EndState(RunState& state) {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    state.ended = true;
+    state.derived.Abandon();
+    state.busy.reset();
+    if (state.process) CloseHandle(std::exchange(state.process, nullptr));
+    return state.written;
+}
+
+JsonValue AddonHost::ClipRead(uint64_t run_id, const JsonValue&) {
+    const std::shared_ptr<RunState> state = StateOf(run_id);
+    if (!state) return Refused("not_allowed", "this connection has no clip");
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->ended) return Refused("not_allowed", "this run has ended");
+    // Read sharing only: nothing writes, renames or deletes the clip while the add-on reads it.
+    const HANDLE file = CreateFileW(state->clip.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        Log::Warn("addons: %s couldn't open its clip (%lu)", state->id.c_str(), GetLastError());
+        return Refused("failed", "the clip can't be opened");
+    }
+    const uint64_t handle = HandOver(file, state->process, FILE_GENERIC_READ);
+    if (!handle) return Refused("failed", "the clip couldn't be handed over");
+    const ClipInfo& info = state->info;
+    JsonValue       resp = JsonValue::MakeObject();
+    resp.Set("path", JsonValue::MakeStr(NarrowUtf8(state->clip)));
+    resp.Set("handle", JsonValue::MakeNum(static_cast<double>(handle)));
+    resp.Set("codec", JsonValue::MakeStr(VideoCodecName(info.codec)));
+    resp.Set("width", JsonValue::MakeNum(info.picture_width));
+    resp.Set("height", JsonValue::MakeNum(info.picture_height));
+    resp.Set("fps", JsonValue::MakeNum(info.fps));
+    resp.Set("duration", JsonValue::MakeNum(info.duration_s));
+    JsonValue tracks = JsonValue::MakeArray();
+    for (const std::string& name : info.audio_track_names) tracks.arr.push_back(JsonValue::MakeStr(name));
+    resp.Set("audio_tracks", std::move(tracks));
+    return resp;
+}
+
+JsonValue AddonHost::ClipWrite(uint64_t run_id, const JsonValue& req) {
+    const std::shared_ptr<RunState> state = StateOf(run_id);
+    if (!state) return Refused("not_allowed", "this connection has no clip");
+    const JsonValue* label_v = req.Find("label");
+    if (label_v && (label_v->type != JsonValue::Type::String || !ValidShownText(label_v->str, kAddonLabelMaxBytes)))
+        return Refused("bad_request", "\"label\" must be 1-" + std::to_string(kAddonLabelMaxBytes) +
+                                          " bytes of visible text, the word the new clip's name ends in");
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->ended) return Refused("not_allowed", "this run has ended");
+    if (!state->written.empty() || state->derived.Started())
+        return Refused("busy", "this run already writes its clip");
+    const std::wstring label = ClipTitleForName(WideFromUtf8(label_v ? label_v->str : state->name));
+    if (label.empty()) return Refused("bad_request", "\"label\" has nothing a file name can hold");
+    HANDLE      writer = INVALID_HANDLE_VALUE;
+    std::string error;
+    if (!state->derived.Begin(state->clip, label, writer, error)) return Refused("failed", error);
+    const uint64_t handle = HandOver(writer, state->process, 0);
+    if (!handle) {
+        state->derived.Abandon();
+        return Refused("failed", "the new file couldn't be handed over");
+    }
+    JsonValue resp = JsonValue::MakeObject();
+    resp.Set("handle", JsonValue::MakeNum(static_cast<double>(handle)));
+    return resp;
+}
+
+JsonValue AddonHost::ClipWriteFinish(uint64_t run_id, const JsonValue&) {
+    const std::shared_ptr<RunState> state = StateOf(run_id);
+    if (!state) return Refused("not_allowed", "this connection has no clip");
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->ended) return Refused("not_allowed", "this run has ended");
+    std::wstring path;
+    std::string  error;
+    switch (state->derived.Finish(path, error)) {
+    case DerivedClip::Result::kDone: break;
+    case DerivedClip::Result::kStillOpen: return Refused("still_open", error);
+    case DerivedClip::Result::kNotAClip: return Refused("not_a_clip", error);
+    case DerivedClip::Result::kFailed: return Refused("failed", error);
+    }
+    state->written = path;
+    Log::Info("addons: %s made %ls", state->id.c_str(), path.c_str());
+    JsonValue resp = JsonValue::MakeObject();
+    resp.Set("path", JsonValue::MakeStr(NarrowUtf8(path)));
+    return resp;
+}
+
+JsonValue AddonHost::Progress(uint64_t run_id, const JsonValue& req) {
+    const std::shared_ptr<RunState> state = StateOf(run_id);
+    if (!state) return Refused("not_allowed", "this connection has no run");
+    const JsonValue* fraction = req.Find("fraction");
+    const JsonValue* text     = req.Find("text");
+    if (fraction && (fraction->type != JsonValue::Type::Number || !(fraction->num >= 0 && fraction->num <= 1)))
+        return Refused("bad_request", "\"fraction\" must be a number from 0 to 1");
+    if (text && (text->type != JsonValue::Type::String ||
+                 (!text->str.empty() && !ValidShownText(text->str, kAddonProgressTextMaxBytes))))
+        return Refused("bad_request", "\"text\" must be at most " + std::to_string(kAddonProgressTextMaxBytes) +
+                                          " bytes of visible text, or empty");
+    std::lock_guard<std::mutex> lock(state->progress_mutex);
+    if (state->ended) return Refused("not_allowed", "this run has ended");
+    if (fraction) state->fraction = fraction->num;
+    if (text) state->text = text->str;
+    return JsonValue::MakeObject();
 }
 
 bool AddonHost::RunClipAction(const std::string& id, const std::string& action, const std::wstring& clip,
@@ -244,6 +431,27 @@ bool AddonHost::RunClipAction(const std::string& id, const std::string& action, 
         error = "that clip can't be found";
         return false;
     }
+    // Only the user's clips: the overlay asks for a path, and an add-on reads and writes beside it.
+    auto state  = std::make_shared<RunState>();
+    state->clip = ClipInsideRoot(clip, clips_root_ ? clips_root_() : std::wstring());
+    if (state->clip.empty()) {
+        error = "that file isn't in Ombra's clips folder";
+        return false;
+    }
+    if (std::string why; !ReadClipInfo(state->clip, state->info, &why)) {
+        Log::Info("addons: %ls isn't a clip (%s)", state->clip.c_str(), why.c_str());
+        error = "that file isn't a clip Ombra can read";
+        return false;
+    }
+    // Checked and claimed in one step: two add-ons started at once can't both have it.
+    state->busy.emplace(state->clip);
+    if (!state->busy->Alone()) {
+        error = "that clip is being edited";
+        return false;
+    }
+    state->id     = id;
+    state->name   = m.name;
+    state->action = action;
 
     std::optional<AddonApproval> approval;
     for (AddonApproval& a : LoadAddonApprovals())
@@ -260,10 +468,15 @@ bool AddonHost::RunClipAction(const std::string& id, const std::string& action, 
     auto run     = std::make_unique<Run>();
     run->host    = this;
     run->id      = id;
+    run->state   = state;
     run->process = std::move(*process);
     run->wait    = CreateThreadpoolWait(&AddonHost::OnProcessExit, run.get(), nullptr);
-    if (!run->wait) {
+    if (!run->wait ||
+        !DuplicateHandle(GetCurrentProcess(), run->process.process(), GetCurrentProcess(), &state->process,
+                         PROCESS_DUP_HANDLE, FALSE, 0)) {
         error = "couldn't start the add-on";
+        if (run->wait) CloseThreadpoolWait(run->wait);
+        EndState(*state);
         return false;  // `run` closes the job, which ends the process
     }
 
@@ -276,10 +489,23 @@ bool AddonHost::RunClipAction(const std::string& id, const std::string& action, 
     caller.addon_run    = JsonValue::MakeObject();
     caller.addon_run.Set("trigger", JsonValue::MakeStr("clip_action"));
     caller.addon_run.Set("action", JsonValue::MakeStr(action));
-    caller.addon_run.Set("path", JsonValue::MakeStr(NarrowUtf8(clip)));
+    if (HasScope(m.scopes, AddonScope::kClipRead))
+        caller.addon_run.Set("path", JsonValue::MakeStr(NarrowUtf8(state->clip)));
+    {
+        // In place before the connection is served: its first request may come at once.
+        std::lock_guard<std::mutex> lock(mutex_);
+        run->run_id = caller.addon_run_id = next_run_id_++;
+        states_[run->run_id] = state;
+    }
     if (!serve_(run->process.TakePipe(), std::move(caller))) {
         error = "Ombra couldn't talk to the add-on";
         CloseThreadpoolWait(run->wait);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            states_.erase(run->run_id);
+        }
+        run->process.Close();
+        EndState(*state);
         return false;
     }
     std::lock_guard<std::mutex> lock(mutex_);  // before the wait: its callback looks the run up
@@ -302,6 +528,7 @@ void AddonHost::Exited(Run* run) {
         if (it == runs_.end()) return;  // Stop took it, and ends it
         owned = std::move(*it);
         runs_.erase(it);
+        states_.erase(owned->run_id);
         ++ending_;
     }
     // Stop waits for this: past here the run is no longer in runs_, but `this` is still used.
@@ -314,8 +541,12 @@ void AddonHost::Exited(Run* run) {
     } done{this};
     AddonRunEnd end;
     GetExitCodeProcess(owned->process.process(), &end.exit_code);
-    end.crashed = AddonExitIsCrash(end.exit_code);
-    if (end.crashed) {
+    // Cancelled only if the cancel ended it: a run that crashed just before still counts its strike.
+    end.cancelled = owned->cancelled && end.exit_code == kAddonCancelledExit;
+    end.crashed   = !end.cancelled && AddonExitIsCrash(end.exit_code);
+    if (end.cancelled) {
+        Log::Info("addons: %s ended (cancelled)", owned->id.c_str());
+    } else if (end.crashed) {
         end.disabled = Strike(owned->id);
         Log::Warn("addons: %s crashed (0x%08lX)%s", owned->id.c_str(), end.exit_code,
                   end.disabled ? ": turned off until it's allowed again" : "");
@@ -328,6 +559,7 @@ void AddonHost::Exited(Run* run) {
     // the add-on left running, which may hold its end of the connection open.
     CloseThreadpoolWait(owned->wait);
     owned->process.Close();
+    end.written = EndState(*owned->state);
     if (on_end_) on_end_(owned->id, end);
 }
 
@@ -364,6 +596,7 @@ void AddonHost::Stop() {
         ended_.wait(lock, [&] { return ending_ == 0 && starting_.empty(); });
         runs = std::move(runs_);
         runs_.clear();
+        states_.clear();
     }
     // Not under mutex_: a callback already running waits on it, then finds its run gone.
     for (std::unique_ptr<Run>& run : runs) {
@@ -371,6 +604,7 @@ void AddonHost::Stop() {
         WaitForThreadpoolWaitCallbacks(run->wait, TRUE);
         CloseThreadpoolWait(run->wait);
         run->process.Close();
+        EndState(*run->state);
         Log::Info("addons: ended %s", run->id.c_str());
     }
 }

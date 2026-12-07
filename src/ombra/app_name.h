@@ -81,10 +81,11 @@ constexpr bool Next(std::string_view s, size_t& i, char32_t& out) {
 
 }  // namespace app_name_detail
 
-// 1-64 bytes of UTF-8, none of it refused, at least one character visible, no space at either end.
-constexpr bool ValidAppName(std::string_view name) {
+// 1-`max_bytes` bytes of UTF-8, none of it refused, at least one character visible, no space at
+// either end: text another program gives Ombra to show (an app's name, an add-on's progress).
+constexpr bool ValidShownText(std::string_view name, size_t max_bytes) {
     using namespace app_name_detail;
-    if (name.empty() || name.size() > kAppNameMaxBytes) return false;
+    if (name.empty() || name.size() > max_bytes) return false;
     bool visible = false;
     char32_t c = 0, lead = 0;
     for (size_t i = 0; i < name.size();) {
@@ -94,5 +95,7 @@ constexpr bool ValidAppName(std::string_view name) {
     }
     return visible && !In(kWhiteSpace, lead) && !In(kWhiteSpace, c);  // `c`: the last code point
 }
+
+constexpr bool ValidAppName(std::string_view name) { return ValidShownText(name, kAppNameMaxBytes); }
 
 }  // namespace ombra
