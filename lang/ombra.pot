@@ -3010,6 +3010,18 @@ msgid "Trim not saved"
 msgstr ""
 
 #: src/ombra-ui/toast_window.cpp
+msgid "New clip saved"
+msgstr ""
+
+#: src/ombra-ui/toast_window.cpp
+msgid "Add-on finished"
+msgstr ""
+
+#: src/ombra-ui/toast_window.cpp
+msgid "Add-on failed"
+msgstr ""
+
+#: src/ombra-ui/toast_window.cpp
 msgid "Screenshot saved"
 msgstr ""
 
