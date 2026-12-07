@@ -4,8 +4,13 @@
 
 #include "support/test_env.h"
 
+#include "ombra/addon_launch.h"
 #include "ombra/addon_manifest.h"
 #include "ombra/paths.h"
+#include "ombra/util.h"
+
+#include <windows.h>
+#include <sddl.h>
 
 #include <filesystem>
 #include <fstream>
@@ -169,6 +174,147 @@ TEST_CASE("addons: the scan keeps the highest valid version of each id") {
 TEST_CASE("addons: an isolated instance keeps its add-ons in its own folder") {
     CHECK(AddonsRoot() == Instance().data_dir + L"\\addons");
     CHECK(Instance().isolated);
+}
+
+namespace {
+
+// Installs ombra-addon-stub.exe as add-on `id` under this run's add-ons root, doing `instructions`
+// (addon_stub.cpp's stub.txt).
+InstalledAddon InstallStub(const std::string& id, const std::string& instructions, bool full_access = false) {
+    wchar_t self[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    const fs::path stub = fs::path(self).parent_path() / L"ombra-addon-stub.exe";
+    const fs::path dir  = fs::path(AddonsRoot()) / id / "1.0.0";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    fs::copy_file(stub, dir / L"stub.exe");
+    WriteText(dir / "stub.txt", instructions);
+    WriteText(dir / "addon.json", R"({"id":")" + id + R"(","name":"Stub","version":"1.0.0","author":"Tests","api":1,)"
+                                  R"("entry":"stub.exe","triggers":["clip_saved"])" +
+                                  (full_access ? R"(,"access":"full")" : "") + "}");
+    for (InstalledAddon& a : ScanAddons(AddonsRoot(), 1))
+        if (a.manifest.id == id) return a;
+    FAIL("the stub add-on didn't scan");
+    return {};
+}
+
+// One line from an overlapped pipe handle, or "" after `timeout_ms` or a closed pipe.
+std::string ReadLineFrom(HANDLE pipe, DWORD timeout_ms) {
+    std::string    text;
+    const ULONGLONG deadline = GetTickCount64() + timeout_ms;
+    OVERLAPPED     ov{};
+    ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    while (text.find('\n') == std::string::npos) {
+        char  buf[1024];
+        DWORD got = 0;
+        ResetEvent(ov.hEvent);
+        if (!ReadFile(pipe, buf, sizeof(buf), nullptr, &ov)) {
+            if (GetLastError() != ERROR_IO_PENDING) break;
+            const ULONGLONG now = GetTickCount64();
+            if (now >= deadline || WaitForSingleObject(ov.hEvent, static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0) {
+                CancelIoEx(pipe, &ov);
+                GetOverlappedResult(pipe, &ov, &got, TRUE);
+                break;
+            }
+        }
+        if (!GetOverlappedResult(pipe, &ov, &got, FALSE) || got == 0) break;
+        text.append(buf, got);
+    }
+    CloseHandle(ov.hEvent);
+    const size_t nl = text.find('\n');
+    return nl == std::string::npos ? std::string() : text.substr(0, nl);
+}
+
+// A stand-in for Ombra's pipe: one listening instance with the same owner-only DACL.
+struct OwnerOnlyPipe {
+    std::wstring name;
+    HANDLE       h = INVALID_HANDLE_VALUE;
+    OwnerOnlyPipe() {
+        name = L"\\\\.\\pipe\\OmbraAddonTest-" + std::to_wstring(GetCurrentProcessId());
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;OW)(A;;GA;;;SY)", SDDL_REVISION_1, &sd, nullptr);
+        SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
+        h = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 4, 4096,
+                             4096, 0, &sa);
+        LocalFree(sd);
+    }
+    ~OwnerOnlyPipe() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+};
+
+struct ContainerCleanup {
+    std::string id;
+    ~ContainerCleanup() { DeleteAddonContainer(id); }
+};
+
+}  // namespace
+
+TEST_CASE("addons: an isolated instance's containers never share the installed Ombra's") {
+    const std::wstring name = AddonContainerName("abcdefghijabcdefghijabcdefghijabcdefghij");
+    CHECK(name.rfind(L"Ombra.Addon.abcdefghij", 0) == 0);
+    CHECK(name != L"Ombra.Addon.abcdefghijabcdefghijabcdefghijabcdefghij");
+    CHECK(name.size() <= 64);
+}
+
+TEST_CASE("addons: a confined add-on talks only over the connection it was handed") {
+    const OwnerOnlyPipe ombra_pipe;
+    REQUIRE(ombra_pipe.h != INVALID_HANDLE_VALUE);
+    const std::wstring user_file = TestOutputPath(L"addons-user-file.txt");
+    WriteText(user_file, "private");
+
+    for (const bool full_access : {false, true}) {
+        CAPTURE(full_access);
+        const std::string      id = full_access ? "stub-full" : "stub-confined";
+        const ContainerCleanup cleanup{id};
+        const InstalledAddon   addon = InstallStub(
+            id, "probe\n" + NarrowUtf8(ombra_pipe.name) + "\n" + NarrowUtf8(user_file) + "\n", full_access);
+        std::string                 error;
+        std::optional<AddonProcess> process = LaunchAddon(addon, error);
+        REQUIRE_MESSAGE(process, error);
+        const HANDLE pipe = process->TakePipe();
+        REQUIRE(pipe);
+        const std::string line = ReadLineFrom(pipe, 10000);
+        if (full_access) {
+            CHECK(line == R"({"type":"probe","pipe_by_name":0,"user_file":0})");
+        } else {
+            CHECK(line == R"({"type":"probe","pipe_by_name":5,"user_file":5})");  // ERROR_ACCESS_DENIED
+        }
+        CloseHandle(pipe);
+    }
+}
+
+TEST_CASE("addons: closing an add-on ends its process, and an exit reaches its connection") {
+    const ContainerCleanup cleanup{"stub-wait"};
+    const InstalledAddon   addon = InstallStub("stub-wait", "wait\n");
+    std::string                 error;
+    std::optional<AddonProcess> process = LaunchAddon(addon, error);
+    REQUIRE_MESSAGE(process, error);
+    HANDLE watch = nullptr;
+    REQUIRE(DuplicateHandle(GetCurrentProcess(), process->process(), GetCurrentProcess(), &watch, SYNCHRONIZE, FALSE, 0));
+    CHECK(WaitForSingleObject(watch, 200) == WAIT_TIMEOUT);  // it waits on its connection
+    process->Close();
+    CHECK(WaitForSingleObject(watch, 5000) == WAIT_OBJECT_0);
+    CloseHandle(watch);
+
+    const ContainerCleanup crash_cleanup{"stub-crash"};
+    const InstalledAddon   crashing = InstallStub("stub-crash", "crash\n");
+    process = LaunchAddon(crashing, error);
+    REQUIRE_MESSAGE(process, error);
+    const HANDLE pipe = process->TakePipe();
+    REQUIRE(WaitForSingleObject(process->process(), 10000) == WAIT_OBJECT_0);
+    DWORD code = 0;
+    CHECK(GetExitCodeProcess(process->process(), &code));
+    CHECK(code == 0xC0000005);
+    CHECK(ReadLineFrom(pipe, 2000).empty());  // broken pipe, not a hang
+    CloseHandle(pipe);
+}
+
+TEST_CASE("addons: a missing entry fails to start and leaves nothing behind") {
+    const ContainerCleanup cleanup{"stub-missing"};
+    InstalledAddon addon = InstallStub("stub-missing", "exit\n");
+    fs::remove(fs::path(addon.entry_path));
+    std::string error;
+    CHECK_FALSE(LaunchAddon(addon, error));
+    CHECK(error == "couldn't start the add-on");
 }
 
 }  // namespace ombra::test

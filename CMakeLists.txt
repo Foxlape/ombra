@@ -159,6 +159,7 @@ add_library(ombra_core STATIC
     src/ombra/update.cpp
     src/ombra/cli.cpp
     src/ombra/addon_manifest.cpp
+    src/ombra/addon_launch.cpp
     src/ombra/engine_pipe.cpp)
 target_include_directories(ombra_core PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated")
 add_dependencies(ombra_core ombra_build_info)
@@ -169,7 +170,7 @@ target_link_libraries(ombra_core PUBLIC
     ombra_common
     x264
     d3d11 dxgi windowsapp user32 ole32 mfplat mfuuid mfreadwrite shell32 pdh winmm version windowscodecs
-    advapi32 gdi32 dwmapi mmdevapi shcore winhttp bcrypt)
+    advapi32 gdi32 dwmapi mmdevapi shcore winhttp bcrypt userenv)
 
 # The executables' icon, rendered at build time from the brand mark (src/ombra/brand_mark.h) so it
 # can't drift from the tray and overlay. Both .rc files embed it through OBJECT_DEPENDS, which also
@@ -196,7 +197,8 @@ add_executable(ombra WIN32
     src/ombra/ombra.rc)
 target_link_libraries(ombra PRIVATE ombra_core delayimp)
 # Only the `update-check` child calls WinHTTP (update.h); delay-loaded so the resident engine never maps it.
-target_link_options(ombra PRIVATE /DELAYLOAD:winhttp.dll)
+# userenv: only starting an add-on calls it (addon_launch.cpp), so an engine without add-ons never maps it.
+target_link_options(ombra PRIVATE /DELAYLOAD:winhttp.dll /DELAYLOAD:userenv.dll)
 
 # The command line's console twin (cli.h): `ombra` in a shell resolves to ombra.com before ombra.exe.
 # Only the pipe client, none of the engine. The name must match brand.h's OMBRA_CLI_EXE.
@@ -325,6 +327,10 @@ target_include_directories(ombra-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/test
 target_compile_definitions(ombra-tests PRIVATE
     OMBRA_TEST_FIXTURE_DIR=L"${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
 target_link_libraries(ombra-tests PRIVATE ombra_core ombra_ui_core dbghelp)  # dbghelp: crash_tests reads the dumps
+# The add-on the tests install (addon_tests.cpp); built beside ombra-tests.exe, never shipped.
+add_executable(ombra-addon-stub WIN32 tests/support/addon_stub.cpp)
+target_link_libraries(ombra-addon-stub PRIVATE ombra_common)
+add_dependencies(ombra-tests ombra-addon-stub)
 # shell32 supplies SHGetKnownFolderPath (log.cpp: %LOCALAPPDATA%\Ombra\logs).
 # WASAPI (mmdeviceapi.h/audioclient.h) is header-only COM; ole32 supplies CoCreateInstance /
 # CoInitializeEx / CoTaskMemFree, no separate import lib for the audio interfaces themselves.

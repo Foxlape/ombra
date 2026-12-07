@@ -1,0 +1,70 @@
+// Starting an add-on's process (spec-addons "Lifecycle", "Permission levels").
+//
+// Only Ombra ever starts an add-on, and it hands the add-on an already-open connection to itself
+// instead of a pipe name: a private named-pipe instance whose client end the child inherits as
+// its only inherited handle. The child finds it on its command line, `--ombra-pipe=<handle>`
+// (decimal), as a synchronous byte-mode handle it reads and writes with ReadFile/WriteFile, and
+// speaks the public API over it, starting with the hello. Since nothing else can reach that
+// instance, the connection itself says which add-on is talking.
+//
+// A confined add-on (the default) runs in its own AppContainer, named after its id, with no
+// capabilities: it can't open Ombra's pipe by name, read the user's files, reach loopback, or open
+// other processes. The container gets read+execute on the add-on's own folder, which it needs to
+// load its DLLs. A full-access add-on runs as a normal process with the user's rights.
+//
+// Either way it runs in a job object that kills it when Ombra closes the job (engine exit, or
+// AddonProcess going away) and that ends it instead of showing a crash dialog; at below-normal
+// priority; and never with a console window or focus.
+//
+// AppContainer profiles belong to the user, not to an Ombra instance: an isolated instance
+// (OMBRA_HOME, tests) names its containers with a suffix of its own, so it never shares one with
+// the installed Ombra.
+#pragma once
+
+#include "ombra/addon_manifest.h"
+
+#include <windows.h>
+
+#include <optional>
+#include <string>
+
+namespace ombra {
+
+// A running add-on's handles. Destroying it closes the job, which ends the process if it still runs.
+class AddonProcess {
+public:
+    AddonProcess() = default;
+    AddonProcess(HANDLE process, DWORD pid, HANDLE job, HANDLE pipe)
+        : process_(process), pid_(pid), job_(job), pipe_(pipe) {}
+    ~AddonProcess() { Close(); }
+    AddonProcess(AddonProcess&& o) noexcept { *this = std::move(o); }
+    AddonProcess& operator=(AddonProcess&& o) noexcept;
+    AddonProcess(const AddonProcess&)            = delete;
+    AddonProcess& operator=(const AddonProcess&) = delete;
+
+    HANDLE process() const { return process_; }  // signalled when it exits
+    DWORD  pid() const { return pid_; }
+    // The server end of its connection (overlapped, already connected). Whoever serves it takes
+    // it: TakePipe leaves this object without one.
+    HANDLE TakePipe();
+    // Ends the process now (the job's TerminateJobObject), then closes everything.
+    void Close();
+
+private:
+    HANDLE process_ = nullptr;
+    DWORD  pid_     = 0;
+    HANDLE job_     = nullptr;
+    HANDLE pipe_    = nullptr;
+};
+
+// The AppContainer profile name for add-on `id` in this instance.
+std::wstring AddonContainerName(const std::string& id);
+
+// Starts the add-on's entry. On failure `error` says why in one sentence and nothing is left
+// running. Creates the AppContainer profile on first use.
+std::optional<AddonProcess> LaunchAddon(const InstalledAddon& addon, std::string& error);
+
+// Removes add-on `id`'s AppContainer profile (uninstall, test cleanup). True if it is gone.
+bool DeleteAddonContainer(const std::string& id);
+
+}  // namespace ombra
