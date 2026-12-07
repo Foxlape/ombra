@@ -851,7 +851,7 @@ TEST_CASE("gpu: a frame pass that holds back its first frames starts the clip at
     double       onset  = -1;
     for (size_t f = 0; f + window <= pcm.Frames() && onset < 0; f += window / 2)
         if (ToneAmplitude(pcm, 1000, f, window) > 0.2) onset = double(f) / pcm.sample_rate;
-    CHECK(std::fabs(onset - (1.0 - kLate / kFps)) < 0.03);
+    CHECK(std::fabs(onset - (1.0 - kLate / kFps)) < 0.06);  // AAC priming and pre-echo; the shift is 0.5 s
     CHECK(std::fabs(pcm.Seconds() - info.duration_s) < 0.05);
     // The new clip's first frame is source frame kLate (testsrc2 moves every frame), not frame 0.
     const auto difference = [&](size_t s) {
