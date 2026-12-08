@@ -1947,6 +1947,16 @@ JsonValue PipeRequest::OnUpdateStatus() {
     resp.Set("error", JsonValue::MakeStr(s.error));
     resp.Set("install_kind", JsonValue::MakeStr(u ? s.install_kind : ""));
     resp.Set("last_check_unix", JsonValue::MakeNum(static_cast<double>(s.last_check_unix)));
+    // Every release newer than this one, newest first (Home's "What's new").
+    JsonValue notes = JsonValue::MakeArray();
+    for (const ReleaseNote& n : s.notes) {
+        JsonValue o = JsonValue::MakeObject();
+        o.Set("version", JsonValue::MakeStr(n.version));
+        o.Set("body", JsonValue::MakeStr(n.body));
+        notes.arr.push_back(std::move(o));
+    }
+    resp.Set("notes", std::move(notes));
+    resp.Set("notes_more", JsonValue::MakeBool(s.notes_more));
     return resp;
 }
 
