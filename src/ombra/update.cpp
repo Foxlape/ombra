@@ -954,9 +954,12 @@ void Updater::WorkerLoop() {
         const bool may_check = SetupFinished() && (requested_check || !hooks_.check_enabled || hooks_.check_enabled());
         const bool installs  = kind_ == InstallKind::Installer;
         const int64_t now  = static_cast<int64_t>(std::time(nullptr));
-        // A failed check (offline, GitHub down) retries hourly, not every poll.
+        // The first check of each run ignores the interval: what a check found (a ready installer,
+        // the notes Home shows) isn't kept across restarts, and an installer already on disk
+        // isn't fetched again. A failed check (offline, GitHub down) retries hourly, not every poll.
         const bool due = std::chrono::steady_clock::now() - started >= kFirstCheckDelay &&
-                         now - last >= kCheckIntervalS && now - last_attempt_unix_ >= kRetryIntervalS;
+                         (last_attempt_unix_ == 0 || now - last >= kCheckIntervalS) &&
+                         now - last_attempt_unix_ >= kRetryIntervalS;
         if (state == "ready") {
             const PersistedState st = ReadState();
             std::string latest;
