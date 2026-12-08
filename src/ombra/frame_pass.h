@@ -45,8 +45,10 @@ inline uint32_t FramePassFlushLimit(uint32_t fps) { return fps; }
 class AddonFramePass final : public FramePass {
 public:
     // `pipe`: overlapped, read and write, the export's end. `addon`: the add-on's process, with
-    // PROCESS_DUP_HANDLE, where the textures go. Both stay the caller's.
-    AddonFramePass(HANDLE pipe, HANDLE addon, uint32_t out_fps) : pipe_(pipe), addon_(addon), out_fps_(out_fps) {}
+    // PROCESS_DUP_HANDLE, where the textures go. Both stay the caller's. `timeout_ms`: how long it
+    // waits on the add-on (INFINITE for a developer's, which a breakpoint may hold).
+    AddonFramePass(HANDLE pipe, HANDLE addon, uint32_t out_fps, DWORD timeout_ms = kFramePassSyncTimeoutMs)
+        : pipe_(pipe), addon_(addon), out_fps_(out_fps), timeout_ms_(timeout_ms) {}
     ~AddonFramePass() override;
     AddonFramePass(const AddonFramePass&)            = delete;
     AddonFramePass& operator=(const AddonFramePass&) = delete;
@@ -59,7 +61,7 @@ public:
     void Done(bool ok, const std::string& error) override;
 
 private:
-    // One overlapped read or write on the pipe, given up after kFramePassSyncTimeoutMs.
+    // One overlapped read or write on the pipe, given up after timeout_ms_.
     bool Io(bool write, void* data, DWORD size, DWORD& done);
     bool Send(const std::string& line);
     bool Receive(std::string& line);
@@ -73,6 +75,7 @@ private:
     HANDLE                            pipe_  = nullptr;
     HANDLE                            addon_ = nullptr;
     uint32_t                          out_fps_ = 0;
+    DWORD                             timeout_ms_ = kFramePassSyncTimeoutMs;
     uint32_t                          fps_ = 0;
     uint32_t                          flushed_ = 0;
     winrt::com_ptr<ID3D11DeviceContext> context_;

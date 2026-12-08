@@ -82,7 +82,9 @@ std::vector<AddonApproval> LoadLocked() {
         AddonApproval a;
         a.id           = StringOf(entry, "id");
         a.entry_sha256 = StringOf(entry, "entry_sha256");
-        if (!ValidAddonId(a.id) || a.entry_sha256.size() != 64) continue;
+        const JsonValue* dev = entry.Find("dev");
+        a.dev                = dev && dev->type == JsonValue::Type::Bool && dev->b;
+        if (!ValidAddonId(a.id) || (a.dev ? !a.entry_sha256.empty() : a.entry_sha256.size() != 64)) continue;
         a.scopes = ScopesFrom(entry.Find("scopes"));
         const std::string access = StringOf(entry, "access");
         if (access != "confined" && access != "full") continue;
@@ -105,6 +107,7 @@ bool SaveLocked(const std::vector<AddonApproval>& approvals) {
         entry.Set("scopes", ScopesJson(a.scopes));
         entry.Set("access", JsonValue::MakeStr(a.access == AddonAccess::kFull ? "full" : "confined"));
         entry.Set("disabled", JsonValue::MakeBool(a.disabled));
+        if (a.dev) entry.Set("dev", JsonValue::MakeBool(true));
         list.arr.push_back(std::move(entry));
     }
     JsonValue root = JsonValue::MakeObject();
@@ -140,6 +143,25 @@ bool SaveAddonApprovals(const std::vector<AddonApproval>& approvals) {
     return SaveLocked(approvals);
 }
 
+namespace {
+
+bool SaveApproval(AddonApproval a, std::string& error) {
+    std::lock_guard<std::mutex> lock(g_approvals_mutex);
+    std::vector<AddonApproval>  approvals = LoadLocked();
+    std::erase_if(approvals, [&](const AddonApproval& old) { return old.id == a.id; });
+    const std::string id  = a.id;
+    const bool        dev = a.dev;
+    approvals.push_back(std::move(a));
+    if (!SaveLocked(approvals)) {
+        error = "couldn't save the add-on's permission";
+        return false;
+    }
+    Log::Info("addons: %s allowed%s", id.c_str(), dev ? " (developer's)" : "");
+    return true;
+}
+
+}  // namespace
+
 bool ApproveAddon(const InstalledAddon& addon, std::string& error) {
     AddonApproval a;
     a.id           = addon.manifest.id;
@@ -150,20 +172,47 @@ bool ApproveAddon(const InstalledAddon& addon, std::string& error) {
         error = "couldn't read the add-on";
         return false;
     }
-    std::lock_guard<std::mutex> lock(g_approvals_mutex);
-    std::vector<AddonApproval>  approvals = LoadLocked();
-    std::erase_if(approvals, [&](const AddonApproval& old) { return old.id == a.id; });
-    approvals.push_back(std::move(a));
-    if (!SaveLocked(approvals)) {
-        error = "couldn't save the add-on's permission";
-        return false;
-    }
-    Log::Info("addons: %s allowed", addon.manifest.id.c_str());
-    return true;
+    return SaveApproval(std::move(a), error);
 }
 
-const char* AddonApprovalProblem(const AddonManifest& manifest, const AddonApproval* approval) {
-    if (!approval) return "this add-on hasn't been allowed yet";
+bool ApproveDevAddon(const AddonManifest& manifest, std::string& error) {
+    AddonApproval a;
+    a.id     = manifest.id;
+    a.scopes = manifest.scopes;
+    a.access = manifest.access;
+    a.dev    = true;
+    return SaveApproval(std::move(a), error);
+}
+
+std::vector<std::string> AddonLogLines(const std::string& raw) {
+    // Malformed UTF-8 as U+FFFD (the conversions' default), so the log and the replies stay valid.
+    const std::string        text = NarrowUtf8(WideFromUtf8(raw));
+    std::vector<std::string> out;
+    std::string              line;
+    const auto flush = [&] {
+        while (!line.empty() && line.back() == ' ') line.pop_back();
+        if (line.size() > kAddonLogLineMaxBytes) {
+            size_t cut = kAddonLogLineMaxBytes;
+            while (cut > 0 && (static_cast<unsigned char>(line[cut]) & 0xC0) == 0x80) --cut;  // not mid-character
+            line.resize(cut);
+        }
+        if (!line.empty()) out.push_back(std::move(line));
+        line.clear();
+    };
+    for (const char c : text) {
+        if (c == '\n' || c == '\r') {
+            flush();
+        } else {
+            const auto u = static_cast<unsigned char>(c);
+            line += (u < 0x20 || u == 0x7F) ? ' ' : c;  // a tab, an escape: never a forged line
+        }
+    }
+    flush();
+    return out;
+}
+
+const char* AddonApprovalProblem(const AddonManifest& manifest, const AddonApproval* approval, bool dev) {
+    if (!approval || approval->dev != dev) return "this add-on hasn't been allowed yet";
     if (approval->disabled) return "this add-on was turned off after it crashed repeatedly";
     if ((manifest.scopes & ~approval->scopes) != 0 || manifest.access != approval->access)
         return "this add-on asks for access it wasn't allowed";
@@ -190,6 +239,23 @@ struct AddonHost::RunState {
     std::mutex                  progress_mutex;
     double                      fraction = -1;
     std::string                 text;
+    size_t                      logged = 0;  // `log` lines this run put in Ombra's log (kAddonLogLinesPerRun)
+    std::shared_ptr<DevLog>     dev;         // a developer's add-on's record; null for an installed one
+};
+
+// A developer's add-on's last run (AddonDevRecord), shared by the run and the host's map.
+struct AddonHost::DevLog {
+    mutable std::mutex mutex;
+    AddonDevRecord     record;
+    void Append(const std::vector<std::string>& lines) {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const std::string& l : lines) record.lines.push_back(l);
+        if (record.lines.size() > kAddonDevLogLines) {
+            const size_t drop = record.lines.size() - kAddonDevLogLines;
+            record.lines.erase(record.lines.begin(), record.lines.begin() + static_cast<ptrdiff_t>(drop));
+            record.first_line += drop;
+        }
+    }
 };
 
 struct AddonHost::Run {
@@ -210,6 +276,12 @@ JsonValue Refused(const char* code, const std::string& message) {
     resp.Set("error", JsonValue::MakeStr(code));
     resp.Set("message", JsonValue::MakeStr(message));
     return resp;
+}
+
+bool ClipActionOf(const AddonManifest& m, const std::string& action) {
+    return HasTrigger(m.triggers, AddonTrigger::kClipAction) &&
+           std::any_of(m.clip_actions.begin(), m.clip_actions.end(),
+                       [&](const AddonClipAction& a) { return a.id == action; });
 }
 
 // `local` (closed either way) as a handle in `process`, with `access` (0: the same), as the number
@@ -237,9 +309,91 @@ AddonHost::~AddonHost() { Stop(); }
 
 void AddonHost::Scan() {
     std::vector<InstalledAddon> found = ScanAddons(AddonsRoot(), kApiVersionMax);
-    Log::Info("addons: %zu installed", found.size());
+    std::vector<AddonDevLink>   links = LoadAddonDevLinks();
+    // An installed add-on owns its id: its data folder, its sandbox and its approval.
+    std::erase_if(links, [&](const AddonDevLink& l) {
+        const bool taken = std::any_of(found.begin(), found.end(),
+                                       [&](const InstalledAddon& a) { return a.manifest.id == l.id; });
+        if (taken) Log::Warn("addons: dev: %s isn't linked: an installed add-on has that id", l.id.c_str());
+        return taken;
+    });
+    if (links.empty()) Log::Info("addons: %zu installed", found.size());
+    else Log::Info("addons: %zu installed, %zu linked by a developer", found.size(), links.size());
     std::lock_guard<std::mutex> lock(mutex_);
     installed_ = std::move(found);
+    dev_links_ = std::move(links);
+}
+
+bool AddonHost::LinkDev(const std::wstring& folder, AddonManifest& manifest, std::string& error) {
+    if (!dev_enabled_ || !dev_enabled_()) {
+        error = kAddonDevOffError;
+        return false;
+    }
+    std::error_code ec;
+    if (!fs::path(folder).is_absolute() || !fs::is_directory(folder, ec)) {
+        error = "that folder can't be found";
+        return false;
+    }
+    const std::wstring dir = fs::weakly_canonical(folder, ec).wstring();
+    std::optional<AddonManifest> m = ReadAddonManifest(dir, error);
+    if (!m) {
+        error = "addon.json: " + error;
+        return false;
+    }
+    if (m->api > kApiVersionMax) {
+        error = "it needs API " + std::to_string(m->api) + "; this Ombra speaks up to " + std::to_string(kApiVersionMax);
+        return false;
+    }
+    if (GetFileAttributesW((dir + L"\\" + WideFromUtf8(m->entry)).c_str()) == INVALID_FILE_ATTRIBUTES) {
+        error = "its entry, " + m->entry + ", isn't in the folder (build it first)";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (std::any_of(installed_.begin(), installed_.end(), [&](const InstalledAddon& a) { return a.manifest.id == m->id; })) {
+        error = "an installed add-on already has the id \"" + m->id + "\"";
+        return false;
+    }
+    std::vector<AddonDevLink> links = dev_links_;
+    std::erase_if(links, [&](const AddonDevLink& l) {
+        std::error_code same_ec;
+        return l.id == m->id || fs::equivalent(l.folder, dir, same_ec);
+    });
+    if (links.size() >= kAddonDevLinksMax) {
+        error = "at most " + std::to_string(kAddonDevLinksMax) + " add-ons can be linked";
+        return false;
+    }
+    // Allowed first: an approval without a link starts nothing, a link without one would.
+    if (!ApproveDevAddon(*m, error)) return false;
+    links.push_back({m->id, dir});
+    if (!SaveAddonDevLinks(links)) {
+        error = "couldn't save the link";
+        return false;
+    }
+    dev_links_ = std::move(links);
+    Log::Info("addons: dev: linked %s from %ls", m->id.c_str(), dir.c_str());
+    manifest = std::move(*m);
+    return true;
+}
+
+bool AddonHost::IsDevLinked(const std::string& id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::any_of(dev_links_.begin(), dev_links_.end(), [&](const AddonDevLink& l) { return l.id == id; });
+}
+
+std::optional<AddonDevRecord> AddonHost::DevRecord(const std::string& id, uint64_t from) const {
+    std::shared_ptr<DevLog> log;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = dev_logs_.find(id);
+        if (it == dev_logs_.end()) return std::nullopt;
+        log = it->second;
+    }
+    std::lock_guard<std::mutex> lock(log->mutex);
+    AddonDevRecord out = log->record;
+    const uint64_t skip = from > out.first_line ? (std::min<uint64_t>)(from - out.first_line, out.lines.size()) : 0;
+    out.lines.erase(out.lines.begin(), out.lines.begin() + static_cast<ptrdiff_t>(skip));
+    out.first_line += skip;
+    return out;
 }
 
 std::vector<InstalledAddon> AddonHost::Installed() const {
@@ -421,6 +575,26 @@ JsonValue AddonHost::Progress(uint64_t run_id, const JsonValue& req) {
     return JsonValue::MakeObject();
 }
 
+JsonValue AddonHost::LogText(uint64_t run_id, const JsonValue& req) {
+    const std::shared_ptr<RunState> state = StateOf(run_id);
+    if (!state) return Refused("not_allowed", "this connection has no run");
+    const JsonValue* text = req.Find("text");
+    if (!text || text->type != JsonValue::Type::String) return Refused("bad_request", "\"text\" must be a string");
+    const std::vector<std::string> lines = AddonLogLines(text->str);
+    {
+        std::lock_guard<std::mutex> lock(state->progress_mutex);
+        if (state->ended) return Refused("not_allowed", "this run has ended");
+        for (const std::string& line : lines) {
+            if (state->logged < kAddonLogLinesPerRun) Log::Info("addon %s: %s", state->id.c_str(), line.c_str());
+            else if (state->logged == kAddonLogLinesPerRun)
+                Log::Info("addon %s: (more lines than Ombra's log keeps for one run)", state->id.c_str());
+            ++state->logged;
+        }
+    }
+    if (state->dev) state->dev->Append(lines);
+    return JsonValue::MakeObject();
+}
+
 JsonValue AddonHost::FramePass(uint64_t run_id, const JsonValue& req) {
     const std::shared_ptr<RunState> state = StateOf(run_id);
     if (!state) return Refused("not_allowed", "this connection has no clip");
@@ -488,6 +662,7 @@ JsonValue AddonHost::FramePass(uint64_t run_id, const JsonValue& req) {
                        L"\" 0 " + end_s + L" --frame-pass " + number(pipe_export_inherit.h) + L" --frame-addon " +
                        number(addon_inherit.h) + L" --frame-fps " + std::to_wstring(fps) + L" --output " +
                        number(writer_inherit.h);
+    if (state->dev) cmd += L" --frame-patient";  // a developer's add-on may sit at a breakpoint
     STARTUPINFOEXW si{};
     si.StartupInfo.cb = sizeof(si);
     si.lpAttributeList = attrs;
@@ -519,11 +694,13 @@ JsonValue AddonHost::FramePass(uint64_t run_id, const JsonValue& req) {
     return resp;
 }
 
-bool AddonHost::RunClipAction(const std::string& id, const std::string& action, const std::wstring& clip,
+bool AddonHost::RunClipAction(const std::string& id, const std::string& asked_action, const std::wstring& clip,
                               std::string& error) {
+    std::string action = asked_action;  // a developer's add-on: empty picks its first
     // The id is reserved in starting_ under the lock; the launch (a hash, a CreateProcess, a clip
     // on a slow drive) runs outside it, so exits and Running() never wait behind it.
     std::optional<InstalledAddon> addon;
+    std::wstring                  dev_folder;  // a developer's add-on: its linked folder
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopped_) {
@@ -532,14 +709,14 @@ bool AddonHost::RunClipAction(const std::string& id, const std::string& action, 
         }
         for (const InstalledAddon& a : installed_)
             if (a.manifest.id == id) addon = a;
-        if (!addon) {
+        if (!addon)
+            for (const AddonDevLink& l : dev_links_)
+                if (l.id == id) dev_folder = l.folder;
+        if (!addon && dev_folder.empty()) {
             error = "that add-on isn't installed";
             return false;
         }
-        const AddonManifest& m = addon->manifest;
-        if (!HasTrigger(m.triggers, AddonTrigger::kClipAction) ||
-            std::none_of(m.clip_actions.begin(), m.clip_actions.end(),
-                         [&](const AddonClipAction& a) { return a.id == action; })) {
+        if (addon && !ClipActionOf(addon->manifest, action)) {
             error = "that add-on has no such clip action";
             return false;
         }
@@ -565,12 +742,52 @@ bool AddonHost::RunClipAction(const std::string& id, const std::string& action, 
             host->ended_.notify_all();
         }
     } reserved{this, id};
+
+    // A developer's add-on: this run's record (its card shows why one didn't start), and its
+    // manifest as the folder holds it now.
+    std::shared_ptr<DevLog> dev;
+    if (!dev_folder.empty()) {
+        dev = std::make_shared<DevLog>();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            dev_logs_[id] = dev;
+        }
+        const auto refuse = [&](std::string why) {
+            error = std::move(why);
+            std::lock_guard<std::mutex> lock(dev->mutex);
+            dev->record.error = error;
+            Log::Info("addons: dev: %s not started: %s", id.c_str(), error.c_str());
+            return false;
+        };
+        if (!dev_enabled_ || !dev_enabled_()) return refuse(kAddonDevOffError);
+        std::optional<AddonManifest> manifest = ReadAddonManifest(dev_folder, error);
+        if (!manifest) return refuse("addon.json: " + error);
+        if (manifest->id != id) return refuse("its addon.json now says it is \"" + manifest->id + "\": link the folder again");
+        if (manifest->api > kApiVersionMax)
+            return refuse("it needs API " + std::to_string(manifest->api) + "; this Ombra speaks up to " +
+                          std::to_string(kApiVersionMax));
+        if (action.empty() && !manifest->clip_actions.empty()) action = manifest->clip_actions.front().id;
+        if (!ClipActionOf(*manifest, action)) return refuse("that add-on has no such clip action");
+        addon.emplace();
+        addon->dir        = AddonDevSlot(id);
+        addon->entry_path = addon->dir + L"\\" + WideFromUtf8(manifest->entry);
+        addon->dev_source = dev_folder;
+        addon->manifest   = std::move(*manifest);
+    }
     const AddonManifest& m = addon->manifest;
+    // Every return from here on that a developer's add-on should see on its card.
+    const auto failed = [&] {
+        if (dev) {
+            std::lock_guard<std::mutex> lock(dev->mutex);
+            dev->record.error = error;
+        }
+        return false;
+    };
 
     const DWORD attrs = GetFileAttributesW(clip.c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
         error = "that clip can't be found";
-        return false;
+        return failed();
     }
     // Only the user's clips: the overlay asks for a path, and an add-on reads and writes beside it.
     auto state  = std::make_shared<RunState>();
@@ -578,34 +795,38 @@ bool AddonHost::RunClipAction(const std::string& id, const std::string& action, 
     state->asked = clip;
     if (state->clip.empty()) {
         error = "that file isn't in Ombra's clips folder";
-        return false;
+        return failed();
     }
     if (std::string why; !ReadClipInfo(state->clip, state->info, &why)) {
         Log::Info("addons: %ls isn't a clip (%s)", state->clip.c_str(), why.c_str());
         error = "that file isn't a clip Ombra can read";
-        return false;
+        return failed();
     }
     // Checked and claimed in one step: two add-ons started at once can't both have it.
     state->busy.emplace(state->clip);
     if (!state->busy->Alone()) {
         error = "that clip is being edited";
-        return false;
+        return failed();
     }
     state->id     = id;
     state->name   = m.name;
     state->action = action;
+    state->dev    = dev;
 
     std::optional<AddonApproval> approval;
     for (AddonApproval& a : LoadAddonApprovals())
         if (a.id == id) approval = std::move(a);
-    if (const char* problem = AddonApprovalProblem(m, approval ? &*approval : nullptr)) {
+    if (const char* problem = AddonApprovalProblem(m, approval ? &*approval : nullptr, dev != nullptr)) {
         error = problem;
+        if (dev) error += ": link its folder again to allow it";
         Log::Info("addons: %s not started: %s", id.c_str(), problem);
-        return false;
+        return failed();
     }
+    // A developer's add-on runs from a fresh copy of its folder, its entry unhashed.
+    if (dev && !CopyAddonDevFolder(addon->dev_source, addon->dir, error)) return failed();
 
     std::optional<AddonProcess> process = LaunchAddon(*addon, approval->entry_sha256, error);
-    if (!process) return false;
+    if (!process) return failed();
 
     auto run     = std::make_unique<Run>();
     run->host    = this;
@@ -619,7 +840,7 @@ bool AddonHost::RunClipAction(const std::string& id, const std::string& action, 
         error = "couldn't start the add-on";
         if (run->wait) CloseThreadpoolWait(run->wait);
         EndState(*state);
-        return false;  // `run` closes the job, which ends the process
+        return failed();  // `run` closes the job, which ends the process
     }
 
     PipeCaller caller;
@@ -628,6 +849,7 @@ bool AddonHost::RunClipAction(const std::string& id, const std::string& action, 
     caller.exe          = addon->entry_path;
     caller.addon        = id;
     caller.addon_scopes = m.scopes;
+    caller.addon_dev    = dev != nullptr;
     caller.addon_run    = JsonValue::MakeObject();
     caller.addon_run.Set("trigger", JsonValue::MakeStr("clip_action"));
     caller.addon_run.Set("action", JsonValue::MakeStr(action));
@@ -648,7 +870,11 @@ bool AddonHost::RunClipAction(const std::string& id, const std::string& action, 
         }
         run->process.Close();
         EndState(*state);
-        return false;
+        return failed();
+    }
+    if (dev) {
+        std::lock_guard<std::mutex> lock(dev->mutex);
+        dev->record.running = true;
     }
     std::lock_guard<std::mutex> lock(mutex_);  // before the wait: its callback looks the run up
     SetThreadpoolWait(run->wait, run->process.process(), nullptr);
@@ -686,10 +912,11 @@ void AddonHost::Exited(Run* run) {
     // Cancelled only if the cancel ended it: a run that crashed just before still counts its strike.
     end.cancelled = owned->cancelled && end.exit_code == kAddonCancelledExit;
     end.crashed   = !end.cancelled && AddonExitIsCrash(end.exit_code);
+    const std::shared_ptr<DevLog> dev = owned->state->dev;
     if (end.cancelled) {
         Log::Info("addons: %s ended (cancelled)", owned->id.c_str());
     } else if (end.crashed) {
-        end.disabled = Strike(owned->id);
+        end.disabled = !dev && Strike(owned->id);  // a developer's add-on is expected to crash
         Log::Warn("addons: %s crashed (0x%08lX)%s", owned->id.c_str(), end.exit_code,
                   end.disabled ? ": turned off until it's allowed again" : "");
     } else if (end.exit_code != 0) {
@@ -703,6 +930,15 @@ void AddonHost::Exited(Run* run) {
     owned->process.Close();
     end.written = EndState(*owned->state);
     end.name    = owned->state->name;
+    if (dev) {
+        std::lock_guard<std::mutex> lock(dev->mutex);
+        dev->record.running   = false;
+        dev->record.ended     = true;
+        dev->record.exit_code = end.exit_code;
+        dev->record.crashed   = end.crashed;
+        dev->record.cancelled = end.cancelled;
+        dev->record.written   = end.written;
+    }
     ended_runs_.fetch_add(1);  // after EndState: a list taken on seeing it has the clip in place
     if (on_end_) on_end_(owned->id, end);
 }

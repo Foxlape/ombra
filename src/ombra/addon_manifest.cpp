@@ -327,6 +327,16 @@ std::optional<AddonManifest> ParseAddonManifest(const std::string& text, std::st
     return m;
 }
 
+std::optional<AddonManifest> ReadAddonManifest(const std::wstring& dir, std::string& error) {
+    bool              read_ok = false;
+    const std::string text    = ReadSmallFile(dir + L"\\addon.json", read_ok);
+    if (!read_ok) {
+        error = "addon.json is missing, unreadable or over " + std::to_string(kAddonManifestMaxBytes / 1024) + " KB";
+        return std::nullopt;
+    }
+    return ParseAddonManifest(text, error);
+}
+
 std::vector<InstalledAddon> ScanAddons(const std::wstring& root, int api_max) {
     std::map<std::string, InstalledAddon> best;  // by id: sorted, one each
     std::error_code ec;
@@ -339,15 +349,8 @@ std::vector<InstalledAddon> ScanAddons(const std::wstring& root, int api_max) {
             const std::wstring dir      = version_dir.path().wstring();
             const std::wstring manifest = dir + L"\\addon.json";
             if (!fs::is_regular_file(manifest, ec2)) continue;
-            bool              read_ok = false;
-            const std::string text    = ReadSmallFile(manifest, read_ok);
-            if (!read_ok) {
-                Log::Warn("addons: skipped %ls: couldn't read addon.json (missing, unreadable or over %llu bytes)",
-                          dir.c_str(), static_cast<unsigned long long>(kAddonManifestMaxBytes));
-                continue;
-            }
             std::string                  error;
-            std::optional<AddonManifest> m = ParseAddonManifest(text, error);
+            std::optional<AddonManifest> m = ReadAddonManifest(dir, error);
             if (!m) {
                 Log::Warn("addons: skipped %ls: %s", dir.c_str(), error.c_str());
                 continue;

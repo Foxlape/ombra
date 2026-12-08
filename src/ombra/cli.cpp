@@ -790,11 +790,157 @@ int RunStop(int argc) {
     return kExitOk;
 }
 
+// ---- a developer's add-on (addon_dev.h) ----------------------------------------------------------
+
+// A path as the engine needs it: absolute, from this shell's current folder.
+std::wstring FullPath(const std::wstring& path) {
+    const DWORD n = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+    if (n == 0) return path;
+    std::wstring out(n, L'\0');
+    const DWORD m = GetFullPathNameW(path.c_str(), n, out.data(), nullptr);
+    out.resize(m < n ? m : 0);
+    return out.empty() ? path : out;
+}
+
+std::wstring JoinStrings(const JsonValue* list) {
+    std::wstring out;
+    if (list && list->type == JsonValue::Type::Array)
+        for (const JsonValue& v : list->arr)
+            if (v.type == JsonValue::Type::String) out += (out.empty() ? L"" : L", ") + Wide(v.str);
+    return out.empty() ? L"none" : out;
+}
+
+int RunAddonDev(const Args& args) {
+    if (args.positional.size() != 2) return UsageError(L"addon dev takes the add-on's folder");
+    JsonValue req = Request("addon_dev");
+    req.Set("folder", JsonValue::MakeStr(Utf8(FullPath(args.positional[1]))));
+    const Answer answer = Ask(args, std::move(req), kRequestTimeoutMs);
+    if (!answer.resp) return answer.exit_code;
+    const JsonValue& resp = *answer.resp;
+    if (!IsOk(resp)) return EngineFailure(args.Has(L"--json"), resp);
+    if (args.Has(L"--json")) {
+        PrintJson(WithoutId(resp));
+        return kExitOk;
+    }
+    Out(L"Linked " + Wide(StrField(resp, "name")) + L" " + Wide(StrField(resp, "version")) + L" (" +
+        Wide(StrField(resp, "addon")) + L")");
+    Out(L"  allowed: " + JoinStrings(resp.Find("scopes")) + L"; access: " + Wide(StrField(resp, "access")));
+    Out(L"  clip actions: " + JoinStrings(resp.Find("actions")));
+    return kExitOk;
+}
+
+volatile LONG g_addon_cancel = 0;
+
+// Ctrl+C while an add-on runs: cancel it (what it was writing is deleted), then return.
+BOOL WINAPI AddonRunCtrlHandler(DWORD event) {
+    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) return FALSE;
+    InterlockedExchange(&g_addon_cancel, 1);
+    return TRUE;
+}
+
+// Runs a linked add-on's clip action on a clip and follows it to its end: its `log` lines on
+// stderr as they come, the clip it made on stdout.
+int RunAddonRun(const Args& args) {
+    if (args.positional.size() != 3) return UsageError(L"addon run takes the add-on's id and a clip");
+    const bool        json = args.Has(L"--json");
+    const std::string id   = Utf8(args.positional[1]);
+    JsonValue req = Request("addon_dev_run");
+    req.Set("addon", JsonValue::MakeStr(id));
+    req.Set("path", JsonValue::MakeStr(Utf8(FullPath(args.positional[2]))));
+    if (const std::wstring* action = args.Value(L"--action")) req.Set("action", JsonValue::MakeStr(Utf8(*action)));
+
+    Pipe pipe;
+    if (const int code = OpenSession(args, "addon_dev_run", pipe); code != kExitOk) return code;
+    double next_id = 2;
+    const auto ask = [&](JsonValue r) {
+        r.Set("id", JsonValue::MakeNum(next_id++));
+        return pipe.Request(r, kRequestTimeoutMs);
+    };
+    // Before the run starts: a Ctrl+C at any point after must cancel it, not end only this process.
+    InterlockedExchange(&g_addon_cancel, 0);
+    SetConsoleCtrlHandler(AddonRunCtrlHandler, TRUE);
+    const std::optional<JsonValue> started = ask(std::move(req));
+    if (!started || !IsOk(*started)) SetConsoleCtrlHandler(AddonRunCtrlHandler, FALSE);
+    if (!started) return Fail(json, "addon_dev_run", "no_answer", L"" OMBRA_PRODUCT_NAME " didn't answer");
+    if (!IsOk(*started)) return EngineFailure(json, *started);
+
+    bool                     cancel_sent = false;
+    double                   from = 0;
+    std::optional<JsonValue> status;
+    while (true) {
+        if (InterlockedCompareExchange(&g_addon_cancel, 0, 0) && !cancel_sent) {
+            JsonValue cancel = Request("addon_dev_cancel");
+            cancel.Set("addon", JsonValue::MakeStr(id));
+            ask(std::move(cancel));  // not running any more is fine: the status says how it ended
+            cancel_sent = true;
+        }
+        JsonValue poll = Request("addon_dev_status");
+        poll.Set("addon", JsonValue::MakeStr(id));
+        poll.Set("from", JsonValue::MakeNum(from));
+        status = ask(std::move(poll));
+        if (!status || !IsOk(*status)) break;
+        const JsonValue* first = status->Find("first_line");
+        const JsonValue* lines = status->Find("lines");
+        if (first && first->type == JsonValue::Type::Number && first->num > from)
+            Emit(STD_ERROR_HANDLE, L"(" + std::to_wstring(static_cast<long long>(first->num - from)) + L" lines dropped)\n");
+        if (lines && lines->type == JsonValue::Type::Array) {
+            for (const JsonValue& l : lines->arr)
+                if (l.type == JsonValue::Type::String) Emit(STD_ERROR_HANDLE, Wide(l.str) + L"\n");
+            if (first && first->type == JsonValue::Type::Number) from = first->num + static_cast<double>(lines->arr.size());
+        }
+        const JsonValue* running = status->Find("running");
+        if (!running || running->type != JsonValue::Type::Bool || !running->b) break;
+        Sleep(250);
+    }
+    SetConsoleCtrlHandler(AddonRunCtrlHandler, FALSE);
+    if (!status) return Fail(json, "addon_dev_status", "no_answer", L"" OMBRA_PRODUCT_NAME " stopped answering");
+    if (!IsOk(*status)) return EngineFailure(json, *status);
+    if (json) {
+        JsonValue out = WithoutId(*status);
+        out.obj.erase(std::remove_if(out.obj.begin(), out.obj.end(), [](const auto& kv) {
+                          return kv.first == "lines" || kv.first == "first_line";
+                      }),
+                      out.obj.end());
+        PrintJson(out);
+    }
+    const auto flag = [&](const char* key) {
+        const JsonValue* v = status->Find(key);
+        return v && v->type == JsonValue::Type::Bool && v->b;
+    };
+    const JsonValue* code   = status->Find("exit_code");
+    const DWORD      exit   = code && code->type == JsonValue::Type::Number ? static_cast<DWORD>(code->num) : 0;
+    const std::string made  = StrField(*status, "written");
+    if (!json && !made.empty()) Out(Wide(made));
+    if (flag("cancelled")) {
+        if (!json) Err(L"cancelled");
+        return kExitError;
+    }
+    if (exit == 0) return kExitOk;
+    if (!json) {
+        wchar_t text[64];
+        swprintf(text, 64, flag("crashed") ? L"the add-on crashed (0x%08lX)" : L"the add-on exited with code %ld",
+                 flag("crashed") ? exit : static_cast<long>(exit));
+        Err(text);
+    }
+    return kExitError;
+}
+
+int RunAddon(int argc, wchar_t** argv) {
+    int code = kExitOk;
+    const auto args = ParseArgs(argc, argv, {L"--action"}, {}, &code);
+    if (!args) return code;
+    const std::wstring action = args->positional.empty() ? std::wstring() : args->positional[0];
+    if (action == L"run") return RunAddonRun(*args);
+    if (action != L"dev") return UsageError(L"addon takes dev or run");
+    if (args->Value(L"--action")) return UsageError(L"--action is for addon run");
+    return RunAddonDev(*args);
+}
+
 }  // namespace
 
 bool IsCliCommand(const wchar_t* arg) {
     if (!arg) return false;
-    for (const wchar_t* command : {L"clip", L"marker", L"record", L"status", L"replay", L"watch", L"start", L"stop", L"help"})
+    for (const wchar_t* command : {L"clip", L"marker", L"record", L"status", L"replay", L"watch", L"start", L"stop", L"addon", L"help"})
         if (std::wcscmp(arg, command) == 0) return true;
     return false;
 }
@@ -827,6 +973,13 @@ int PrintCliUsage(bool error) {
         L"        Start " OMBRA_PRODUCT_NAME " in the background if it isn't running.\n"
         L"  stop\n"
         L"        Close " OMBRA_PRODUCT_NAME " as its tray Exit does and wait until it has.\n"
+        L"  addon dev FOLDER\n"
+        L"        Link the add-on you are making in FOLDER and allow what its addon.json asks for.\n"
+        L"        Needs \"developer.addons\": true in " OMBRA_PRODUCT_NAME "'s config.json.\n"
+        L"  addon run ID CLIP [--action A]\n"
+        L"        Run a linked add-on's clip action (default: its first) on CLIP from a fresh copy\n"
+        L"        of its folder, print its log lines as they come and the clip it made. Ctrl+C\n"
+        L"        cancels it.\n"
         L"\n"
         L"Every command but start and stop also takes:\n"
         L"  --json      Print " OMBRA_PRODUCT_NAME "'s answer as one line of JSON.\n"
@@ -850,6 +1003,7 @@ int RunCli(int argc, wchar_t** argv) {
     if (command == L"watch") return RunWatch(argc, argv);
     if (command == L"start") return RunStart(argc);
     if (command == L"stop") return RunStop(argc);
+    if (command == L"addon") return RunAddon(argc, argv);
     return UsageError(L"unknown command " + command);
 }
 

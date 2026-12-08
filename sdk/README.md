@@ -194,6 +194,7 @@ you're done with them.
 | `clip_write_finish` (clip_write) | none | `path`. Errors: `still_open`, `not_a_clip`, `failed` |
 | `progress` (progress) | `fraction`? (0..1), `text`? (at most 128 bytes) | `{}` |
 | `frame_pass` (clip_read, clip_write) | `label`?, `fps`? | `handle`: a pipe to Ombra's exporter |
+| `log` (none) | `text` (each line cut at 1000 bytes; Ombra keeps a run's first 500 lines) | `{}` |
 
 A request outside your scopes is refused with `not_allowed`.
 
@@ -227,8 +228,21 @@ A request outside your scopes is refused with `not_allowed`.
 
 ## Trying your add-on
 
-Not possible yet: Ombra installs only through its own approval step, and there is no way yet
-to point it at your folder.
+Link your build folder (the one holding `addon.json` and your entry exe) and run it on a clip from
+the command line:
+
+1. Turn on add-on development: set `"developer.addons": true` in `%APPDATA%\Ombra\config.json`,
+   then restart Ombra (`ombra stop`, `ombra start`). Nothing links or runs while it is off.
+2. `ombra addon dev <folder>` links the folder and allows what its `addon.json` asks for.
+3. `ombra addon run <id> <clip> [--action <action id>]` runs a clip action (default: the first)
+   on a clip in Ombra's clips folder. Your `Log` lines print as they come, then the path of the
+   clip you made. Ctrl+C cancels the run. The exit code is 0 when your add-on exited 0.
+
+Each run starts from a fresh copy of the folder, so rebuild freely between runs, even while one
+runs: there's no need to link again. Linking again is needed only when `addon.json` asks for
+more scopes or other access, or changes its `id`. A linked add-on has no deadline for its hello
+or frame answers, so you can stop at a breakpoint, and its crashes never disable it. It runs
+with the access its manifest asks for, in the same sandbox as an installed add-on.
 
 ## Versions
 

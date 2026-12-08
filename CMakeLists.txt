@@ -160,6 +160,7 @@ add_library(ombra_core STATIC
     src/ombra/cli.cpp
     src/ombra/addon_manifest.cpp
     src/ombra/addon_host.cpp
+    src/ombra/addon_dev.cpp
     src/ombra/derived_clip.cpp
     src/ombra/frame_pass.cpp
     src/ombra/addon_launch.cpp

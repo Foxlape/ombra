@@ -72,7 +72,7 @@ bool AddonFramePass::Io(bool write, void* data, DWORD size, DWORD& done) {
     done      = 0;
     const BOOL started = write ? WriteFile(pipe_, data, size, nullptr, &ov) : ReadFile(pipe_, data, size, nullptr, &ov);
     if (!started && GetLastError() != ERROR_IO_PENDING) return false;
-    if (WaitForSingleObject(io_event_, kFramePassSyncTimeoutMs) != WAIT_OBJECT_0) {
+    if (WaitForSingleObject(io_event_, timeout_ms_) != WAIT_OBJECT_0) {
         CancelIoEx(pipe_, &ov);
         GetOverlappedResult(pipe_, &ov, &done, TRUE);  // the cancel lands before `ov` goes away
         timed_out_ = true;
@@ -179,7 +179,7 @@ bool AddonFramePass::Answer(const char* type, ID3D11Texture2D* frame, bool& out,
     }
     out = output->b;
     if (!out) return true;
-    HRESULT hr = out_mutex_->AcquireSync(1, kFramePassSyncTimeoutMs);
+    HRESULT hr = out_mutex_->AcquireSync(1, timeout_ms_);
     if (hr != S_OK) {
         error = hr == static_cast<HRESULT>(WAIT_TIMEOUT) ? "the add-on didn't hand its frame over" : Hr("AcquireSync(output)", hr);
         return false;
@@ -190,7 +190,7 @@ bool AddonFramePass::Answer(const char* type, ID3D11Texture2D* frame, bool& out,
 }
 
 bool AddonFramePass::Frame(ID3D11Texture2D* frame, uint32_t index, double time_s, bool& out, std::string& error) {
-    const HRESULT hr = in_mutex_->AcquireSync(0, kFramePassSyncTimeoutMs);
+    const HRESULT hr = in_mutex_->AcquireSync(0, timeout_ms_);
     if (hr != S_OK) {
         error = hr == static_cast<HRESULT>(WAIT_TIMEOUT) ? "the add-on didn't give the last frame back" : Hr("AcquireSync(input)", hr);
         return false;

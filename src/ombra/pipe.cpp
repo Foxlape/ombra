@@ -178,6 +178,7 @@ const char* AddonRefusal(const std::string& type, AddonScopes scopes) {
                    : "this add-on wasn't allowed to read the clip and write one";
     if (type == "progress")
         return HasScope(scopes, AddonScope::kProgress) ? nullptr : "this add-on wasn't allowed to show progress";
+    if (type == "log") return nullptr;  // every add-on: its lines are bounded and named after it
     return "add-ons can't do that yet";
 }
 
@@ -542,7 +543,7 @@ void PipeServer::ServeClient(HANDLE pipe, const PipeCaller* addon) {
             surface == PipeSurface::kInternal ? kMaxMessageBytes : kMaxApiMessageBytes;
         std::string line;
         // A client that never says hello would hold this thread and its pipe instance forever.
-        const ULONGLONG deadline = surface ? 0 : GetTickCount64() + kHelloTimeoutMs;
+        const ULONGLONG deadline = surface || caller.addon_dev ? 0 : GetTickCount64() + kHelloTimeoutMs;
         if (!ReadLine(pipe, read_io, stop_event_, pending, line, max_bytes, deadline,
                       subscription ? subscription->Wake() : nullptr, &send_events))
             break;

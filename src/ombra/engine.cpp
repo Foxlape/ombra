@@ -549,7 +549,7 @@ std::vector<ProcessEntry> SnapshotProcesses() {
 // so a toast says it (an isolated instance shows none, SpawnToastProcess).
 int RunExport(const Config& cfg, int argc, wchar_t** argv) {
     if (argc < 6) {
-        std::printf("error usage: export SRC DST START END [--tracks 1,0,...] [--replace] [--cancel HANDLE] [--overlay HANDLE] [--frame-pass HANDLE --frame-addon HANDLE --frame-fps N --output HANDLE]\n");
+        std::printf("error usage: export SRC DST START END [--tracks 1,0,...] [--replace] [--cancel HANDLE] [--overlay HANDLE] [--frame-pass HANDLE --frame-addon HANDLE --frame-fps N --output HANDLE [--frame-patient]]\n");
         return 2;
     }
     const std::wstring src = argv[2], dst = argv[3];
@@ -562,12 +562,14 @@ int RunExport(const Config& cfg, int argc, wchar_t** argv) {
     // the add-on, the add-on's process and the file to write; the rate the add-on asked for.
     HANDLE   frame_pipe = nullptr, frame_addon = nullptr, output = nullptr;
     uint32_t frame_fps  = 0;
+    bool     frame_patient = false;  // a developer's add-on: no deadline on its answers
     const auto handle_arg = [](const wchar_t* text) {
         return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(_wcstoui64(text, nullptr, 10)));
     };
     for (int i = 6; i < argc; ++i) {
         const std::wstring arg = argv[i];
         if (arg == L"--replace") replace = true;
+        if (arg == L"--frame-patient") frame_patient = true;
         if (i + 1 >= argc) continue;
         if (arg == L"--frame-pass") {
             frame_pipe = handle_arg(argv[i + 1]);
@@ -613,7 +615,7 @@ int RunExport(const Config& cfg, int argc, wchar_t** argv) {
             std::printf("error a frame pass needs --frame-pass, --frame-addon, --frame-fps and --output\n");
             return 2;
         }
-        pass.emplace(frame_pipe, frame_addon, frame_fps);
+        pass.emplace(frame_pipe, frame_addon, frame_fps, frame_patient ? INFINITE : kFramePassSyncTimeoutMs);
         options.pass = &*pass;
     }
     options.output = output;
@@ -1679,6 +1681,7 @@ int RunEngine(int argc, wchar_t** argv) {
                 if (show == ToastShow::kPopup) SpawnAppToast(event, WideFromUtf8(end.name));
                 else SpawnToast(event, show);
             });
+        addon_host->SetDevEnabled([&cfg] { return ReadLiveConfig(cfg, [](const Config& c) { return c.developer_addons; }); });
         addon_host->Scan();
         pipe_api.addons = addon_host.get();
         // A failed Start() here means another ombra.exe instance already owns the pipe's single-

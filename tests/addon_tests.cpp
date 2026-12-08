@@ -11,6 +11,7 @@
 #include "ombra/addon_manifest.h"
 #include "ombra/clip_file.h"
 #include "ombra/derived_clip.h"
+#include "ombra/frame_pass.h"
 #include "ombra/mux.h"
 #include "ombra/paths.h"
 #include "ombra/pipe.h"
@@ -375,6 +376,7 @@ struct HostRig {
                           if (t == "clip_write_finish") return host.ClipWriteFinish(caller.addon_run_id, req);
                           if (t == "progress") return host.Progress(caller.addon_run_id, req);
                           if (t == "frame_pass") return host.FramePass(caller.addon_run_id, req);
+                          if (t == "log") return host.LogText(caller.addon_run_id, req);
                           return JsonValue::MakeObject();
                       }};
     std::mutex               mutex;
@@ -944,6 +946,299 @@ TEST_CASE("gpu: a frame pass that hangs or crashes leaves no clip and no export 
     CHECK(PartFiles() == 0);
     CHECK(ChildProcesses() == 0);
     CHECK_FALSE(fs::exists(TestOutputPath(L"addons-frames-bad (Frames).mp4")));
+}
+
+namespace {
+
+// A developer's add-on folder outside the add-ons root: the stub doing `instructions`, as `id`.
+fs::path DevFolder(const std::string& id, const std::string& instructions, const std::string& triggers = kClipTools) {
+    wchar_t self[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    const fs::path dir = fs::path(Instance().data_dir) / "dev-src" / id;
+    fs::remove_all(dir);
+    fs::create_directories(dir / "assets");
+    fs::copy_file(fs::path(self).parent_path() / L"ombra-addon-stub.exe", dir / L"stub.exe");
+    WriteText(dir / "stub.txt", instructions);
+    WriteText(dir / "assets" / "note.txt", "copied too");
+    WriteText(dir / "addon.json", R"({"id":")" + id + R"(","name":"Dev stub","version":"0.1.0","author":"Tests","api":1,)"
+                                  R"("entry":"stub.exe",)" + triggers + "}");
+    return dir;
+}
+
+void RewriteFile(const fs::path& path, const std::string& from, const std::string& to) {
+    std::ifstream in(path, std::ios::binary);
+    std::string   text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    const size_t at = text.find(from);
+    REQUIRE(at != std::string::npos);
+    text.replace(at, from.size(), to);
+    WriteText(path, text);
+}
+
+// Links, slots and sources, after a test and before (a failed run may have left them).
+struct DevCleanup {
+    DevCleanup() { Clear(); }
+    ~DevCleanup() { Clear(); }
+    static void Clear() {
+        std::error_code ec;
+        fs::remove_all(AddonDevRoot(), ec);
+        fs::remove_all(fs::path(Instance().data_dir) / "dev-src", ec);
+    }
+};
+
+// A dev rig: the Developer switch is `on`.
+struct DevRig : HostRig {
+    std::atomic<bool> on{true};
+    DevRig() { host.SetDevEnabled([this] { return on.load(); }); }
+};
+
+AddonDevRecord WaitDevEnd(AddonHost& host, const std::string& id) {
+    std::optional<AddonDevRecord> rec;
+    for (int i = 0; i < 1000; ++i) {
+        rec = host.DevRecord(id);
+        if (rec && rec->ended) break;
+        Sleep(10);
+    }
+    REQUIRE(rec);
+    REQUIRE(rec->ended);
+    return *rec;
+}
+
+}  // namespace
+
+TEST_CASE("addons dev: nothing links or runs with the Developer switch off") {
+    const DevCleanup       dev;
+    const ContainerCleanup cleanup{"stub-dev-off"};
+    const std::wstring     clip   = AClip(L"addons-dev-off.mp4");
+    const fs::path         folder = DevFolder("stub-dev-off", "exit\n");
+    DevRig rig;
+    rig.on = false;
+    AddonManifest m;
+    std::string   error;
+    CHECK_FALSE(rig.host.LinkDev(folder.wstring(), m, error));
+    CHECK(error == kAddonDevOffError);
+    CHECK_FALSE(rig.host.IsDevLinked("stub-dev-off"));
+    CHECK(LoadAddonDevLinks().empty());
+
+    rig.on = true;
+    REQUIRE_MESSAGE(rig.host.LinkDev(folder.wstring(), m, error), error);
+    rig.on = false;
+    CHECK_FALSE(rig.host.RunClipAction("stub-dev-off", "blur", clip, error));
+    CHECK(error == kAddonDevOffError);
+    const std::optional<AddonDevRecord> rec = rig.host.DevRecord("stub-dev-off");
+    REQUIRE(rec);
+    CHECK(rec->error == error);
+    CHECK_FALSE(rec->running);
+    CHECK(rig.host.Running() == 0);
+}
+
+TEST_CASE("addons dev: a linked folder runs confined from a fresh copy, read again at each run") {
+    const DevCleanup       dev;
+    const ContainerCleanup cleanup{"stub-dev"};
+    const std::wstring     clip   = AClip(L"addons-dev.mp4");
+    const fs::path         folder = DevFolder("stub-dev", "hello\nblur\n" + NarrowUtf8(clip) + "\n");
+    DevRig rig;
+    std::string error;
+    AddonManifest m;
+    CHECK_FALSE(rig.host.LinkDev((folder / "missing").wstring(), m, error));
+    CHECK(error == "that folder can't be found");
+    REQUIRE_MESSAGE(rig.host.LinkDev(folder.wstring(), m, error), error);
+    CHECK(m.id == "stub-dev");
+    CHECK(rig.host.IsDevLinked("stub-dev"));
+    CHECK_FALSE(rig.host.DevRecord("stub-dev"));  // hasn't run
+
+    // The hello names the action and clip (else exit 3); confined (the hello test's container).
+    REQUIRE_MESSAGE(rig.host.RunClipAction("stub-dev", "blur", clip, error), error);
+    AddonDevRecord rec = WaitDevEnd(rig.host, "stub-dev");
+    CHECK(rec.exit_code == 0);
+    CHECK(rec.error.empty());
+    const fs::path slot = AddonDevSlot("stub-dev");
+    CHECK(fs::exists(slot / "stub.exe"));
+    CHECK(fs::exists(slot / "assets" / "note.txt"));
+
+    // A rebuild: new instructions and an unhashed entry run without linking again; the copy follows.
+    WriteText(folder / "stub.txt", "log\n7\n");
+    fs::remove(folder / "assets" / "note.txt");
+    REQUIRE_MESSAGE(rig.host.RunClipAction("stub-dev", "", clip, error), error);  // its first action
+    rec = WaitDevEnd(rig.host, "stub-dev");
+    CHECK(rec.exit_code == 7);
+    CHECK_FALSE(rec.crashed);
+    CHECK(rec.lines == std::vector<std::string>{"first", "second line", "third"});
+    CHECK(rec.first_line == 0);
+    CHECK_FALSE(fs::exists(slot / "assets" / "note.txt"));
+    const std::optional<AddonDevRecord> tail = rig.host.DevRecord("stub-dev", 2);
+    REQUIRE(tail);
+    CHECK(tail->first_line == 2);
+    CHECK(tail->lines == std::vector<std::string>{"third"});
+
+    SUBCASE("asking for more needs linking again") {
+        RewriteFile(folder / "addon.json", R"("progress"])", R"("progress","control"])");
+        CHECK_FALSE(rig.host.RunClipAction("stub-dev", "blur", clip, error));
+        CHECK(error == "this add-on asks for access it wasn't allowed: link its folder again to allow it");
+        CHECK(rig.host.DevRecord("stub-dev")->error == error);
+        REQUIRE_MESSAGE(rig.host.LinkDev(folder.wstring(), m, error), error);
+        CHECK_MESSAGE(rig.host.RunClipAction("stub-dev", "blur", clip, error), error);
+        CHECK(WaitDevEnd(rig.host, "stub-dev").error.empty());
+    }
+    SUBCASE("a broken manifest or another id doesn't start") {
+        RewriteFile(folder / "addon.json", R"("id":"stub-dev")", R"("id":"stub-renamed")");
+        CHECK_FALSE(rig.host.RunClipAction("stub-dev", "blur", clip, error));
+        CHECK(error == "its addon.json now says it is \"stub-renamed\": link the folder again");
+        WriteText(folder / "addon.json", "{");
+        CHECK_FALSE(rig.host.RunClipAction("stub-dev", "blur", clip, error));
+        CHECK(error.rfind("addon.json: ", 0) == 0);
+    }
+    SUBCASE("an installed add-on's approval isn't a developer's, nor the reverse") {
+        std::vector<AddonApproval> approvals = LoadAddonApprovals();
+        REQUIRE(approvals.size() == 1);
+        CHECK(approvals[0].dev);
+        CHECK(approvals[0].entry_sha256.empty());
+        approvals[0].dev          = false;
+        approvals[0].entry_sha256 = std::string(64, 'a');
+        REQUIRE(SaveAddonApprovals(approvals));
+        CHECK_FALSE(rig.host.RunClipAction("stub-dev", "blur", clip, error));
+        CHECK(error == "this add-on hasn't been allowed yet: link its folder again to allow it");
+    }
+    CHECK(rig.host.Running() == 0);
+}
+
+TEST_CASE("addons dev: crashes are no strikes, and links outlive the host unless an installed add-on takes the id") {
+    const DevCleanup       dev;
+    const ContainerCleanup cleanup{"stub-dev-crashy"};
+    const std::wstring     clip   = AClip(L"addons-dev-crashy.mp4");
+    const fs::path         folder = DevFolder("stub-dev-crashy", "crash\n");
+    {
+        DevRig rig;
+        AddonManifest m;
+        std::string   error;
+        REQUIRE_MESSAGE(rig.host.LinkDev(folder.wstring(), m, error), error);
+        for (size_t i = 0; i <= static_cast<size_t>(kAddonStrikes); ++i) {
+            CAPTURE(i);
+            REQUIRE_MESSAGE(rig.host.RunClipAction("stub-dev-crashy", "blur", clip, error), error);
+            const std::optional<AddonRunEnd> end = rig.End(i);
+            REQUIRE(end);
+            CHECK(end->crashed);
+            CHECK_FALSE(end->disabled);
+            const AddonDevRecord rec = WaitDevEnd(rig.host, "stub-dev-crashy");
+            CHECK(rec.crashed);
+            CHECK(rec.exit_code == 0xC0000005);
+        }
+    }
+    {
+        DevRig rig;
+        rig.host.Scan();
+        CHECK(rig.host.IsDevLinked("stub-dev-crashy"));
+    }
+    const ContainerCleanup installed_cleanup{"stub-dev-crashy"};
+    InstallStub("stub-dev-crashy", "exit\n", false, kClipTools);
+    {
+        DevRig rig;
+        rig.host.Scan();
+        CHECK_FALSE(rig.host.IsDevLinked("stub-dev-crashy"));
+        AddonManifest m;
+        std::string   error;
+        CHECK_FALSE(rig.host.LinkDev(folder.wstring(), m, error));
+        CHECK(error == "an installed add-on already has the id \"stub-dev-crashy\"");
+    }
+    fs::remove_all(fs::path(AddonsRoot()) / "stub-dev-crashy");
+}
+
+TEST_CASE("addons dev: the copy follows a linked file, skips a linked folder and clears the last one") {
+    const DevCleanup dev;
+    const fs::path   src  = fs::path(Instance().data_dir) / "dev-src" / "links";
+    const fs::path   out  = fs::path(Instance().data_dir) / "dev-src" / "links-target";
+    const fs::path   slot = AddonDevSlot("stub-links");
+    fs::create_directories(src / "sub");
+    fs::create_directories(out / "deep");
+    WriteText(src / "sub" / "plain.txt", "plain");
+    WriteText(out / "entry.txt", "linked file");
+    WriteText(out / "deep" / "x.txt", "outside");
+    const bool file_link =
+        CreateSymbolicLinkW((src / "entry.txt").c_str(), (out / "entry.txt").c_str(), SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE);
+    // A junction: no privilege needed, unlike a symlink.
+    std::wstring cmd = L"cmd.exe /c mklink /J \"" + (src / "outside").wstring() + L"\" \"" + (out / "deep").wstring() + L"\"";
+    STARTUPINFOW        si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    REQUIRE(CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi));
+    WaitForSingleObject(pi.hProcess, 10000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    REQUIRE(fs::exists(src / "outside" / "x.txt"));
+    if (!file_link) MESSAGE("file symlinks need Developer Mode here: a linked file isn't checked");
+
+    // A last run's copy with something the new one doesn't have.
+    for (int i = 0; i < 50; ++i) WriteText(slot / ("stale" + std::to_string(i) + ".dll"), "old");
+    std::string error;
+    REQUIRE_MESSAGE(CopyAddonDevFolder(src.wstring(), slot.wstring(), error), error);
+    CHECK(fs::exists(slot / "sub" / "plain.txt"));
+    CHECK_FALSE(fs::exists(slot / "stale0.dll"));
+    CHECK(std::distance(fs::directory_iterator(slot), fs::directory_iterator()) == (file_link ? 2 : 1));
+    if (file_link) {
+        CHECK_FALSE(fs::is_symlink(slot / "entry.txt"));
+        std::ifstream     in(slot / "entry.txt", std::ios::binary);
+        const std::string copied((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(copied == "linked file");
+    }
+    CHECK_FALSE(fs::exists(slot / "outside"));
+
+    fs::remove(out / "entry.txt");  // a link to nothing fails the copy, naming it
+    if (file_link) {
+        CHECK_FALSE(CopyAddonDevFolder(src.wstring(), slot.wstring(), error));
+        CHECK(error == "entry.txt is a link to a file that can't be found");
+    }
+    fs::remove(src / "outside");  // the junction, not what it points to
+    fs::remove_all(out);
+}
+
+TEST_CASE("addons dev: a developer's add-on may say hello after the deadline an app has") {
+    const DevCleanup       dev;
+    const ContainerCleanup cleanup{"stub-dev-late"};
+    const std::wstring     clip   = AClip(L"addons-dev-late.mp4");
+    const fs::path         folder = DevFolder("stub-dev-late", "hello-late\n" + std::to_string(kHelloTimeoutMs + 1500) + "\n");
+    DevRig rig;
+    AddonManifest m;
+    std::string   error;
+    REQUIRE_MESSAGE(rig.host.LinkDev(folder.wstring(), m, error), error);
+    REQUIRE_MESSAGE(rig.host.RunClipAction("stub-dev-late", "blur", clip, error), error);
+    const AddonDevRecord rec = WaitDevEnd(rig.host, "stub-dev-late");
+    CHECK(rec.exit_code == 0);  // 4: the connection was closed before the hello
+    CHECK(rig.host.Running() == 0);
+}
+
+TEST_CASE("addons: log lines are cut, cleaned and never empty") {
+    CHECK(AddonLogLines("a\r\nb\n\n\rc") == std::vector<std::string>{"a", "b", "c"});
+    CHECK(AddonLogLines("tab\there\x1b[31m  ") == std::vector<std::string>{"tab here [31m"});
+    CHECK(AddonLogLines("").empty());
+    CHECK(AddonLogLines("bad \xFF\xC3 byte") == std::vector<std::string>{"bad \xEF\xBF\xBD\xEF\xBF\xBD byte"});
+    const std::string long_line = std::string(kAddonLogLineMaxBytes - 1, 'x') + "\xC3\xA9";  // é across the cut
+    const std::vector<std::string> cut = AddonLogLines(long_line);
+    REQUIRE(cut.size() == 1);
+    CHECK(cut[0] == std::string(kAddonLogLineMaxBytes - 1, 'x'));
+}
+
+TEST_CASE("gpu: a developer's frame pass may hold a frame past the deadline an installed one has" *
+          doctest::test_suite("gpu")) {
+    const DevCleanup       dev;
+    const ContainerCleanup cleanup{"stub-dev-slow"};
+    const std::wstring     clip   = AClip(L"addons-dev-slow.mp4");
+    const fs::path         folder = DevFolder("stub-dev-slow", "frames-slow\n" + std::to_string(kFramePassSyncTimeoutMs + 1500) + "\n");
+    DevRig rig;
+    UseBuiltExporter(rig);
+    AddonManifest m;
+    std::string   error;
+    REQUIRE_MESSAGE(rig.host.LinkDev(folder.wstring(), m, error), error);
+    REQUIRE_MESSAGE(rig.host.RunClipAction("stub-dev-slow", "blur", clip, error), error);
+    std::optional<AddonDevRecord> rec;
+    for (int i = 0; i < 3000; ++i) {  // 30 s
+        rec = rig.host.DevRecord("stub-dev-slow");
+        if (rec && rec->ended) break;
+        Sleep(10);
+    }
+    REQUIRE(rec);
+    REQUIRE(rec->ended);
+    CHECK(rec->exit_code == 0);  // 11: the pass failed
+    CHECK_FALSE(rec->written.empty());
+    CHECK(PartFiles() == 0);
 }
 
 }  // namespace ombra::test

@@ -17,6 +17,7 @@
 // whatever a run leaves unfinished is deleted. Cancel ends the process (kAddonCancelledExit).
 #pragma once
 
+#include "ombra/addon_dev.h"
 #include "ombra/addon_manifest.h"
 #include "ombra/pipe.h"
 
@@ -29,6 +30,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,12 +44,21 @@ inline constexpr size_t    kAddonProgressTextMaxBytes = 128;
 // How long clip_write_finish waits for a frame pass's export to exit.
 inline constexpr DWORD     kFramePassFinishWaitMs = 15000;
 
+// The `log` request: longer lines are cut; past the per-run count, Ombra's log takes no more (a
+// developer's add-on's own record still does, up to kAddonDevLogLines).
+inline constexpr size_t kAddonLogLineMaxBytes = 1000;
+inline constexpr size_t kAddonLogLinesPerRun  = 500;
+inline constexpr size_t kAddonDevLogLines     = 2000;
+
 struct AddonApproval {
     std::string id;
-    std::string entry_sha256;  // lowercase hex
+    std::string entry_sha256;  // lowercase hex; empty for a developer's add-on
     AddonScopes scopes = 0;
     AddonAccess access = AddonAccess::kConfined;
     bool        disabled = false;  // turned off after crashing (kAddonStrikes)
+    // A developer's add-on (addon_dev.h): bound to scopes and access only. Never allows an
+    // installed add-on of the same id, nor the reverse.
+    bool        dev = false;
 };
 
 // <add-ons root>\approvals.json.
@@ -57,9 +68,28 @@ bool                      SaveAddonApprovals(const std::vector<AddonApproval>& a
 // Allows `addon` as installed now (its entry's hash, its manifest's scopes and access), turning it
 // back on if it was off. The install step and the add-on UI call it once the user said yes.
 bool ApproveAddon(const InstalledAddon& addon, std::string& error);
+// Allows a developer's add-on with `manifest`'s scopes and access, whatever its entry.
+bool ApproveDevAddon(const AddonManifest& manifest, std::string& error);
 // Why `manifest` may not start under `approval` (one sentence for the user), or null when it may.
-// The entry's hash is checked at launch.
-const char* AddonApprovalProblem(const AddonManifest& manifest, const AddonApproval* approval);
+// The entry's hash is checked at launch. An approval for the other kind (`dev`) is none.
+const char* AddonApprovalProblem(const AddonManifest& manifest, const AddonApproval* approval, bool dev = false);
+
+// Turns `text` into log lines: each line cut to kAddonLogLineMaxBytes (at a character boundary),
+// other control characters made spaces, empty lines dropped.
+std::vector<std::string> AddonLogLines(const std::string& text);
+
+// A developer's add-on's last run, as its card and `ombra addon run` show it.
+struct AddonDevRecord {
+    bool                     running = false;
+    bool                     ended   = false;   // ran and exited
+    DWORD                    exit_code = 0;
+    bool                     crashed = false;
+    bool                     cancelled = false;
+    std::string              error;             // why it didn't start (a manifest error...)
+    std::wstring             written;           // the clip it made
+    uint64_t                 first_line = 0;    // the number of lines[0] in the run's log
+    std::vector<std::string> lines;             // its `log` lines, the last kAddonDevLogLines
+};
 
 // An exception's or a fast fail's exit (0xC0000005, 0xC0000409...): an NTSTATUS of error severity.
 // Not a negative return (-1 is 0xFFFFFFFF), which is the add-on reporting a failure.
@@ -103,12 +133,26 @@ public:
     AddonHost(const AddonHost&)            = delete;
     AddonHost& operator=(const AddonHost&) = delete;
 
-    // Reads the installed add-ons' manifests (engine start).
+    // Reads the installed add-ons' manifests and the developer's links (engine start).
     void Scan();
     std::vector<InstalledAddon> Installed() const;
 
+    // The Developer switch (`developer.addons`), read at each use: off, no developer's add-on is
+    // linked or started. Off until set.
+    void SetDevEnabled(std::function<bool()> enabled) { dev_enabled_ = std::move(enabled); }
+    // Links the add-on in `folder` (absolute) and allows it with the scopes and access its
+    // manifest asks for (the developer's own; asked again only through another link). Replaces a
+    // link of the same id or folder. False with `error` (one sentence) when it can't be.
+    bool LinkDev(const std::wstring& folder, AddonManifest& manifest, std::string& error);
+    // Add-on `id`'s last run, if it is a linked developer's add-on that ran or failed to start;
+    // its log from line `from` on.
+    std::optional<AddonDevRecord> DevRecord(const std::string& id, uint64_t from = 0) const;
+    // Whether `id` is a developer's add-on that is linked now.
+    bool IsDevLinked(const std::string& id) const;
+
     // Starts add-on `id` for its clip action `action` on the clip at `clip`. False with `error`
-    // set (one sentence for the user) when it can't.
+    // set (one sentence for the user) when it can't. A developer's add-on starts from a fresh copy
+    // of its folder with its manifest read again; an empty `action` picks its first.
     bool RunClipAction(const std::string& id, const std::string& action, const std::wstring& clip,
                        std::string& error);
 
@@ -137,6 +181,9 @@ public:
     // clip with the add-on changing its frames (frame_pass.h); the reply's handle is the add-on's
     // end of the pipe to it. clip_write_finish then waits for the export to end.
     JsonValue FramePass(uint64_t run_id, const JsonValue& req);
+    // log {"text"}: lines into Ombra's log, named after the add-on (AddonLogLines), and a
+    // developer's add-on's record.
+    JsonValue LogText(uint64_t run_id, const JsonValue& req);
 
     // The exe that runs frame passes (`export`): this process's own by default (ombra.exe); tests
     // point it at the one built beside them.
@@ -166,6 +213,10 @@ private:
     std::vector<std::string>                      starting_;    // ids being launched, unlocked
     bool                                          stopped_ = false;
     std::vector<InstalledAddon>                   installed_;
+    std::function<bool()>                         dev_enabled_;
+    std::vector<AddonDevLink>                     dev_links_;
+    struct DevLog;
+    std::map<std::string, std::shared_ptr<DevLog>> dev_logs_;  // the last run of each linked id
     std::vector<std::unique_ptr<Run>>             runs_;
     std::map<std::string, std::deque<ULONGLONG>> strikes_;  // crash times per id, within the window
 };

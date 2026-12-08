@@ -12,6 +12,7 @@
 //   wait                            reads until the connection closes, then exits 0
 //   hello <action> <clip path>      says hello and exits 0 if the reply's "run" is that clip
 //                                   action on that clip, 3 if it names another, 4 if no good reply
+//   hello-late <ms>                 waits <ms> (a breakpoint), then says hello: 0 if it is answered
 // The rest say hello first (4 when that fails) and exit 0 when all went as described, else the
 // step's number (10 and up):
 //   read                            clip_read: reads "ftyp" through the handle; the path itself
@@ -30,6 +31,8 @@
 //                                   every frame unchanged
 //   frames-hang                     frame_pass, takes the frames, then never answers one
 //   frames-crash                    frame_pass, answers 3 frames, then crashes (as crash)
+//   frames-slow <ms>                as frames, holding its first frame <ms> first (a breakpoint)
+//   log <code>                      log "first\r\nsecond\x07line  " and "third", then exits <code>
 // Windows subsystem, so it never opens a console window.
 
 #include "ombra.h"
@@ -110,6 +113,7 @@ int FramesMode(const std::wstring& mode, const std::wstring& arg) {
             ExitProcess(0);
         }
         if (mode == L"frames-crash" && answered == 3) ExitProcess(static_cast<UINT>(kCrashExit));
+        if (mode == L"frames-slow" && answered == 0) Sleep(static_cast<DWORD>(_wtoi(arg.c_str())));  // a breakpoint
         ++answered;
         if (mode == L"frames-late") {
             if (f.index < late) return FrameAnswer::kSkip;
@@ -134,6 +138,11 @@ int ClipMode(const std::wstring& mode, const std::wstring& arg) {
     if (mode == L"refused") {
         const ombra::Json reply = g_ombra.Request(ombra::Narrow(arg));
         return !ombra::Connection::Ok(reply) && g_ombra.ErrorCode() == "not_allowed" ? 0 : 10;
+    }
+    if (mode == L"log") {  // two lines, then exits with the code `arg` names
+        if (!g_ombra.Log("first\r\nsecond\x07line  ")) return 20;
+        if (!g_ombra.Log("third")) return 21;
+        return _wtoi(arg.c_str());
     }
     if (mode == L"progress") {
         if (!g_ombra.Progress(0.5, "Blurring")) return 10;
@@ -238,9 +247,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdline, int) {
 
     if (mode == L"exit") return 0;
     if (mode == L"read" || mode == L"refused" || mode == L"write" || mode == L"junk" || mode == L"abandon" ||
-        mode == L"progress" || mode.rfind(L"frames", 0) == 0)
+        mode == L"progress" || mode == L"log" || mode.rfind(L"frames", 0) == 0)
         return ClipMode(mode, lines[1]);
 
+    if (mode == L"hello-late") {  // a breakpoint before the hello
+        Sleep(static_cast<DWORD>(std::wcstoul(lines[1].c_str(), nullptr, 10)));
+        ombra::Run run;
+        return g_ombra.Hello(&run) && run.trigger == "clip_action" ? 0 : 4;
+    }
     if (mode == L"hello") {
         ombra::Run run;
         if (!g_ombra.Hello(&run) || run.trigger.empty()) return 4;

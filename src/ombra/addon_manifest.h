@@ -88,10 +88,14 @@ struct AddonManifest {
 // manifest. Skins (`"type":"skin"`) are refused for now: nothing reads them yet.
 std::optional<AddonManifest> ParseAddonManifest(const std::string& text, std::string& error);
 
+// Reads and parses `<dir>\addon.json`, as ParseAddonManifest.
+std::optional<AddonManifest> ReadAddonManifest(const std::wstring& dir, std::string& error);
+
 struct InstalledAddon {
     AddonManifest manifest;
-    std::wstring  dir;         // <root>\<id>\<version>
+    std::wstring  dir;         // <root>\<id>\<version>; a developer's add-on: its copy (addon_dev.h)
     std::wstring  entry_path;  // dir + '\' + entry
+    std::wstring  dev_source;  // a developer's add-on: the folder it is linked to; else empty
 };
 
 // The add-ons under `root` (`<root>\<id>\<version>\addon.json`), the highest valid version of

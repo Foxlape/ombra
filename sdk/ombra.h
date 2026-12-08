@@ -582,6 +582,14 @@ public:
         if (!text.empty()) fields.Set("text", Json(text));
         return Ok(Request("progress", std::move(fields)));
     }
+    // Lines into Ombra's log, named after the add-on (no scope needed). Each line is cut at 1000
+    // bytes; Ombra's log keeps the first 500 lines of a run. A developer's add-on's lines also
+    // show in `ombra addon run` and on its card.
+    bool Log(std::string_view text) {
+        Json fields = Json::Object();
+        fields.Set("text", Json(text));
+        return Ok(Request("log", std::move(fields)));
+    }
 
     // The last failure: a stable code ("not_allowed", "busy", "disconnected", ...) and a sentence.
     const std::string& ErrorCode() const { return error_code_; }

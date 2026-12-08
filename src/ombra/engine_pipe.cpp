@@ -501,6 +501,11 @@ struct PipeRequest {
     JsonValue OnApiClipWriteFinish();
     JsonValue OnApiFramePass();
     JsonValue OnApiProgress();
+    JsonValue OnApiLog();
+    JsonValue OnApiAddonDev();
+    JsonValue OnApiAddonDevRun();
+    JsonValue OnApiAddonDevStatus();
+    JsonValue OnApiAddonDevCancel();
     JsonValue OnUpdateInstall();
 };
 
@@ -1663,6 +1668,100 @@ JsonValue PipeRequest::OnApiProgress() {
     return api->addons->Progress(caller->addon_run_id, req);
 }
 
+JsonValue PipeRequest::OnApiLog() {
+    if (!api || !api->addons || !caller || !caller->addon_run_id) return ApiError("not_allowed", "only an add-on has a run");
+    return api->addons->LogText(caller->addon_run_id, req);
+}
+
+// A developer's add-on (addon_dev.h), through `ombra addon dev|run`: only Ombra's command line,
+// and only with the Developer switch on (the host checks it).
+namespace {
+const char* NotCommandLine(const PipeCaller* caller) {
+    return caller && caller->command_line ? nullptr : "only Ombra's command line can link and run a developer's add-on";
+}
+}  // namespace
+
+JsonValue PipeRequest::OnApiAddonDev() {
+    if (const char* why = NotCommandLine(caller)) return ApiError("not_allowed", why);
+    if (!api || !api->addons) return ApiError("unavailable", "this engine runs no add-ons");
+    const JsonValue* folder = req.Find("folder");
+    if (!folder || folder->type != JsonValue::Type::String || folder->str.empty())
+        return ApiError("bad_request", "expected {\"folder\"}, an absolute path");
+    AddonManifest m;
+    std::string   error;
+    if (!api->addons->LinkDev(WideFromUtf8(folder->str), m, error))
+        return ApiError(ReadLiveConfig(cfg, [](const Config& c) { return c.developer_addons; }) ? "failed" : "not_allowed",
+                        error);
+    JsonValue resp = JsonValue::MakeObject();
+    resp.Set("addon", JsonValue::MakeStr(m.id));
+    resp.Set("name", JsonValue::MakeStr(m.name));
+    resp.Set("version", JsonValue::MakeStr(AddonVersionText(m.version)));
+    JsonValue scopes = JsonValue::MakeArray();
+    for (uint32_t bit = 1; bit; bit <<= 1)
+        if (m.scopes & bit) scopes.arr.push_back(JsonValue::MakeStr(AddonScopeName(static_cast<AddonScope>(bit))));
+    resp.Set("scopes", std::move(scopes));
+    resp.Set("access", JsonValue::MakeStr(m.access == AddonAccess::kFull ? "full" : "confined"));
+    JsonValue actions = JsonValue::MakeArray();
+    for (const AddonClipAction& a : m.clip_actions) actions.arr.push_back(JsonValue::MakeStr(a.id));
+    resp.Set("actions", std::move(actions));
+    return resp;
+}
+
+JsonValue PipeRequest::OnApiAddonDevRun() {
+    if (const char* why = NotCommandLine(caller)) return ApiError("not_allowed", why);
+    if (!api || !api->addons) return ApiError("unavailable", "this engine runs no add-ons");
+    const JsonValue* addon  = req.Find("addon");
+    const JsonValue* path   = req.Find("path");
+    const JsonValue* action = req.Find("action");
+    if (!addon || addon->type != JsonValue::Type::String || !path || path->type != JsonValue::Type::String ||
+        (action && action->type != JsonValue::Type::String))
+        return ApiError("bad_request", "expected {\"addon\", \"path\", \"action\"?} strings");
+    if (!api->addons->IsDevLinked(addon->str))
+        return ApiError("not_found", "no add-on is linked with that id: link its folder with `addon dev` first");
+    std::string error;
+    if (!api->addons->RunClipAction(addon->str, action ? action->str : std::string(), WideFromUtf8(path->str), error))
+        return ApiError(ReadLiveConfig(cfg, [](const Config& c) { return c.developer_addons; }) ? "failed" : "not_allowed",
+                        error);
+    return JsonValue::MakeObject();
+}
+
+JsonValue PipeRequest::OnApiAddonDevStatus() {
+    if (const char* why = NotCommandLine(caller)) return ApiError("not_allowed", why);
+    if (!api || !api->addons) return ApiError("unavailable", "this engine runs no add-ons");
+    const JsonValue* addon = req.Find("addon");
+    const JsonValue* from  = req.Find("from");
+    if (!addon || addon->type != JsonValue::Type::String || (from && (from->type != JsonValue::Type::Number || from->num < 0)))
+        return ApiError("bad_request", "expected {\"addon\", \"from\"?}");
+    const std::optional<AddonDevRecord> rec =
+        api->addons->DevRecord(addon->str, from ? static_cast<uint64_t>(from->num) : 0);
+    if (!rec) return ApiError("not_found", "that add-on hasn't run since Ombra started");
+    JsonValue resp = JsonValue::MakeObject();
+    resp.Set("running", JsonValue::MakeBool(rec->running));
+    resp.Set("ended", JsonValue::MakeBool(rec->ended));
+    if (rec->ended) {
+        resp.Set("exit_code", JsonValue::MakeNum(static_cast<double>(rec->exit_code)));
+        resp.Set("crashed", JsonValue::MakeBool(rec->crashed));
+        resp.Set("cancelled", JsonValue::MakeBool(rec->cancelled));
+    }
+    if (!rec->error.empty()) resp.Set("error", JsonValue::MakeStr(rec->error));
+    if (!rec->written.empty()) resp.Set("written", JsonValue::MakeStr(NarrowUtf8(rec->written)));
+    resp.Set("first_line", JsonValue::MakeNum(static_cast<double>(rec->first_line)));
+    JsonValue lines = JsonValue::MakeArray();
+    for (const std::string& l : rec->lines) lines.arr.push_back(JsonValue::MakeStr(l));
+    resp.Set("lines", std::move(lines));
+    return resp;
+}
+
+JsonValue PipeRequest::OnApiAddonDevCancel() {
+    if (const char* why = NotCommandLine(caller)) return ApiError("not_allowed", why);
+    if (!api || !api->addons) return ApiError("unavailable", "this engine runs no add-ons");
+    const JsonValue* addon = req.Find("addon");
+    if (!addon || addon->type != JsonValue::Type::String) return ApiError("bad_request", "expected {\"addon\"}");
+    if (!api->addons->IsDevLinked(addon->str) || !api->addons->Cancel(addon->str))
+        return ApiError("not_found", "that add-on isn't running");
+    return JsonValue::MakeObject();
+}
+
 JsonValue PipeRequest::OnPreviewConfig() {
     const JsonValue* patch_v = req.Find("config");
     if (!patch_v || patch_v->type != JsonValue::Type::Object) {
@@ -2040,6 +2139,12 @@ constexpr PipeCommand kApiCommands[] = {
     {"clip_write_finish", false, &PipeRequest::OnApiClipWriteFinish},
     {"frame_pass",        false, &PipeRequest::OnApiFramePass},
     {"progress",          false, &PipeRequest::OnApiProgress},
+    {"log",               false, &PipeRequest::OnApiLog},
+    // A developer's add-on, Ombra's command line only: a link reads a manifest, a run copies a folder.
+    {"addon_dev",         false, &PipeRequest::OnApiAddonDev},
+    {"addon_dev_run",     false, &PipeRequest::OnApiAddonDevRun},
+    {"addon_dev_status",  false, &PipeRequest::OnApiAddonDevStatus},
+    {"addon_dev_cancel",  false, &PipeRequest::OnApiAddonDevCancel},
 };
 
 }  // namespace

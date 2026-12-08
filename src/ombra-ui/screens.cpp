@@ -315,6 +315,7 @@ const FieldFormEntry kFieldForms[] = {
     { "log.max_bytes",             FieldForm::Hidden },
     { "save.overlap_policy",       FieldForm::Hidden },
     { "record.start_back",         FieldForm::Hidden },    // the Record card's Now / N s ago picker, on Home
+    { "developer.addons",          FieldForm::Hidden },    // until the Add-ons page draws it
 };
 
 }  // namespace

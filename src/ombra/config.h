@@ -163,6 +163,10 @@ struct SettingMeta {
       "Installs a downloaded update while you're away from the PC and no game is running. " \
       "Off waits for Install now.", \
       "Installing restarts " OMBRA_PRODUCT_NAME ", which empties the replay buffer.") \
+    X(developer_addons, "developer.addons", false, Tier::Advanced, "Add-ons", \
+      "", "", ApplyTier::Free, true, \
+      "Developer", \
+      "Run add-ons from folders on this PC, for making your own. They aren't reviewed or signed.", "") \
     X(engine_telemetry, "engine.telemetry", true, Tier::Advanced, "System", \
       "", "", ApplyTier::Free, true, \
       "Resource tracking", \
