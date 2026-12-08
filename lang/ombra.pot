@@ -953,6 +953,10 @@ msgstr ""
 msgid "Polling"
 msgstr ""
 
+#: src/ombra-ui/screens.cpp
+msgid "What's new"
+msgstr ""
+
 #. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/screens.cpp
 msgid "Press {0} to save your replay"
@@ -1113,6 +1117,56 @@ msgid "Press {0} to save the last {1} second"
 msgid_plural "Press {0} to save the last {1} seconds"
 msgstr[0] ""
 msgstr[1] ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "{0} is ready"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "{0} is out"
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "Update now"
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "Download"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "You have {0}. One release since."
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "You have {0}. {1} releases since."
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "You have {0}."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "Notes for earlier releases are on the release page."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "Ombra restarts to update, which empties the replay buffer."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "Opens the download page in your browser."
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "Update it with: {0}"
+msgstr ""
 
 #: src/ombra-ui/screens.cpp
 msgid "MB/min"
