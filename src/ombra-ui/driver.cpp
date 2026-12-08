@@ -42,6 +42,10 @@
 //   fixture home [on|off|waiting] [SECONDS] [game:NAME|window:NAME|displays:N] [frames:S,N,R,D]: Home
 //     with an engine's status and config (hotkeys, folder, stats), recording that subject ("game:A B"
 //     for spaces); frames: the save window held S s, N frames, R repeated, D dropped, at 60 fps
+//   fixture homeupdate STATE [KIND] [long]: Home's update plate as if update_status said STATE
+//     (ready|available|...) for KIND (installer|portable|scoop), 0.2.7 -> 0.2.9 with two releases'
+//     notes (long: seven, to scroll); after `fixture home` for the rest of Home. Its buttons
+//     reach no engine
 //   fixture rec MINE|- [LEFT|-] [APPS] [KEYS]: after `fixture home`, the user's recording MINE s in
 //     with LEFT s of space left, APPS (0-5) sample apps' recordings as header pills, KEYS the record hotkey
 //   fixture run GAME|"GAME"|- TARGET MODE [off]: the status Capture > Video reads (- = no game running)
@@ -525,12 +529,14 @@ private:
                 });
                 return Settle();
             }
+            if (arg(1) == "homeupdate") return SeedHomeUpdate(arg(2), arg(3), arg(4) == "long");
             if (arg(1) == "sent") return SeedSent(arg(2) == "empty");
             if (arg(1) == "ask") return SeedCrashAsk();
             if (arg(1) != "settings" && arg(1) != "windows" && arg(1) != "audio" && arg(1) != "games" &&
                 arg(1) != "update" && arg(1) != "monitors")
                 return Fail("fixture: settings | windows [SAVED] | audio [perapp] | monitors [plain] | meters | games"
-                            " | home [on|off|waiting] | rec MINE [LEFT] [APPS] [KEYS] | setup | update STATE [KIND] | sent [empty] | ask");
+                            " | home [on|off|waiting] | rec MINE [LEFT] [APPS] [KEYS] | setup | update STATE [KIND]"
+                            " | homeupdate STATE [KIND] [long] | sent [empty] | ask");
             host_.SwitchScreen(ActiveScreen::Settings);
             auto* s = host_.GetSettingsScreen();
             if (!s) return Fail("no settings screen");
@@ -1177,6 +1183,37 @@ private:
         host_.SwitchScreen(ActiveScreen::Settings);
         if (auto* s = host_.GetSettingsScreen()) s->ReloadSentRecords();
         Settle();
+    }
+
+    // fixture homeupdate: release notes shaped like the real ones (### sections, bullets whose long
+    // lines wrap with an indent, inline code).
+    void SeedHomeUpdate(const std::string& state, const std::string& kind, bool long_notes) {
+        HomeScreen* home = host_.GetHomeScreen();
+        if (!home) return Fail("fixture homeupdate: no Home screen");
+        UpdateView v;
+        v.state = state.empty() ? "ready" : state;
+        v.kind = kind.empty() ? "installer" : kind;
+        v.current = "0.2.7";
+        v.latest = "0.2.9";
+        v.page_url = "https://github.com/Zyrecx/ombra/releases/tag/v0.2.9";
+        v.notes.push_back({"0.2.9",
+                           "### Added\n\n- Ombra tells you on Home when a newer version is out, with what changed since yours.\n\n"
+                           "### Fixed\n\n- A window target records only its client area, not the title bar\n  and borders.\n"
+                           "- Held-back frames keep the audio in step with the video."});
+        v.notes.push_back({"0.2.8",
+                           "### Changed\n\n- `ombra help` lists every command with one line on what it does.\n\n"
+                           "### Fixed\n\n- Saving no longer fails when the save folder was deleted while Ombra ran."});
+        if (long_notes) {
+            for (int minor = 6; minor >= 2; --minor)
+                v.notes.push_back({"0.2." + std::to_string(minor),
+                                   "### Added\n\n- A setting for how many seconds the replay keeps, from 15 s to 20 minutes, applied\n"
+                                   "  without restarting.\n- Clips can be renamed from the Clips screen.\n\n### Fixed\n\n"
+                                   "- The overlay no longer flickers once when it opens on a second display."});
+            v.notes_more = true;
+        }
+        host_.SwitchScreen(ActiveScreen::Home);
+        home->SeedUpdateForSnapshot(std::move(v));
+        return Settle();
     }
 
     // fixture ask: a made-up crash from before setup was finished in the sandbox's crashes\, then

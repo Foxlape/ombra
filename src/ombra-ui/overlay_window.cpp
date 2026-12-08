@@ -845,6 +845,13 @@ void OverlayHost::ShowModal(const std::wstring& title, const std::wstring& msg, 
     RequestRepaint();
 }
 
+void OverlayHost::ShowSheet(std::unique_ptr<ModalDialog> sheet) {
+    if (!sheet) return;
+    active_modal_ = std::move(sheet);
+    active_modal_->visible = true;
+    RequestRepaint();
+}
+
 void OverlayHost::ProcessModalResult() {
     if (!active_modal_) return;
     const ModalDialog::Result result = active_modal_->last_result;
@@ -2414,6 +2421,10 @@ LRESULT OverlayHost::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_MOUSEWHEEL: {
             const float delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
+            if (active_modal_ && active_modal_->visible) {  // modal: the page under it stays put
+                if (active_modal_->OnWheel({}, delta)) RenderFrame();
+                return 0;
+            }
             if (active_popup_ && active_popup_->visible) {
                 active_popup_->OnMouseWheel(delta);
                 RenderFrame();

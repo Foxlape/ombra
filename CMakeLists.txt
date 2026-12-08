@@ -237,6 +237,7 @@ add_library(ombra_ui_core STATIC
     src/ombra-ui/ui/color.cpp
     src/ombra-ui/ui/controls.cpp
     src/ombra-ui/ui/containers.cpp
+    src/ombra-ui/ui/notes_sheet.cpp
     src/ombra-ui/ui/navigation.cpp
     src/ombra-ui/ui/motion.cpp
     src/ombra-ui/ui/draw_probe.cpp

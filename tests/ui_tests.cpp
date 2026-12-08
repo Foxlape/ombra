@@ -20,6 +20,7 @@
 #include "ombra-ui/ui/attached_panel.h"
 #include "ombra-ui/ui/disk_location.h"
 #include "ombra-ui/ui/flex.h"
+#include "ombra-ui/ui/notes_sheet.h"
 #include "ombra-ui/ui/theme.h"
 #include "support/h264_fixture.h"
 #include "support/test_env.h"
@@ -152,6 +153,9 @@ public:
     int            repaint_count = 0;
     int            modal_count = 0;  // how many times ShowModal was invoked -- lets a test pin "one
                                       // confirm for a whole batch," not just that it eventually fires
+
+    std::unique_ptr<ModalDialog> sheet;  // the last ShowSheet, left for the test to drive
+    void ShowSheet(std::unique_ptr<ModalDialog> s) override { sheet = std::move(s); }
 
     std::vector<bool> hotkey_suspends;  // every SetHotkeysSuspended call, in order
     void SetHotkeysSuspended(bool suspended) override { hotkey_suspends.push_back(suspended); }
@@ -2021,6 +2025,9 @@ TEST_CASE("ui: Home's Record tile starts from now or seconds back, and shows the
     status.Set("enabled", JsonValue::MakeBool(true));
     status.Set("armed", JsonValue::MakeBool(true));
     screen.UpdateState(&status, &config);
+    REQUIRE(host.sent.size() == 1);
+    CHECK(host.sent[0].Find("type")->str == "update_status");  // Home's look for a newer release
+    host.sent.clear();
 
     RecordTileControl& tile = screen.RecordTileForTest();
     CHECK_FALSE(tile.recording);
@@ -2115,7 +2122,10 @@ TEST_CASE("ui: Home's Record tile opens on the last pick, and a config older tha
     screen.UpdateState(&status, &on);
     CHECK(screen.RecordTileForTest().from.selected == 1);
     CHECK(screen.RecordTileForTest().from.options[1] == L"30 s ago");
-    CHECK(host.sent.empty());  // reading the pick writes nothing
+    // Reading the pick writes nothing (Home only asks update_status).
+    REQUIRE(host.sent.size() == 1);
+    CHECK(host.sent[0].Find("type")->str == "update_status");
+    host.sent.clear();
 
     // Picked Now; a config fetched before that write was answered still says 30 s ago.
     screen.RecordTileForTest().from.on_change(0);
@@ -2612,6 +2622,134 @@ struct HeadlessDraw {
         return c;
     }
 };
+
+TEST_CASE("ui: release notes read as headings, bullets and paragraphs") {
+    const std::string md =
+        "### Added\r\n\r\n- `ombra help` lists every command\r\n  with one line each.\r\n\r\n"
+        "* A **bold** claim and a [link](https://example.com/x).\n\n"
+        "Plain words\nrunning on.\n## Fixed\n- One\n- Two\n#\n";
+    const std::vector<NoteBlock> b = ParseReleaseNotes(md);
+    REQUIRE(b.size() == 7);
+    CHECK((b[0].kind == NoteBlock::Kind::Heading && b[0].text == L"Added"));
+    CHECK((b[1].kind == NoteBlock::Kind::Bullet && b[1].text == L"ombra help lists every command with one line each."));
+    CHECK((b[2].kind == NoteBlock::Kind::Bullet && b[2].text == L"A bold claim and a link."));
+    CHECK((b[3].kind == NoteBlock::Kind::Text && b[3].text == L"Plain words running on."));
+    CHECK((b[4].kind == NoteBlock::Kind::Heading && b[4].text == L"Fixed"));
+    // Two bullets with no blank line between them stay two; an empty heading is dropped.
+    CHECK((b[5].kind == NoteBlock::Kind::Bullet && b[5].text == L"One"));
+    CHECK((b[6].kind == NoteBlock::Kind::Bullet && b[6].text == L"Two"));
+    CHECK(ParseReleaseNotes("").empty());
+    CHECK(ParseReleaseNotes("#\n\n   \n").empty());
+    // An issue number is no heading, at a line's start or wrapping a bullet.
+    const auto issue = ParseReleaseNotes("#12 fixed\n\n- Saves work\n  #13 too");
+    REQUIRE(issue.size() == 2);
+    CHECK((issue[0].kind == NoteBlock::Kind::Text && issue[0].text == L"#12 fixed"));
+    CHECK((issue[1].kind == NoteBlock::Kind::Bullet && issue[1].text == L"Saves work #13 too"));
+}
+
+TEST_CASE("ui: Home offers an update only once there is one to take") {
+    UpdateView u;
+    u.latest = "0.2.9";
+    u.page_url = "https://example.com/v0.2.9";
+    const auto offer = [&](const char* state, const char* kind) {
+        u.state = state;
+        u.kind = kind;
+        return HomeUpdateOffer(u);
+    };
+    CHECK(offer("ready", "installer") == UpdateOffer::Install);
+    CHECK(offer("available", "installer") == UpdateOffer::Download);  // its download failed
+    CHECK(offer("available", "portable") == UpdateOffer::Download);
+    CHECK(offer("available", "scoop") == UpdateOffer::Scoop);
+    for (const char* busy : {"checking", "downloading", "installing", "failed", "up_to_date", "off", "unreachable"})
+        CHECK(offer(busy, "installer") == UpdateOffer::None);
+    u.latest.clear();
+    CHECK(offer("ready", "installer") == UpdateOffer::None);
+
+    // update_status's notes, newest first, as the engine sends them.
+    const JsonValue resp = ombra::ParseJson(
+        R"({"state":"available","latest":"0.2.9","install_kind":"portable","notes_more":true,)"
+        R"("notes":[{"version":"0.2.9","body":"- a"},{"version":"","body":"x"},{"version":"0.2.8"}]})");
+    const UpdateView v = ParseUpdateView(resp);
+    REQUIRE(v.notes.size() == 2);
+    CHECK((v.notes[0].version == "0.2.9" && v.notes[0].body == "- a"));
+    CHECK((v.notes[1].version == "0.2.8" && v.notes[1].body.empty()));
+    CHECK(v.notes_more);
+}
+
+TEST_CASE("ui: Home's update plate opens the notes, which scroll and answer like a modal") {
+    HeadlessDraw h(1280, 800);
+    REQUIRE(h.ok);
+    struct SentHost : FakeScreenHost {
+        std::vector<JsonValue> sent;  // never answered
+        void RequestAsync(JsonValue req, DWORD, std::function<void(std::optional<JsonValue>)>) override {
+            sent.push_back(std::move(req));
+        }
+    } host;
+    REQUIRE(host.GetTheme().InitFonts(h.theme.dwrite.Get()));
+    HomeScreen screen(&host);
+    screen.UpdateState(nullptr, nullptr);
+    screen.Layout(D2D1::RectF(0, 0, 1280, 800), 1.0f);
+    const float plain = screen.Measure(1280, 800, 1.0f).height;
+
+    UpdateView v;
+    v.state = "ready";
+    v.kind = "installer";
+    v.current = "0.2.7";
+    v.latest = "0.2.9";
+    std::string long_body;
+    for (int i = 0; i < 40; ++i) long_body += "- A change worth a line of its own, number " + std::to_string(i) + ".\n";
+    v.notes = {{"0.2.9", long_body}, {"0.2.8", "### Fixed\n- One fix."}};
+    screen.SeedUpdateForSnapshot(v);
+    CHECK(screen.Measure(1280, 800, 1.0f).height > plain);  // the plate's room under the tiles
+    screen.Layout(D2D1::RectF(0, 0, 1280, 800), 1.0f);
+
+    DrawProbe probe(h.theme.dwrite.Get());
+    g_draw_probe = &probe;
+    h.dc->BeginDraw();
+    screen.Draw(h.dc.Get(), host.GetTheme(), 1.0f);
+    REQUIRE(SUCCEEDED(h.dc->EndDraw()));
+    g_draw_probe = nullptr;
+    const DrawnText* head = nullptr;
+    const DrawnText* update_now = nullptr;
+    for (const auto& t : probe.texts) {
+        if (t.text == L"Ombra 0.2.9 is ready") head = &t;
+        if (t.text == L"Update now") update_now = &t;
+    }
+    REQUIRE(head);
+    REQUIRE(update_now);
+    CHECK(head->rect.top > screen.HintBarBoundsForTest().bottom);  // under the hint's plate
+
+    // Update now opens the notes first; nothing reaches the engine until the sheet's own button.
+    const D2D1_POINT_2F at{(update_now->rect.left + update_now->rect.right) / 2, (update_now->rect.top + update_now->rect.bottom) / 2};
+    host.sent.clear();
+    screen.OnMouseDown(at);
+    screen.OnMouseUp(at);
+    REQUIRE(host.sheet);
+    CHECK(host.sent.empty());
+    auto* sheet = dynamic_cast<NotesSheet*>(host.sheet.get());
+    REQUIRE(sheet);
+    CHECK(sheet->subtitle == L"You have 0.2.7. 2 releases since.");
+    REQUIRE(sheet->sections.size() == 2);
+    CHECK(sheet->sections[0].heading == L"Ombra 0.2.9");
+    CHECK(sheet->sections[0].blocks.size() == 40);
+
+    // Taller than the window: the notes scroll inside a card that fits it.
+    sheet->visible = true;
+    sheet->bounds = D2D1::RectF(0, 0, 1280, 800);
+    h.Draw(*sheet);
+    CHECK(sheet->MaxScroll() > 0);
+    CHECK(sheet->ViewForTest().bottom < 800);
+    CHECK(sheet->OnWheel({}, -3.0f));
+    CHECK(sheet->Scroll() == doctest::Approx(120.0f));
+    CHECK(sheet->OnWheel({}, 30.0f));  // back to the top, no further
+    CHECK(sheet->Scroll() == 0.0f);
+    CHECK_FALSE(sheet->OnWheel({}, 1.0f));
+    CHECK(sheet->OnKeyDown(VK_END));
+    CHECK(sheet->Scroll() == doctest::Approx(sheet->MaxScroll()));
+    CHECK(sheet->last_result == ModalDialog::Result::None);
+    CHECK(sheet->OnKeyDown(VK_ESCAPE));
+    CHECK(sheet->last_result == ModalDialog::Result::Cancel);
+}
 
 bool Near(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) {
     return std::abs(a.r - b.r) < 0.02f && std::abs(a.g - b.g) < 0.02f && std::abs(a.b - b.b) < 0.02f;

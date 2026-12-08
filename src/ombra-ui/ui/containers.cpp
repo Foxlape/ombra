@@ -2144,12 +2144,7 @@ void ModalDialog::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
         measured_scale_ = t.font_scale;
     }
     const LayoutContext ctx{s, &t};
-    // Translated here too: the defaults (and a caller's plain "OK") are English literals.
-    confirm_.label = ombra::Tr(confirm_text);
-    confirm_.kind = is_danger ? ButtonControl::Kind::Danger : ButtonControl::Kind::Primary;
-    cancel_.label = ombra::Tr(cancel_text);
-    cancel_.kind = ButtonControl::Kind::Secondary;
-    cancel_.visible = !cancel_text.empty();
+    PrepareButtons();
     const D2D1_SIZE_F cm = confirm_.Measure({}, ctx), xm = cancel_.Measure({}, ctx);
     const float card_h = pad + title_h_ + (message_h_ > 0 ? z.space_sm() * s + message_h_ : 0.0f) + z.space_xl() * s + cm.height + pad;
     const float cx = (bounds.left + bounds.right) / 2, cy = Cy(bounds);
@@ -2172,6 +2167,15 @@ void ModalDialog::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
     cancel_.Arrange(cancel_.visible ? D2D1::RectF(xr - xm.width, by, xr, by + xm.height) : D2D1::RectF(0, 0, 0, 0), ctx);
     cancel_.Draw(dc, t, s);
     confirm_.Draw(dc, t, s);
+}
+
+void ModalDialog::PrepareButtons() {
+    // Translated here: the defaults (and a caller's plain "OK") are English literals.
+    confirm_.label = ombra::Tr(confirm_text);
+    confirm_.kind = is_danger ? ButtonControl::Kind::Danger : ButtonControl::Kind::Primary;
+    cancel_.label = ombra::Tr(cancel_text);
+    cancel_.kind = ButtonControl::Kind::Secondary;
+    cancel_.visible = !cancel_text.empty();
 }
 
 CursorKind ModalDialog::CursorAt(D2D1_POINT_2F pt) const {

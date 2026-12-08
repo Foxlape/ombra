@@ -1,6 +1,7 @@
 #include "ombra-ui/screens.h"
 #include "ombra/brand.h"
 #include "ombra-ui/ui/disk_location.h"
+#include "ombra-ui/ui/notes_sheet.h"
 #include "ombra-ui/ui/paint.h"
 #include "ombra-ui/toast_window.h"
 #include "ombra/save_toast.h"
@@ -486,6 +487,10 @@ std::vector<FieldSpec> ParseSchema(const ombra::JsonValue& schema_obj) {
 // =================================================================================================
 
 HomeScreen::HomeScreen(ScreenHost* host) : host_(host) {
+    update_notes_btn_.label = ombra::Tr(L"What's new");
+    update_notes_btn_.in_row = update_action_btn_.in_row = true;
+    update_notes_btn_.on_click = update_action_btn_.on_click = [this]() { OpenWhatsNew(); };
+    ApplyUpdate({});
     replay_card_.title = ombra::Tr(L"Instant Replay");
     hint_suffix_ = ombra::Tr(L"Press {0} to save your replay");  // the hint line, {0} where the keys go
     replay_card_.detail = L"—";  // real value arrives with the first preview_config reply
@@ -748,6 +753,7 @@ void HomeScreen::MarkEngineUnavailable() {
 void HomeScreen::UpdateState(const ombra::JsonValue* status_resp, const ombra::JsonValue* config_resp) {
     if (status_resp) {
         engine_unavailable_ = false;
+        RequestUpdateStatus();  // throttled: at most every 30 s
         const auto* armed   = status_resp->Find("armed");
         const auto* enabled = status_resp->Find("enabled");
         const bool  have_armed = armed && armed->type == ombra::JsonValue::Type::Bool;
@@ -878,7 +884,7 @@ float HomeScreen::ColumnHeight(float s) const {
 float HomeScreen::BelowTiles(float s) const {
     const Sizes z = host_ ? host_->GetTheme().size : Sizes{};
     return z.space_lg() * s + z.control_xs() * s + z.space_xs() * s + LineHeight(TypeRole::Caption) * s +
-           2 * z.space_sm() * s + NoticeHeight(s);
+           2 * z.space_sm() * s + NoticeHeight(s) + UpdateHeight(s);
 }
 
 float HomeScreen::NoticeHeight(float s) const {
@@ -895,6 +901,160 @@ float HomeScreen::NoticeWidth(float s) const {
     return 2 * dot + t.size.space_xs() * s + p.TextW(notice_text_, TypeRole::Caption) + 2 * t.size.space_md() * s;
 }
 
+float HomeScreen::UpdateHeight(float s) const {
+    if (HomeUpdateOffer(update_) == UpdateOffer::None) return 0.0f;
+    const Sizes z = host_ ? host_->GetTheme().size : Sizes{};
+    return z.space_sm() * s + z.control_sm() * s + 2 * z.space_sm() * s;
+}
+
+std::wstring HomeScreen::UpdateHeadline() const {
+    const std::wstring name = L"" OMBRA_PRODUCT_NAME " " + Utf8ToWide(update_.latest);
+    return HomeUpdateOffer(update_) == UpdateOffer::Install ? ombra::TrF(L"{0} is ready", {name})
+                                                            : ombra::TrF(L"{0} is out", {name});
+}
+
+namespace {
+constexpr const wchar_t* kScoopUpdateCommand = L"scoop update ombra";
+}
+
+// The dot, the headline, Scoop's command, then the buttons.
+float HomeScreen::UpdateRow(ID2D1DeviceContext* dc, const Theme& t, float s, float x, float cy, float max_w) const {
+    const paint::Paint p{dc, t, s};
+    const Sizes& z = t.size;
+    const LayoutContext ctx{s, &t};
+    const UpdateOffer offer = HomeUpdateOffer(update_);
+    const bool scoop = offer == UpdateOffer::Scoop;
+    if (offer == UpdateOffer::None) return 0.0f;
+    const float sp = z.space_sm() * s, dot = z.space_xs() * 0.75f * s;
+    const std::wstring head = UpdateHeadline();
+    const float chip_w = scoop ? p.TextW(kScoopUpdateCommand, TypeRole::Mono) + 2 * z.space_xs() * s : 0.0f;
+    const D2D1_SIZE_F nm = update_notes_btn_.visible ? update_notes_btn_.Measure({}, ctx) : D2D1_SIZE_F{};
+    const D2D1_SIZE_F am = update_action_btn_.Measure({}, ctx);
+    const float fixed = 2 * dot + sp + (scoop ? sp + chip_w : 0.0f) + (nm.width > 0 ? sp * 1.5f + nm.width : 0.0f) + sp + am.width;
+    const float head_w = (std::max)(0.0f, (std::min)(p.TextW(head, TypeRole::Label), max_w - fixed));
+    if (!dc) return fixed + head_w;
+    float w = 0;
+    p.Circle(x + dot, cy, dot, t.color.accent);
+    w += 2 * dot + sp;
+    const float lh = LineHeight(TypeRole::Label) * s;
+    p.Text(head, TypeRole::Label, D2D1::RectF(x + w, cy - lh * 0.5f, x + w + head_w + 1, cy + lh * 0.5f), t.color.text,
+           {TextAlign::Leading, false, true});
+    w += head_w;
+    if (scoop) {
+        w += sp;
+        const float ch = z.control_xs() * s;
+        const auto chip = D2D1::RectF(x + w, cy - ch * 0.5f, x + w + chip_w, cy + ch * 0.5f);
+        // The plate is already `raised`: the outline is what makes the command read as one piece.
+        p.Fill(chip, z.radius_inner() * s, t.color.raised);
+        p.Stroke(chip, z.radius_inner() * s, t.color.line);
+        p.Text(kScoopUpdateCommand, TypeRole::Mono, chip, t.color.text2, {TextAlign::Center});
+        w += chip_w;
+    }
+    if (nm.width > 0) {
+        w += sp * 1.5f;
+        update_notes_btn_.Arrange(D2D1::RectF(x + w, cy - nm.height * 0.5f, x + w + nm.width, cy + nm.height * 0.5f), ctx);
+        update_notes_btn_.Draw(dc, t, s);
+        w += nm.width;
+    }
+    w += sp;
+    update_action_btn_.Arrange(D2D1::RectF(x + w, cy - am.height * 0.5f, x + w + am.width, cy + am.height * 0.5f), ctx);
+    update_action_btn_.Draw(dc, t, s);
+    return w + am.width;
+}
+
+float HomeScreen::UpdateWidth(float s) const {
+    if (!host_ || HomeUpdateOffer(update_) == UpdateOffer::None) return 0.0f;
+    return UpdateRow(nullptr, host_->GetTheme(), s, 0, 0, 1.0e6f) + 2 * host_->GetTheme().size.space_md() * s;
+}
+
+void HomeScreen::ApplyUpdate(UpdateView v) {
+    update_ = std::move(v);
+    const UpdateOffer offer = HomeUpdateOffer(update_);
+    const bool scoop = offer == UpdateOffer::Scoop;
+    update_notes_btn_.visible = offer != UpdateOffer::None && !scoop;
+    update_action_btn_.visible = offer != UpdateOffer::None;
+    // Scoop's only button is the notes: Scoop itself installs, from the command beside it.
+    update_action_btn_.label = ombra::Tr(offer == UpdateOffer::Install    ? L"Update now"
+                                         : offer == UpdateOffer::Download ? L"Download"
+                                                                          : L"What's new");
+    update_action_btn_.kind = scoop ? ButtonControl::Kind::Secondary : ButtonControl::Kind::Primary;
+}
+
+void HomeScreen::RequestUpdateStatus() {
+    if (update_pending_ || update_seeded_ || !host_) return;
+    const std::string& st = update_.state;
+    const bool busy = st == "checking" || st == "downloading" || st == "installing";
+    const uint64_t now = GetTickCount64();
+    if (update_asked_ms_ != 0 && now - update_asked_ms_ < (busy ? 2000u : 30000u)) return;
+    update_asked_ms_ = now;
+    update_pending_ = true;
+    ombra::JsonValue req = ombra::JsonValue::MakeObject();
+    req.Set("type", ombra::JsonValue::MakeStr("update_status"));
+    host_->RequestAsync(std::move(req), 1000, [this](std::optional<ombra::JsonValue> resp) {
+        update_pending_ = false;
+        if (update_seeded_ || !resp) return;  // no answer: keep what Home showed
+        UpdateView next = ParseUpdateView(*resp);
+        const bool changed = HomeUpdateOffer(next) != HomeUpdateOffer(update_) || next.latest != update_.latest;
+        ApplyUpdate(std::move(next));
+        if (changed && host_) host_->RequestRepaint();
+    });
+}
+
+void HomeScreen::SeedUpdateForSnapshot(UpdateView v) {
+    update_seeded_ = true;
+    ApplyUpdate(std::move(v));
+}
+
+void HomeScreen::OpenWhatsNew() {
+    if (!host_) return;
+    const UpdateOffer offer = HomeUpdateOffer(update_);
+    if (offer == UpdateOffer::None) return;
+    auto sheet = std::make_unique<NotesSheet>();
+    sheet->title = ombra::Tr(L"What's new");
+    const std::wstring current = Utf8ToWide(update_.current);
+    const size_t n = update_.notes.size();
+    if (!current.empty())
+        sheet->subtitle = n == 1 ? ombra::TrF(L"You have {0}. One release since.", {current})
+                          : n > 1 ? ombra::TrF(L"You have {0}. {1} releases since.", {current, std::to_wstring(n)})
+                                  : ombra::TrF(L"You have {0}.", {current});
+    for (const UpdateView::Note& note : update_.notes)
+        sheet->sections.push_back({L"" OMBRA_PRODUCT_NAME " " + Utf8ToWide(note.version), ParseReleaseNotes(note.body)});
+    if (sheet->sections.empty())
+        sheet->sections.push_back({L"" OMBRA_PRODUCT_NAME " " + Utf8ToWide(update_.latest), {}});
+    if (update_.notes_more) sheet->after = ombra::Tr(L"Notes for earlier releases are on the release page.");
+    const bool seeded = update_seeded_;
+    if (offer == UpdateOffer::Install) {
+        sheet->confirm_text = L"Update now";
+        sheet->cancel_text = L"Later";
+        sheet->foot = ombra::Tr(L"" OMBRA_PRODUCT_NAME " restarts to update, which empties the replay buffer.");
+        sheet->on_confirm = [this, seeded]() {
+            if (!host_ || seeded) return;  // a --drive seed never reaches the engine
+            ombra::JsonValue req = ombra::JsonValue::MakeObject();
+            req.Set("type", ombra::JsonValue::MakeStr("update_install"));
+            // The next status says "installing" (the plate steps aside) or why it couldn't.
+            host_->RequestAsync(std::move(req), 1000, [this](std::optional<ombra::JsonValue>) {
+                update_asked_ms_ = 0;
+                RequestUpdateStatus();
+            });
+        };
+    } else if (offer == UpdateOffer::Download) {
+        sheet->confirm_text = L"Download";
+        sheet->cancel_text = L"Later";
+        sheet->foot = ombra::Tr(L"Opens the download page in your browser.");
+        sheet->on_confirm = [this, url = Utf8ToWide(update_.page_url)]() {
+            if (host_) host_->CloseOverlay();  // the browser takes the foreground
+            if (!NativeWindowBlocked(L"the browser at " + url))
+                ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        };
+    } else {
+        sheet->confirm_text = L"Close";
+        sheet->cancel_text.clear();
+        sheet->confirm_secondary = true;
+        sheet->foot = ombra::TrF(L"Update it with: {0}", {kScoopUpdateCommand});
+    }
+    host_->ShowSheet(std::move(sheet));
+}
+
 float HomeScreen::HintPlateWidth(float s) const {
     if (!host_) return 0.0f;
     const Theme& t = host_->GetTheme();
@@ -907,7 +1067,7 @@ float HomeScreen::HintPlateWidth(float s) const {
                          (suffix.empty() ? 0.0f : sp + p.TextW(suffix, TypeRole::Body));
     const float stats_w = live_stats_str_.empty() ? 0.0f : p.TextW(live_stats_str_, TypeRole::Caption);
     // As Draw, without its clamp to the hint bounds (those come from this width).
-    return (std::max)((std::max)(hint_w, stats_w) + 2 * t.size.space_md() * s, NoticeWidth(s));
+    return (std::max)({(std::max)(hint_w, stats_w) + 2 * t.size.space_md() * s, NoticeWidth(s), UpdateWidth(s)});
 }
 
 float HomeScreen::ColumnTileHeight(bool with_foot, float s) const {
@@ -934,7 +1094,10 @@ D2D1_SIZE_F HomeScreen::Measure(float max_w, float max_h, float s) const {
     const float gap = z.space_lg() * s, below = BelowTiles(s);
     if (column_)
         return D2D1::SizeF((std::min)(max_w, (std::max)(kColumnTileWidthDip * s, HintPlateWidth(s))), ColumnHeight(s));
-    const float tile_h = (std::max)(0.0f, (std::min)((max_w - gap * 2) / 3, max_h - below) * kTileShrink);
+    // The frame notice and update plates are added under the body rather than taken from the tiles:
+    // at 150% the body is too short to give up their height, and the tiles' words would overlap.
+    const float plates = NoticeHeight(s) + UpdateHeight(s);
+    const float tile_h = (std::max)(0.0f, (std::min)((max_w - gap * 2) / 3, max_h - (below - plates)) * kTileShrink);
     // A short screen leaves the tiles narrower than their words: they widen, up to the room there is.
     const float tile_w = (std::max)(tile_h * kTileAspect, (std::min)(RowTileMinWidth(s), (max_w - gap * 2) / 3));
     return D2D1::SizeF(tile_w * 3 + gap * 2, tile_h + below);
@@ -999,13 +1162,14 @@ void HomeScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_scal
     const float kw = p.Keys(keys, 0, 0, kh, false);
     const float hint_w = (press.empty() ? 0.0f : pw + sp) + kw + (suffix.empty() ? 0.0f : sp + sw);
     D2D1_RECT_F hint_plate{};
+    float plates_bottom = 0;  // the lowest plate so far: the update's goes under it
     {
         // On the bare scrim a light theme's dark text vanishes over a bright game: the lines sit on
         // a raised plate as wide as the longer of them. A frame notice's plate below shares the
         // width: two plates a few pixels apart in width read as misaligned.
         const float sw_stats = live_stats_str_.empty() ? 0.0f : p.TextW(live_stats_str_, TypeRole::Caption);
         const float pad = theme.size.space_md() * s;
-        const float half = (std::min)((std::max)((std::max)(hint_w, sw_stats) + 2 * pad, NoticeWidth(s)),
+        const float half = (std::min)((std::max)({(std::max)(hint_w, sw_stats) + 2 * pad, NoticeWidth(s), UpdateWidth(s)}),
                                       hint_bounds_.right - hint_bounds_.left + 2 * pad) * 0.5f;
         const float cx = (hint_bounds_.left + hint_bounds_.right) * 0.5f, v = theme.size.space_sm() * s;
         const float bottom = (live_stats_str_.empty() ? hint_bounds_.bottom : stats_bounds_.bottom) + v;
@@ -1013,6 +1177,7 @@ void HomeScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_scal
         p.Fill(plate, theme.size.radius_card() * s, c.raised);
         p.CardEdge(plate, theme.size.radius_card() * s);
         hint_plate = plate;
+        plates_bottom = plate.bottom;
     }
     if (!notice_text_.empty()) {
         // Its own plate a small gap below, as wide as the hint's; the tone dot then the words,
@@ -1029,6 +1194,19 @@ void HomeScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_scal
         p.Circle(x + dot, top + lc * 0.5f, dot, notice_tone_ == 2 ? c.danger : c.warning);
         p.Text(notice_text_, TypeRole::Caption, D2D1::RectF(x + lead, top, x + lead + tw + 1, top + lc), c.text,
                {TextAlign::Leading, false, true});
+        plates_bottom = plate.bottom;
+    }
+    if (HomeUpdateOffer(update_) != UpdateOffer::None) {
+        // A newer release, on its own plate under the others, as wide as the hint's; the row
+        // centred in it (its headline cut short when the tiles are narrower than the row).
+        const float v = theme.size.space_sm() * s, pad = theme.size.space_md() * s;
+        const auto plate = D2D1::RectF(hint_plate.left, plates_bottom + v, hint_plate.right,
+                                       plates_bottom + v + theme.size.control_sm() * s + 2 * v);
+        p.Fill(plate, theme.size.radius_card() * s, c.raised);
+        p.CardEdge(plate, theme.size.radius_card() * s);
+        const float room = plate.right - plate.left - 2 * pad;
+        const float w = UpdateRow(nullptr, theme, s, 0, 0, room);
+        UpdateRow(dc, theme, s, (plate.left + plate.right - w) * 0.5f, paint::Cy(plate), room);
     }
     float hx = (hint_bounds_.left + hint_bounds_.right - hint_w) * 0.5f;
     if (!press.empty()) {
@@ -1048,12 +1226,15 @@ bool HomeScreen::OnMouseMove(D2D1_POINT_2F pt) {
     bool rep = replay_card_.OnMouseMove(pt);
     rep |= record_card_.OnMouseMove(pt);
     rep |= clips_card_.OnMouseMove(pt);
+    rep |= update_notes_btn_.OnMouseMove(pt);
+    rep |= update_action_btn_.OnMouseMove(pt);
     return rep;
 }
 
 CursorKind HomeScreen::CursorAt(D2D1_POINT_2F pt) const {
     for (const Control* w : {static_cast<const Control*>(&replay_card_), static_cast<const Control*>(&record_card_),
-                             static_cast<const Control*>(&clips_card_)}) {
+                             static_cast<const Control*>(&clips_card_), static_cast<const Control*>(&update_notes_btn_),
+                             static_cast<const Control*>(&update_action_btn_)}) {
         if (w->CursorAt(pt) != CursorKind::Arrow) return w->CursorAt(pt);
     }
     return CursorKind::Arrow;
@@ -1064,6 +1245,8 @@ bool HomeScreen::OnMouseDown(D2D1_POINT_2F pt) {
     bool took = replay_card_.OnMouseDown(pt);
     took |= record_card_.OnMouseDown(pt);  // disabled: never takes it
     took |= clips_card_.OnMouseDown(pt);
+    took |= update_notes_btn_.OnMouseDown(pt);
+    took |= update_action_btn_.OnMouseDown(pt);
     return took;
 }
 
@@ -1071,6 +1254,8 @@ bool HomeScreen::OnMouseUp(D2D1_POINT_2F pt) {
     replay_card_.OnMouseUp(pt);
     record_card_.OnMouseUp(pt);
     clips_card_.OnMouseUp(pt);
+    update_notes_btn_.OnMouseUp(pt);
+    update_action_btn_.OnMouseUp(pt);
     return false;
 }
 
@@ -5382,8 +5567,25 @@ UpdateView ParseUpdateView(const ombra::JsonValue& resp) {
     u.kind = str("install_kind");
     if (const auto* t = resp.Find("last_check_unix"); t && t->type == ombra::JsonValue::Type::Number)
         u.last_check_unix = static_cast<int64_t>(t->num);
+    if (const auto* n = resp.Find("notes"); n && n->type == ombra::JsonValue::Type::Array) {
+        for (const ombra::JsonValue& e : n->arr) {
+            const auto* v = e.Find("version");
+            const auto* b = e.Find("body");
+            if (!v || v->type != ombra::JsonValue::Type::String || v->str.empty()) continue;
+            u.notes.push_back({v->str, b && b->type == ombra::JsonValue::Type::String ? b->str : std::string()});
+        }
+    }
+    if (const auto* m = resp.Find("notes_more"); m && m->type == ombra::JsonValue::Type::Bool) u.notes_more = m->b;
     if (u.state.empty()) u.state = "unreachable";
     return u;
+}
+
+UpdateOffer HomeUpdateOffer(const UpdateView& u) {
+    if (u.latest.empty()) return UpdateOffer::None;
+    if (u.kind == "scoop") return u.state == "available" ? UpdateOffer::Scoop : UpdateOffer::None;
+    if (u.state == "ready") return UpdateOffer::Install;
+    if (u.state == "available" && !u.page_url.empty()) return UpdateOffer::Download;
+    return UpdateOffer::None;
 }
 
 std::wstring UpdateStatusLine(const UpdateView& u, bool auto_install, int64_t now_unix, bool* is_error) {

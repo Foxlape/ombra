@@ -62,13 +62,23 @@ SentList::Item SentItem(const ombra::sent_records::Record& r);
 // text. `cut`: there was more.
 std::wstring SentPreview(const std::string& text, size_t max_lines, size_t max_bytes, bool* cut);
 
-// The engine's update_status (update.h), as the Updates card reads it.
+// The engine's update_status (update.h), as the Updates card and Home's update plate read it.
 struct UpdateView {
     std::string state;  // empty until the engine answered; "off" in an isolated instance
     std::string current, latest, page_url, error, kind;
     int64_t     last_check_unix = 0;
+    struct Note {
+        std::string version, body;  // body: the release's Markdown, maybe cut short
+    };
+    std::vector<Note> notes;  // every release newer than this copy, newest first
+    bool notes_more = false;  // older newer releases left out (their notes are on the release page)
 };
 UpdateView ParseUpdateView(const ombra::JsonValue& resp);
+// What Home offers for an update, or None: an installer's downloaded update (Install), a newer
+// release this copy can't install itself (Download: portable, or the download failed) or one Scoop
+// installs (Scoop). Nothing while the engine checks, downloads or installs, or once a check failed.
+enum class UpdateOffer { None, Install, Download, Scoop };
+UpdateOffer HomeUpdateOffer(const UpdateView& u);
 // The card's status line, and whether it reports a failure. `now_unix` for "checked 2 hours ago".
 std::wstring UpdateStatusLine(const UpdateView& u, bool auto_install, int64_t now_unix, bool* is_error);
 
@@ -215,6 +225,9 @@ public:
                            bool is_danger, std::function<void()> on_confirm,
                            std::function<void()> on_cancel = nullptr,
                            ModalButtons buttons = {}) = 0;
+    // A modal built by the caller (Home's "What's new" NotesSheet), shown and answered like
+    // ShowModal's: its on_confirm / on_cancel run once it closes.
+    virtual void ShowSheet(std::unique_ptr<ModalDialog> sheet) { (void)sheet; }
     // A menu of `options` against `anchor` (view pixels). `on_select` gets the pick (never -1);
     // `on_close` runs after any close, a pick or a dismissal (Esc, a click outside).
     virtual void ShowDropdown(const D2D1_RECT_F& anchor, const std::vector<std::wstring>& options,
@@ -373,6 +386,9 @@ public:
     const D2D1_RECT_F& StatsBoundsForTest() const { return stats_bounds_; }
     const D2D1_RECT_F& HintBarBoundsForTest() const { return hint_bounds_; }
     const std::wstring& FrameNoticeForTest() const { return notice_text_; }
+    // --drive and tests: Home as if update_status said `v` (the engine is never asked or told).
+    void SeedUpdateForSnapshot(UpdateView v);
+    const UpdateView& UpdateForTest() const { return update_; }
     void ClickBufferToggleForTest(bool checked) { replay_card_.toggle.on = checked; replay_card_.toggle.on_change(checked); }
     // output.root, expanded: where the Clips screen looks.
     const std::wstring& OutputFolder() const { return output_folder_str_; }
@@ -413,6 +429,25 @@ private:
     int          notice_tone_ = 0;
     float        NoticeHeight(float s) const;  // the gap and plate, 0 without a notice
     float        NoticeWidth(float s) const;   // the plate's own width, before matching the hint's
+
+    // A newer release (HomeUpdateOffer): a plate under the others, whose buttons open the notes
+    // since this copy (OpenWhatsNew), where it is installed or downloaded. update_status is asked
+    // with get_status, at most every 30 s (every 2 s while the engine checks or downloads).
+    void         RequestUpdateStatus();
+    void         OpenWhatsNew();
+    std::wstring UpdateHeadline() const;
+    float        UpdateHeight(float s) const;  // the gap and plate, 0 without an offer
+    float        UpdateWidth(float s) const;   // the plate's own width, before matching the hint's
+    // The plate's row from `x`, centred on `cy`; returns its width. Measures only without `dc`.
+    // Past `max_w` the headline is cut short.
+    float        UpdateRow(ID2D1DeviceContext* dc, const Theme& t, float s, float x, float cy, float max_w) const;
+    void         ApplyUpdate(UpdateView v);  // update_, and the buttons' labels to match
+    UpdateView   update_;
+    bool         update_pending_ = false;
+    bool         update_seeded_  = false;  // a snapshot seed: never overwritten, never sent on
+    uint64_t     update_asked_ms_ = 0;
+    // Placed by Draw (mutable: UpdateRow measures them for the const plate widths too).
+    mutable ButtonControl update_notes_btn_, update_action_btn_;
     void RefreshReplayDetail();  // the Instant Replay tile's state line: off, waiting or keeping
     std::wstring RecordingSubject() const;
     std::string  status_target_;       // get_status.target

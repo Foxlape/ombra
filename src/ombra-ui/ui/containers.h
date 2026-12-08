@@ -493,10 +493,16 @@ public:
     bool OnMouseDown(D2D1_POINT_2F pt) override;
     bool OnMouseUp(D2D1_POINT_2F) override { return visible; }
     bool OnKeyDown(UINT vk) override;
+    // The wheel, for a dialog with something to scroll (NotesSheet).
+    virtual bool OnWheel(D2D1_POINT_2F, float) { return false; }
 
-private:
+protected:
+    // The buttons' labels and kinds from confirm_text, cancel_text and is_danger.
+    void PrepareButtons();
     ButtonControl confirm_, cancel_;  // placed by Draw
     SoftShadow shadow_;
+
+private:
     std::wstring measured_title_, measured_message_;  // text heights, re-measured when text or scale change
     float measured_scale_ = 0.0f, title_h_ = 0.0f, message_h_ = 0.0f;
 };

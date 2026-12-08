@@ -100,6 +100,7 @@ public:
                    bool is_danger, std::function<void()> on_confirm,
                    std::function<void()> on_cancel = nullptr,
                    ModalButtons buttons = {}) override;
+    void ShowSheet(std::unique_ptr<ModalDialog> sheet) override;
     void ShowDropdown(const D2D1_RECT_F& anchor, const std::vector<std::wstring>& options,
                       int selected, std::function<void(int)> on_select,
                       std::function<void()> on_close = nullptr) override;
