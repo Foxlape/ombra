@@ -246,13 +246,16 @@ bool UnitsAt(const std::string& bytes, size_t at, const std::wstring& units, siz
     return true;
 }
 
-// Whether the unit at `at` (of `width` bytes) could continue a name: a letter, digit or non-ASCII.
-// Out of range counts as not, so a name at either end of the dump still matches.
+// Whether the unit at `at` (of `width` bytes) could continue a name: an ASCII letter or digit.
+// Anything else ends it, non-ASCII included: a dump's binary often sits right against a string
+// (one real dump had 0x8000 just before the name), and masking a little too
+// much costs nothing while missing the name leaks it. Out of range counts as not, so a name at
+// either end of the dump still matches.
 bool NameUnitAt(const std::string& bytes, size_t at, size_t width) {
     if (at + width > bytes.size()) return false;
     const auto*   p = reinterpret_cast<const unsigned char*>(bytes.data() + at);
     const wchar_t c = width == 2 ? static_cast<wchar_t>(p[0] | (p[1] << 8)) : static_cast<wchar_t>(p[0]);
-    return c >= 0x80 || (c >= L'0' && c <= L'9') || (FoldAscii(c) >= L'a' && FoldAscii(c) <= L'z');
+    return (c >= L'0' && c <= L'9') || (FoldAscii(c) >= L'a' && FoldAscii(c) <= L'z');
 }
 
 // A whole name, not part of a longer word: "user" in "\Users\user\" but not in "user32.dll".

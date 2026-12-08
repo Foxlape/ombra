@@ -56,9 +56,12 @@ TEST_CASE("dump masking: names in UTF-16 anywhere, 8-bit only after \\Users\\ or
                        utf16(L"host desktop-7q2.") + "C:/users/Ana/x C:\\USERS\\ana.silva\\y" +
                        " banana DESKTOP-7Q2 Al" + utf16(L"Al") +
                        // Part of a longer word or file name: kept, in either width.
-                       utf16(L" ana32.dll C:\\Users\\Analytics\\ ") + " C:\\Users\\Analytics\\ ";
+                       utf16(L" ana32.dll C:\\Users\\Analytics\\ ") + " C:\\Users\\Analytics\\ " +
+                       // Binary right against the name (a real dump had 0x8000 there): still masked.
+                       utf16(std::wstring(1, wchar_t(0x8000)) + L"Ana\\AppData");
     const size_t size = dump.size();
-    CHECK(MaskNamesInDump(dump, Names()) == 5);
+    CHECK(MaskNamesInDump(dump, Names()) == 6);
+    CHECK(dump.find(utf16(std::wstring(1, wchar_t(0x8000)) + L"___\\AppData")) != std::string::npos);
     CHECK(dump.size() == size);
     CHECK(dump.find(utf16(L"C:\\Users\\___\\app.dll")) != std::string::npos);
     CHECK(dump.find(utf16(L"host ___________.")) != std::string::npos);
