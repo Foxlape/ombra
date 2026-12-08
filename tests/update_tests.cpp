@@ -1,5 +1,5 @@
 // update.h's pure parts: versions, the release feed, install kinds, the apply gate and the child's
-// report. No network: the feed is a fixed string shaped like GitHub's releases/latest response.
+// report. No network: the feeds are fixed strings shaped like GitHub's release responses.
 
 #include <doctest/doctest.h>
 
@@ -134,6 +134,87 @@ TEST_CASE("update: child report") {
     const auto failed = ParseUpdateCheckOutput("ok=0\nerror=feed: HTTP 404\n");
     CHECK_FALSE(failed.ok);
     CHECK(failed.error == "feed: HTTP 404");
+}
+
+TEST_CASE("update: release list feed and the notes since this build") {
+    // Created order, not version order; a prerelease, a draft and a non-version tag mixed in.
+    const char* list = R"([
+      {"tag_name": "v0.3.0-rc.1", "prerelease": true, "body": "rc"},
+      {"tag_name": "v0.2.8", "html_url": "https://x/v0.2.8", "body": "### Fixed\r\n\r\n- Audio\r\n  on 5.1."},
+      {"tag_name": "v0.2.9", "html_url": "https://x/v0.2.9", "body": "### Changed\n\n- a=b \\ c"},
+      {"tag_name": "v0.4.0", "draft": true, "body": "draft"},
+      {"tag_name": "nightly", "body": "n"},
+      {"tag_name": "v0.2.7", "body": "old"}
+    ])";
+    std::string error;
+    const auto releases = ParseReleaseListJson(list, &error);
+    REQUIRE(releases);
+    CHECK(releases->size() == 4);  // the draft and "nightly" left out
+    const ReleaseInfo* newest = NewestStableRelease(*releases);
+    REQUIRE(newest);
+    CHECK(newest->version == "0.2.9");
+    CHECK(newest->page_url == "https://x/v0.2.9");
+
+    bool more = true;
+    const auto notes = NotesSince(*releases, *ParseSemVer("0.2.7"), kFeedPageSize, &more);
+    REQUIRE(notes.size() == 2);
+    CHECK(notes[0].version == "0.2.9");
+    CHECK(notes[1].version == "0.2.8");
+    CHECK(notes[1].body == "### Fixed\n\n- Audio\n  on 5.1.");  // CR dropped
+    CHECK_FALSE(more);  // 0.2.7 is listed: nothing between it and the page's end is missing
+    CHECK(NotesSince(*releases, *ParseSemVer("0.2.9"), kFeedPageSize, &more).empty());
+
+    // A full page of only newer releases may not reach this build: say so.
+    CHECK(NotesSince(*releases, *ParseSemVer("0.1.0"), 4, &more).size() == 3);
+    CHECK(more);
+
+    // One release object still works (OMBRA_UPDATE_FEED pointed at releases/latest).
+    const auto one = ParseReleaseListJson(kFeed, &error);
+    REQUIRE(one);
+    CHECK(one->size() == 1);
+    CHECK_FALSE(ParseReleaseListJson("42", &error));
+    CHECK(ParseReleaseListJson("[]", &error)->empty());
+    CHECK(NewestStableRelease({}) == nullptr);
+}
+
+TEST_CASE("update: long notes are cut at a line, all of them under a cap") {
+    ReleaseInfo big;
+    big.version = "1.0.0";
+    std::string line = "- " + std::string(98, 'x') + "\n";
+    for (int i = 0; i < 60; ++i) big.body += line;  // 6000 bytes
+    std::vector<ReleaseInfo> list;
+    for (int i = 0; i < 10; ++i) {
+        ReleaseInfo r = big;
+        r.version = "1." + std::to_string(i) + ".0";
+        list.push_back(r);
+    }
+    bool more = false;
+    const auto notes = NotesSince(list, *ParseSemVer("0.9.0"), kFeedPageSize, &more);
+    REQUIRE_FALSE(notes.empty());
+    CHECK(notes[0].version == "1.9.0");
+    size_t total = 0;
+    for (const auto& n : notes) {
+        CHECK(n.body.size() <= kMaxNoteBytes);
+        CHECK(n.body.back() == 'x');  // ends at a whole line
+        total += n.body.size();
+    }
+    CHECK(total <= kMaxNotesBytes);
+    CHECK(notes.size() < list.size());
+    CHECK(more);
+}
+
+TEST_CASE("update: notes survive the child's one-line report") {
+    const std::string body = "### Fixed\n\n- C:\\path a=b\r\n  more\\n literal";
+    CHECK(UnescapeLineValue(EscapeLineValue(body)) == body);
+    CHECK(EscapeLineValue(body).find('\n') == std::string::npos);
+    const std::string out = "ok=1\nlatest=0.2.9\nnewer=1\nnote=0.2.9 " + EscapeLineValue(body) +
+                            "\nnote=0.2.8 - one\nnote=broken\nnotes_more=1\n";
+    const auto r = ParseUpdateCheckOutput(out);
+    REQUIRE(r.notes.size() == 2);
+    CHECK(r.notes[0].version == "0.2.9");
+    CHECK(r.notes[0].body == body);
+    CHECK(r.notes[1].body == "- one");
+    CHECK(r.notes_more);
 }
 
 TEST_CASE("update: file hash") {

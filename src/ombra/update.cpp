@@ -12,6 +12,7 @@
 #include <tlhelp32.h>
 #include <winhttp.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -126,19 +127,11 @@ std::string Lower(std::string s) {
     return s;
 }
 
-}  // namespace
-
-std::optional<ReleaseInfo> ParseReleaseJson(const std::string& text, std::string* error) {
+std::optional<ReleaseInfo> ParseReleaseObject(const JsonValue& root, std::string* error) {
     const auto fail = [&](const std::string& why) -> std::optional<ReleaseInfo> {
         if (error) *error = why;
         return std::nullopt;
     };
-    JsonValue root;
-    try {
-        root = ParseJson(text);
-    } catch (const std::string& e) {
-        return fail("feed isn't JSON: " + e);
-    }
     if (root.type != JsonValue::Type::Object) return fail("feed isn't a release object");
     ReleaseInfo r;
     r.tag      = StrField(root, "tag_name");
@@ -150,6 +143,8 @@ std::optional<ReleaseInfo> ParseReleaseJson(const std::string& text, std::string
         return fail("release is a draft");
     if (const JsonValue* p = root.Find("prerelease"); p && p->type == JsonValue::Type::Bool)
         r.prerelease = p->b;
+    for (char c : StrField(root, "body"))
+        if (c != '\r') r.body.push_back(c);
     if (const JsonValue* assets = root.Find("assets"); assets && assets->type == JsonValue::Type::Array) {
         for (const JsonValue& a : assets->arr) {
             if (a.type != JsonValue::Type::Object) continue;
@@ -164,6 +159,112 @@ std::optional<ReleaseInfo> ParseReleaseJson(const std::string& text, std::string
         }
     }
     return r;
+}
+
+std::optional<JsonValue> ParseFeed(const std::string& text, std::string* error) {
+    try {
+        return ParseJson(text);
+    } catch (const std::string& e) {
+        if (error) *error = "feed isn't JSON: " + e;
+        return std::nullopt;
+    }
+}
+
+}  // namespace
+
+std::optional<ReleaseInfo> ParseReleaseJson(const std::string& text, std::string* error) {
+    const auto root = ParseFeed(text, error);
+    return root ? ParseReleaseObject(*root, error) : std::nullopt;
+}
+
+std::optional<std::vector<ReleaseInfo>> ParseReleaseListJson(const std::string& text, std::string* error) {
+    const auto root = ParseFeed(text, error);
+    if (!root) return std::nullopt;
+    if (root->type == JsonValue::Type::Object) {
+        auto one = ParseReleaseObject(*root, error);
+        if (!one) return std::nullopt;
+        return std::vector<ReleaseInfo>{std::move(*one)};
+    }
+    if (root->type != JsonValue::Type::Array) {
+        if (error) *error = "feed isn't a release list";
+        return std::nullopt;
+    }
+    std::vector<ReleaseInfo> out;
+    for (const JsonValue& entry : root->arr) {
+        std::string ignored;
+        if (auto r = ParseReleaseObject(entry, &ignored)) out.push_back(std::move(*r));
+    }
+    return out;
+}
+
+const ReleaseInfo* NewestStableRelease(const std::vector<ReleaseInfo>& releases) {
+    const ReleaseInfo* best = nullptr;
+    std::optional<SemVer> best_ver;
+    for (const auto& r : releases) {
+        const auto v = ParseSemVer(r.version);
+        if (r.prerelease || !v || !v->pre.empty()) continue;
+        if (!best || CompareSemVer(*v, *best_ver) > 0) best = &r, best_ver = v;
+    }
+    return best;
+}
+
+std::vector<ReleaseNote> NotesSince(const std::vector<ReleaseInfo>& releases, const SemVer& current,
+                                    size_t feed_page_size, bool* more) {
+    std::vector<std::pair<SemVer, const ReleaseInfo*>> newer;
+    bool older_listed = false;
+    for (const auto& r : releases) {
+        const auto v = ParseSemVer(r.version);
+        if (!v) continue;
+        if (CompareSemVer(*v, current) <= 0) older_listed = true;
+        else if (!r.prerelease && v->pre.empty()) newer.emplace_back(*v, &r);
+    }
+    std::sort(newer.begin(), newer.end(), [](const auto& a, const auto& b) { return CompareSemVer(a.first, b.first) > 0; });
+    // A full page with nothing at or below this build may have more releases past its end.
+    *more = !older_listed && releases.size() >= feed_page_size;
+    std::vector<ReleaseNote> out;
+    size_t total = 0;
+    for (const auto& [v, r] : newer) {
+        std::string body = r->body;
+        if (body.size() > kMaxNoteBytes) {
+            const size_t cut = body.rfind('\n', kMaxNoteBytes);
+            body.resize(cut == std::string::npos ? kMaxNoteBytes : cut);
+            while (!body.empty() && (static_cast<unsigned char>(body.back()) & 0xC0) == 0x80) body.pop_back();
+            if (!body.empty() && static_cast<unsigned char>(body.back()) >= 0xC0) body.pop_back();  // a cut lead byte
+        }
+        if (total + body.size() > kMaxNotesBytes) {
+            *more = true;
+            break;
+        }
+        total += body.size();
+        out.push_back({r->version, std::move(body)});
+    }
+    return out;
+}
+
+std::string EscapeLineValue(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        if (c == '\\') out += "\\\\";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else out.push_back(c);
+    }
+    return out;
+}
+
+std::string UnescapeLineValue(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '\\' || i + 1 == s.size()) {
+            out.push_back(s[i]);
+            continue;
+        }
+        const char n = s[++i];
+        out.push_back(n == 'n' ? '\n' : n == 'r' ? '\r' : n);
+    }
+    return out;
 }
 
 // ---- Install kind and the apply gate ----
@@ -219,6 +320,11 @@ UpdateCheckResult ParseUpdateCheckOutput(const std::string& text) {
         else if (key == "newer") r.newer = value == "1";
         else if (key == "installer") r.installer_path = value;
         else if (key == "installer_sha256") r.installer_sha256 = value;
+        else if (key == "notes_more") r.notes_more = value == "1";
+        else if (key == "note") {  // note=<version> <escaped body>
+            const size_t sp = value.find(' ');
+            if (sp != std::string::npos) r.notes.push_back({value.substr(0, sp), UnescapeLineValue(value.substr(sp + 1))});
+        }
     }
     return r;
 }
@@ -420,13 +526,21 @@ int RunUpdateCheckChild(int argc, wchar_t** argv) {
     if (!HttpGet(FeedUrl(), L"application/vnd.github+json", 4 << 20,
                  [&](const char* p, size_t n) { body.append(p, n); return true; }, &error))
         return report_error(error);
-    const auto release = ParseReleaseJson(body, &error);
-    if (!release) return report_error(error);
+    const auto releases = ParseReleaseListJson(body, &error);
+    if (!releases) return report_error(error);
+    const ReleaseInfo* release = NewestStableRelease(*releases);
+    if (!release) return report_error("no release is published yet");
     const auto latest  = ParseSemVer(release->version);
     const auto current = ParseSemVer(AppVersion());
     const bool newer   = latest && current && CompareSemVer(*latest, *current) > 0;
     std::printf("ok=1\nlatest=%s\npage=%s\nnewer=%d\n", OneLine(release->version).c_str(),
                 OneLine(release->page_url).c_str(), newer ? 1 : 0);
+    if (newer) {
+        bool more = false;
+        for (const ReleaseNote& n : NotesSince(*releases, *current, kFeedPageSize, &more))
+            std::printf("note=%s %s\n", OneLine(n.version).c_str(), EscapeLineValue(n.body).c_str());
+        std::printf("notes_more=%d\n", more ? 1 : 0);
+    }
     std::fflush(stdout);
     if (!download || !newer) return 0;
 
@@ -593,8 +707,18 @@ std::string RunCheckChild(bool download, HANDLE stop, std::string* error) {
         *error = "couldn't start the update check";
         return {};
     }
-    // The child prints a few short lines, far below the pipe's buffer, so reading after it exits
-    // can't deadlock.
+    // Read while the child runs: release notes can pass the pipe's buffer, and a child blocked on
+    // a full pipe would never exit. The read ends when the child's end closes (it exited or was
+    // terminated); the output is capped, past which the rest is drained and dropped.
+    std::string output;
+    std::thread reader([&] {
+        for (;;) {
+            char  buf[4096];
+            DWORD got = 0;
+            if (!ReadFile(read_end, buf, sizeof(buf), &got, nullptr) || got == 0) break;
+            if (output.size() < (256u << 10)) output.append(buf, got);
+        }
+    });
     HANDLE      waits[2] = {pi.hProcess, stop};
     const DWORD w        = WaitForMultipleObjects(2, waits, FALSE, kChildTimeoutMs);
     if (w != WAIT_OBJECT_0) {
@@ -604,13 +728,7 @@ std::string RunCheckChild(bool download, HANDLE stop, std::string* error) {
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    std::string output;
-    for (;;) {
-        char  buf[1024];
-        DWORD got = 0;
-        if (!ReadFile(read_end, buf, sizeof(buf), &got, nullptr) || got == 0) break;
-        output.append(buf, got);
-    }
+    reader.join();
     CloseHandle(read_end);
     return error->empty() ? output : std::string();
 }
@@ -735,6 +853,10 @@ void Updater::RunCheck(bool download) {
         if (r.ok) status_.last_check_unix = now;
         if (!r.latest.empty()) status_.latest = r.latest;
         if (!r.page_url.empty()) status_.page_url = r.page_url;
+        if (r.ok) {
+            status_.notes      = r.notes;
+            status_.notes_more = r.notes_more;
+        }
         if (!error.empty() || (!r.ok && r.latest.empty())) {
             status_.state = "failed";
             status_.error = !error.empty() ? error : r.error;

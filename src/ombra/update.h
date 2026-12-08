@@ -2,9 +2,10 @@
 //
 // The network side runs in a short-lived child, `ombra.exe update-check [--download]`, so WinHTTP,
 // schannel and the certificate stack never stay loaded in the resident engine (the AMF probe's
-// pattern, amf_probe.h). The child reads the release feed (GitHub's releases/latest JSON), and with
-// --download streams the installer to data_dir\updates\ and checks it against the SHA-256 GitHub
-// lists for the asset. It reports key=value lines on stdout; the engine's Updater parses them.
+// pattern, amf_probe.h). The child reads the release feed (GitHub's list of recent releases), takes
+// the newest stable one and the notes of every release newer than this build, and with --download
+// streams the installer to data_dir\updates\ and checks it against the SHA-256 GitHub lists for the
+// asset. It reports key=value lines on stdout; the engine's Updater parses them.
 //
 // What an update does depends on how this copy was installed (DetectInstallKind):
 //   Installer  setup.exe put it here (its uninstaller sits beside ombra.exe) and the folder is
@@ -60,11 +61,33 @@ struct ReleaseInfo {
     std::string               version;   // "0.2.0"
     std::string               page_url;  // html_url, for "Release notes"
     bool                      prerelease = false;
+    std::string               body;  // the release notes, Markdown
     std::vector<ReleaseAsset> assets;
     const ReleaseAsset* FindAsset(const std::string& name) const;
 };
 // GitHub's release object. nullopt (and *error) when it isn't one, or its tag isn't a version.
 std::optional<ReleaseInfo> ParseReleaseJson(const std::string& text, std::string* error);
+// GitHub's release list (an array, newest created first), or one release object (OMBRA_UPDATE_FEED
+// may name either). Drafts and entries whose tag isn't a version are left out, not an error.
+// nullopt (and *error) when the text is neither.
+std::optional<std::vector<ReleaseInfo>> ParseReleaseListJson(const std::string& text, std::string* error);
+// The highest version that isn't a prerelease; null when there is none.
+const ReleaseInfo* NewestStableRelease(const std::vector<ReleaseInfo>& releases);
+
+// One release's notes, as the "What's new" sheet lists them.
+struct ReleaseNote {
+    std::string version;
+    std::string body;  // Markdown, LF line ends
+};
+inline constexpr size_t kMaxNoteBytes  = 4096;   // one release's notes; longer ones are cut at a line
+inline constexpr size_t kMaxNotesBytes = 24576;  // all of them together, before escaping
+// Every stable release newer than `current`, newest first, within the caps above. *more: there may
+// be releases newer than `current` that aren't listed (a cap, or the feed's page held only newer ones).
+std::vector<ReleaseNote> NotesSince(const std::vector<ReleaseInfo>& releases, const SemVer& current,
+                                    size_t feed_page_size, bool* more);
+// A value on one key=value line: backslash, CR and LF escaped, and back.
+std::string EscapeLineValue(const std::string& s);
+std::string UnescapeLineValue(const std::string& s);
 
 enum class InstallKind { Installer, Scoop, Portable };
 const char* InstallKindName(InstallKind kind);
@@ -96,15 +119,19 @@ struct UpdateCheckResult {
     bool        newer = false;   // latest > this build
     std::string installer_path;  // with --download: the verified installer on disk
     std::string installer_sha256;
+    std::vector<ReleaseNote> notes;  // NotesSince
+    bool        notes_more = false;
 };
 UpdateCheckResult ParseUpdateCheckOutput(const std::string& text);
 
 // The asset the installer path downloads, uploaded unversioned by every release so
 // releases/latest/download/<name> keeps working (the README's download button).
 inline constexpr const char* kInstallerAssetName = "Ombra-Setup.exe";
-// Override with OMBRA_UPDATE_FEED (a manual test against another repo's release).
+// Override with OMBRA_UPDATE_FEED (a manual test against another repo's releases). The list rather
+// than releases/latest: the notes of every release since this one come with it.
+inline constexpr size_t kFeedPageSize = 20;
 inline constexpr const wchar_t* kDefaultUpdateFeed =
-    L"https://api.github.com/repos/Zyrecx/ombra/releases/latest";
+    L"https://api.github.com/repos/Zyrecx/ombra/releases?per_page=20";
 
 // ---- Process side ----
 
@@ -120,7 +147,7 @@ std::string Sha256OfFile(HANDLE file);
 // this build. Busy files (including a setup still running) and reparse points are left alone.
 void CleanupStaleInstallers(const std::wstring& dir, const std::string& current_version);
 
-// The resident engine's scheduler: a check a few minutes after start and then every 12 hours,
+// The resident engine's scheduler: a check a few minutes after each start and then every 12 hours,
 // a download when this install kind can apply one, and an apply when SafeToApplyNow says so.
 class Updater {
 public:
@@ -139,6 +166,8 @@ public:
         std::string error;
         std::string install_kind;    // installer|scoop|portable
         int64_t     last_check_unix = 0;
+        std::vector<ReleaseNote> notes;  // from the last check: releases newer than this build
+        bool        notes_more = false;
     };
 
     explicit Updater(Hooks hooks);
