@@ -61,13 +61,19 @@ bool ListFolder(const std::wstring& from, const std::wstring& rel, std::vector<C
         }
         uint64_t size = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
         if (link) {  // the link's own size is 0: count what it points to
-            WIN32_FILE_ATTRIBUTE_DATA target{};
-            if (!GetFileAttributesExW((from + L"\\" + child).c_str(), GetFileExInfoStandard, &target)) {
+            // Opening follows the link; GetFileAttributesExW would describe the link itself.
+            const HANDLE  target = CreateFileW((from + L"\\" + child).c_str(), FILE_READ_ATTRIBUTES,
+                                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                               OPEN_EXISTING, 0, nullptr);
+            LARGE_INTEGER target_size{};
+            const bool    found = target != INVALID_HANDLE_VALUE && GetFileSizeEx(target, &target_size);
+            if (target != INVALID_HANDLE_VALUE) CloseHandle(target);
+            if (!found) {
                 error = NarrowUtf8(child) + " is a link to a file that can't be found";
                 ok    = false;
                 break;
             }
-            size = (static_cast<uint64_t>(target.nFileSizeHigh) << 32) | target.nFileSizeLow;
+            size = static_cast<uint64_t>(target_size.QuadPart);
         }
         out.push_back({child, dir});
         bytes += size;
