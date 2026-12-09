@@ -431,7 +431,14 @@ struct SettingMeta {
     /* [{id, name, background, cards, menus, lines, text, muted}]: the user's own themes, picked
        by id in ui.theme (a rename keeps the selection). Drawn by the theme gallery, never a row. */ \
     X("ui.themes", Tier::Common, "Appearance", ApplyTier::Free, true, "Your themes", \
-      "Themes you made: a name and six colours each.", "")
+      "Themes you made: a name and six colours each.", "") \
+    /* {<add-on id>: {<setting id>: value}}: what each add-on's declared settings hold (addon_manifest.h).
+       Its own key and no dots below it, because add-on ids have dots. set_config replaces one
+       add-on's object at a time (null removes it), checked against that add-on's manifest; values
+       of an add-on no longer installed stay until it is uninstalled. Never logged or reported:
+       a text setting may hold anything. Drawn by the add-on's own settings, never a row. */ \
+    X("addons", Tier::Common, "Add-ons", ApplyTier::Free, true, "Add-on settings", \
+      "What each add-on's own settings are set to.", "")
 
 // clang-format on
 

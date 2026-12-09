@@ -19,6 +19,7 @@
 
 #include "ombra/addon_dev.h"
 #include "ombra/addon_manifest.h"
+#include "ombra/events.h"
 #include "ombra/pipe.h"
 
 #include <windows.h>
@@ -189,6 +190,23 @@ public:
     // point it at the one built beside them.
     void SetExporter(std::wstring exe) { exporter_ = std::move(exe); }
 
+    // Settings (config "addons", AddonSetting). Each add-on gets its values in its hello reply
+    // ("settings", AddonSettingValues: stored over defaults) and a `settings` event when they are
+    // saved while it runs. A required one left empty refuses the run.
+    // Every add-on's stored values as config.json holds them (engine start).
+    void SetStoredSettings(const JsonValue& all);
+    // A saved change to add-on `id`'s values (Null: back to its defaults), checked by the caller
+    // (CheckAddonSettingValues): kept for its next runs and sent to a running one.
+    void SettingsSaved(const std::string& id, const JsonValue& values);
+    // The manifest add-on `id` has now (a developer's add-on: its folder's), if installed or linked.
+    std::optional<AddonManifest> ManifestOf(const std::string& id) const;
+    // The language Ombra shows ("en", "pt-BR"...), sent as the hello's "language".
+    void SetLanguage(std::function<std::string()> language) { language_ = std::move(language); }
+    // Where SettingsSaved raises the event (the pipe server's hub); none, no event.
+    void SetEvents(EventHub* events) { events_ = events; }
+    // The hello reply's add-on fields for `caller`'s run: "settings" and "language".
+    void AddHelloFields(const PipeCaller& caller, JsonValue& resp) const;
+
 private:
     struct Run;
     struct RunState;
@@ -219,6 +237,9 @@ private:
     std::map<std::string, std::shared_ptr<DevLog>> dev_logs_;  // the last run of each linked id
     std::vector<std::unique_ptr<Run>>             runs_;
     std::map<std::string, std::deque<ULONGLONG>> strikes_;  // crash times per id, within the window
+    JsonValue                                     stored_settings_ = JsonValue::MakeObject();  // config "addons"
+    std::function<std::string()>                  language_;
+    EventHub*                                     events_ = nullptr;
 };
 
 }  // namespace ombra

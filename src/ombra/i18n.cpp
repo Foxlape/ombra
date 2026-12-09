@@ -382,10 +382,14 @@ std::string AutoLanguage(const std::vector<std::string>& available) {
     return ResolveLanguage("auto", PreferredUiLanguages(), available);
 }
 
-void SetUiLanguage(const std::string& setting) {
+std::string ResolveUiLanguage(const std::string& setting) {
     std::string want = setting.empty() ? "auto" : setting;
     if (const std::wstring env = EnvW(L"OMBRA_UI_LANG"); !env.empty()) want = NarrowUtf8(env);
-    const std::string code = ResolveLanguage(want, PreferredUiLanguages(), AvailableLanguages());
+    return ResolveLanguage(want, PreferredUiLanguages(), AvailableLanguages());
+}
+
+void SetUiLanguage(const std::string& setting) {
+    const std::string code = ResolveUiLanguage(setting);
 
     std::lock_guard lock(g_load_mutex);
     if (code == "en") { g_state.store(&kEnglish, std::memory_order_release); return; }

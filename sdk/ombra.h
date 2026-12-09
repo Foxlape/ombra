@@ -493,7 +493,9 @@ public:
         Json reply;
         if (!link_.Send(hello) || !link_.Receive(reply)) return Fail("disconnected", "Ombra closed the connection");
         if (!Ok(reply)) return Fail(reply["error"].String(), reply["message"].String());
-        engine_ = reply["engine"].String();
+        engine_   = reply["engine"].String();
+        language_ = reply["language"].String();
+        if (reply["settings"].IsObject()) settings_ = reply["settings"];
         if (run) {
             const Json& r = reply["run"];
             run->trigger  = r["trigger"].String();
@@ -504,6 +506,12 @@ public:
     }
     // Ombra's version, after Hello.
     const std::string& EngineVersion() const { return engine_; }
+    // The add-on's settings, after Hello: {"<setting id>": value} for each setting addon.json
+    // declares (an info setting has none), the user's value or its default. A "settings" event
+    // (NextEvent) means the user saved new values mid-run; this already holds them then.
+    const Json& Settings() const { return settings_; }
+    // The language Ombra shows ("en", "pt-BR", ...), after Hello: what the user reads in it.
+    const std::string& Language() const { return language_; }
 
     // Sends {"type":type, "id", ...fields} and returns the reply. A broken connection answers
     // {"ok":false, "error":"disconnected"}. Events that arrive first are kept for NextEvent.
@@ -514,6 +522,7 @@ public:
             Json message;
             while (link_.Receive(message)) {
                 if (message["type"].String() == "event") {
+                    TakeSettings(message);
                     events_.push_back(std::move(message));
                     continue;
                 }
@@ -537,8 +546,11 @@ public:
             events_.pop_front();
             return true;
         }
-        while (link_.Receive(event))
-            if (event["type"].String() == "event") return true;
+        while (link_.Receive(event)) {
+            if (event["type"].String() != "event") continue;
+            TakeSettings(event);
+            return true;
+        }
         return Fail("disconnected", "Ombra closed the connection");
     }
 
@@ -602,10 +614,14 @@ private:
         error_message_ = std::move(message);
         return false;
     }
+    void TakeSettings(const Json& event) {
+        if (event["event"].String() == "settings" && event["settings"].IsObject()) settings_ = event["settings"];
+    }
 
     detail::Lines    link_;
     int              next_id_ = 1;
-    std::string      engine_;
+    std::string      engine_, language_;
+    Json             settings_ = Json::Object();
     std::deque<Json> events_;
     std::string      error_code_, error_message_;
 };

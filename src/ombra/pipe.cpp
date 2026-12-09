@@ -447,6 +447,7 @@ std::optional<PipeSurface> PipeServer::Hello(const JsonValue& req, HANDLE pipe, 
             resp.Set("api", JsonValue::MakeNum(api));
             resp.Set("engine", JsonValue::MakeStr(AppVersion()));
             if (caller.addon_run.type != JsonValue::Type::Null) resp.Set("run", caller.addon_run);
+            if (addon_hello_) addon_hello_(caller, resp);
             return PipeSurface::kApi;
         }
         caller.app = StringField(req, "app");
@@ -545,7 +546,7 @@ void PipeServer::ServeClient(HANDLE pipe, const PipeCaller* addon) {
         // A client that never says hello would hold this thread and its pipe instance forever.
         const ULONGLONG deadline = surface || caller.addon_dev ? 0 : GetTickCount64() + kHelloTimeoutMs;
         if (!ReadLine(pipe, read_io, stop_event_, pending, line, max_bytes, deadline,
-                      subscription ? subscription->Wake() : nullptr, &send_events))
+                      subscription && surface ? subscription->Wake() : nullptr, &send_events))
             break;
         if (line.empty()) continue;
 
@@ -574,6 +575,10 @@ void PipeServer::ServeClient(HANDLE pipe, const PipeCaller* addon) {
 
         if (!surface) {
             JsonValue resp;
+            // An add-on hears its own events (its settings) subscribed or not, from before its
+            // hello reply is built: a change saved meanwhile follows the reply.
+            if (addon && events_ && !subscription)
+                subscription = std::make_unique<Subscription>(*events_, false, caller.addon);
             surface = Hello(request, pipe, caller, resp);
             if (!reply(std::move(resp)) || !surface) break;
             continue;

@@ -127,7 +127,14 @@
 //                      be written within 5 s, is closed (catch up with status after reconnecting).
 //
 // Add-ons (addon_host.h) speak this API over the connection Ombra hands them; their hello reply
-// adds "run":{"trigger":"clip_action", "action":string, "path"?:string (with clip_read)}. Each
+// adds "run":{"trigger":"clip_action", "action":string, "path"?:string (with clip_read)},
+// "settings":{"<setting id>":value} (each setting addon.json declares, the user's value or its
+// default; none for an info) and "language":string (the code Ombra shows, "en", "pt-BR", ...).
+// When the user saves the add-on's settings mid-run it hears, subscribed or not,
+//   {"type":"event", "event":"settings", "settings":{...as in the hello}}
+// The user's values live in config.json's "addons":{"<add-on id>":{"<setting id>":value}};
+// set_config's "addons" patch replaces each named add-on's object (null removes it), checked
+// against its manifest, and never reaches a log or crash report. Each
 // request below is an add-on's alone, under the scope named; anything not listed in pipe.cpp's
 // AddonRefusal is refused (not_allowed). "handle" is a Win32 handle in the add-on's own process,
 // as a number, synchronous; the add-on closes it.

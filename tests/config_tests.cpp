@@ -91,6 +91,36 @@ TEST_CASE("config: DescribeNonDefaultSettings lists only changed keys and shorte
     CHECK(text.find("hotkeys.") == std::string::npos);
 }
 
+// Add-on settings are one raw key: whatever an add-on stores loads without an issue, and its values
+// (a key, a name) never reach the log or a crash report, only which add-ons have any.
+TEST_CASE("config: add-on settings load as one key and only their ids are described") {
+    const std::wstring path = ConfigDirW() + L"\\config.json";
+    CreateDirectoryW(ConfigDirW().c_str(), nullptr);
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << R"({"addons":{"motion-blur":{"amount":0.5,"weighting":"pyramid"},"ombra.league":{"token":"secret-value"}}})";
+    }
+    const ConfigLoadResult result = LoadConfig();
+    CHECK(result.issues.empty());
+    const JsonValue& addons = result.raw.at("addons");
+    REQUIRE(addons.Find("ombra.league"));
+    CHECK(addons.Find("ombra.league")->Find("token")->str == "secret-value");
+
+    const std::string text = DescribeNonDefaultSettings(result.config, result.raw);
+    CHECK(text.find("motion-blur") != std::string::npos);
+    CHECK(text.find("ombra.league") != std::string::npos);
+    CHECK(text.find("secret-value") == std::string::npos);
+    CHECK(text.find("pyramid") == std::string::npos);
+    DeleteFileW(path.c_str());
+
+    std::string err;
+    CHECK(ValidateRawConfigValue("addons", ParseJson(R"({"a":{"x":1,"y":"s","z":true},"b":null})"), err));
+    for (const char* bad : {R"([])", R"({"a":[1]})", R"({"a":{"x":{"nested":1}}})", R"({"a":{"x":[1]}})",
+                            R"({"":{"x":1}})"}) {
+        CHECK_FALSE_MESSAGE(ValidateRawConfigValue("addons", ParseJson(bad), err), bad);
+    }
+}
+
 TEST_CASE("config: DiffAudioSources matches sources by id") {
     AudioSourceSpec desktop;
     desktop.id = "desktop";

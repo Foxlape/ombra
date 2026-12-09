@@ -624,7 +624,30 @@ JsonValue PipeRequest::OnSetConfig() {
             const JsonValue* v = find_raw(*patch_v, key);
             if (!v) continue;
             std::string err;
-            if (ValidateRawConfigValue(key, *v, err)) {
+            if (key == "addons" && ValidateRawConfigValue(key, *v, err)) {
+                // Each add-on's object replaces its own (null removes it), checked against what
+                // its manifest declares; one that doesn't fit refuses the whole key.
+                JsonValue merged = (*raw_store)[key].type == JsonValue::Type::Object ? (*raw_store)[key]
+                                                                                    : JsonValue::MakeObject();
+                for (const auto& [id, values] : v->obj) {
+                    const std::optional<AddonManifest> m =
+                        api && api->addons ? api->addons->ManifestOf(id) : std::nullopt;
+                    // Null clears what an add-on left behind, installed or not.
+                    if (values.type == JsonValue::Type::Null) {
+                    } else if (!m) err = "\"" + id + "\" isn't an installed add-on";
+                    else CheckAddonSettingValues(*m, values, err);
+                    if (!err.empty()) break;
+                    std::erase_if(merged.obj, [&](const auto& kv) { return kv.first == id; });
+                    if (values.type != JsonValue::Type::Null) merged.obj.emplace_back(id, values);
+                }
+                if (err.empty()) {
+                    (*raw_store)[key] = std::move(merged);
+                    raw_written.push_back(key);
+                } else {
+                    raw_rejected.push_back({key, err});
+                    drop_raw(filtered_patch, key);
+                }
+            } else if (key != "addons" && ValidateRawConfigValue(key, *v, err)) {
                 (*raw_store)[key] = *v;
                 raw_written.push_back(key);
             } else {
@@ -658,6 +681,15 @@ JsonValue PipeRequest::OnSetConfig() {
         }
         if (std::find(raw_written.begin(), raw_written.end(), "ui.themes") != raw_written.end())
             SetTrayUserThemes(ParseUserThemes((*raw_store)["ui.themes"]));
+        // Each changed add-on's next run gets its values; a running one hears them now. Not when
+        // config.json kept the old ones: a run would use values the next start forgets.
+        if (!raw_save_failed && std::find(raw_written.begin(), raw_written.end(), "addons") != raw_written.end() &&
+            api && api->addons) {
+            for (const auto& [id, values] : find_raw(*patch_v, "addons")->obj) {
+                const JsonValue* saved = (*raw_store)["addons"].Find(id);
+                api->addons->SettingsSaved(id, saved ? *saved : JsonValue{});
+            }
+        }
 
         // capture.monitors has no live pipeline-rebuild path (wmain builds the MonitorPipeline
         // vector once, at startup), so a changed selection self-restarts the engine and the next

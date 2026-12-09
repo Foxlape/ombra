@@ -5,8 +5,8 @@
 
 namespace ombra {
 
-Subscription::Subscription(EventHub& hub, bool privileged)
-    : hub_(hub), privileged_(privileged), wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
+Subscription::Subscription(EventHub& hub, bool privileged, std::string addon)
+    : hub_(hub), privileged_(privileged), addon_(std::move(addon)), wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
     hub_.Add(this);
 }
 
@@ -42,9 +42,20 @@ void Subscription::Sent(size_t n) {
     unsent_ -= (std::min)(n, unsent_);
 }
 
-void Subscription::Queue(const std::string& name, const std::string& line) {
+void Subscription::Queue(const std::string& name, const std::string& line, bool own) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (overflowed_ || !wanted_.count(name)) return;
+    if (overflowed_ || (!own && !wanted_.count(name))) return;
+    if (own) {
+        // An add-on's own event says what is true now (its settings): a newer one replaces one
+        // still waiting, so saving again and again can't fill the queue of an add-on that is busy.
+        const std::string prefix = R"({"type":"event","event":")" + name + "\"";
+        for (std::string& queued : queue_)
+            if (queued.starts_with(prefix)) {
+                queued = line;
+                SetEvent(wake_);
+                return;
+            }
+    }
     if (queue_.size() >= kMaxQueuedEvents) {
         overflowed_ = true;
         queue_.clear();
@@ -76,6 +87,24 @@ void EventHub::Publish(const char* name, const JsonValue& fields, const JsonValu
             privileged_line = WriteJsonCompact(full);
         }
         s->Queue(name, privileged_line);
+    }
+}
+
+void EventHub::PublishToAddon(const std::string& addon, const char* name, const JsonValue& fields) {
+    if (addon.empty()) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (closed_) return;
+    std::string line;
+    for (Subscription* s : subs_) {
+        if (s->addon_ != addon) continue;
+        if (line.empty()) {
+            JsonValue event = JsonValue::MakeObject();
+            event.Set("type", JsonValue::MakeStr("event"));
+            event.Set("event", JsonValue::MakeStr(name));
+            for (const auto& [key, value] : fields.obj) event.Set(key, value);
+            line = WriteJsonCompact(event);
+        }
+        s->Queue(name, line, true);
     }
 }
 

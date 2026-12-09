@@ -98,6 +98,21 @@ TEST_CASE("events: a subscription that falls behind is told to close, and the wa
     CHECK(hub.WaitDrained(0));  // a dropped queue holds nothing to wait for
 }
 
+TEST_CASE("events: an add-on hears only its own, and a newer one replaces one still waiting") {
+    EventHub hub;
+    Subscription mine(hub, false, "blur"), other(hub, false, "other"), app(hub, false);
+    app.Set({"replay"});
+    for (size_t i = 0; i <= kMaxQueuedEvents; ++i) hub.PublishToAddon("blur", "settings", Field("n", i % 2 == 0));
+    hub.PublishToAddon("blur", "settings", Field("n", true));
+    std::vector<std::string> lines;
+    CHECK(mine.Take(lines));
+    CHECK(lines == std::vector<std::string>{R"({"type":"event","event":"settings","n":true})"});
+    lines.clear();
+    CHECK(other.Take(lines));
+    CHECK(app.Take(lines));
+    CHECK(lines.empty());
+}
+
 TEST_CASE("events: Close stops publishing, and WaitDrained waits for what was taken") {
     EventHub hub;
     Subscription sub(hub, false);

@@ -3605,6 +3605,8 @@ TEST_CASE("ui: every Custom setting has a control on some Settings page") {
     const std::set<std::string> not_checked = {
         // Drawn as many controls, none registered under the key itself.
         "capture.monitors", "audio.sources", "audio.per_app_mode", "games.list", "encode.adapter",
+        // Each add-on's own settings, drawn from its manifest.
+        "addons",
         // Shown only once another setting allows it, which the default config doesn't.
         "encode.bitrate_kbps", "encode.cq", "encode.amf_av1_unaligned", "buffer.file_path",
         "capture.target_window", "ui.panel_attach", "ui.screen_frame_color", "ui.screen_frame_thickness",

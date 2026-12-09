@@ -260,6 +260,7 @@ const FieldFormEntry kFieldForms[] = {
     { "ui.theme",                  FieldForm::Custom },
     { "ui.accent",                 FieldForm::Custom },
     { "ui.themes",                 FieldForm::Custom },
+    { "addons",                    FieldForm::Custom },
     { "ui.corners",                FieldForm::Custom },
     { "ui.font",                   FieldForm::Custom },
     { "ui.language",               FieldForm::Custom },

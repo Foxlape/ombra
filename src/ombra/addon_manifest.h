@@ -10,7 +10,10 @@
 // Ombra doesn't know are ignored, so a newer manifest still loads where it asks for nothing new.
 #pragma once
 
+#include "ombra/json.h"
+
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -69,6 +72,43 @@ struct AddonClipAction {
     std::string title;  // what the clip's menu shows
 };
 
+// A setting the add-on declares; Ombra draws it from this, stores its value under `addons.<id>` in
+// config.json and hands the values to the add-on (hello reply, `settings` event).
+enum class AddonSettingKind {
+    kCheckbox,  // true/false
+    kNumber,    // a number in [min, max], on `step` when it is above 0
+    kDropdown,  // one of `options`' values
+    kText,      // up to max_length bytes of text
+    kInfo,      // a line of text the add-on shows; no value
+};
+struct AddonSettingOption {
+    std::string value;  // what the add-on gets
+    std::string title;  // what the user sees
+};
+struct AddonSetting {
+    std::string                     id;     // lowercase letters, digits and '_', from a letter
+    AddonSettingKind                kind = AddonSettingKind::kCheckbox;
+    std::string                     title;  // the label; an info line's text
+    std::string                     description;
+    JsonValue                       def;    // the default: a Bool, Number or String by kind; Null for info
+    double                          min = 0, max = 0, step = 0;  // kNumber
+    std::vector<AddonSettingOption> options;                     // kDropdown
+    size_t                          max_length = 0;              // kText
+    bool                            required = false;            // kText: blocks a run while empty
+};
+
+// One language's text for what Ombra shows from a manifest; an empty or missing string keeps the
+// manifest's own.
+struct AddonSettingText {
+    std::string                        title, description;
+    std::map<std::string, std::string> options;  // option value -> title
+};
+struct AddonText {
+    std::string                             name, description;
+    std::map<std::string, std::string>      clip_actions;  // action id -> title
+    std::map<std::string, AddonSettingText> settings;      // setting id -> text
+};
+
 struct AddonManifest {
     std::string                  id;
     std::string                  name;
@@ -82,7 +122,25 @@ struct AddonManifest {
     AddonTriggers                triggers = 0;
     std::vector<AddonClipAction> clip_actions;  // non-empty exactly when kClipAction
     std::vector<std::string>     games;         // non-empty exactly when kGame
+    std::vector<AddonSetting>    settings;
+    std::map<std::string, AddonText> l10n;      // language code ("pt-BR", "de") -> its text
+    // What parsing left out without refusing the manifest (an l10n entry that isn't valid text):
+    // logged by whoever reads it.
+    std::vector<std::string>     warnings;
 };
+
+// `m` with its shown text in `language` (an Ombra language code): the l10n entry of that exact
+// code, else one of its base language ("pt" for "pt-BR"), else the manifest's own text.
+AddonManifest LocalizedAddonManifest(const AddonManifest& m, const std::string& language);
+
+// The values the add-on gets: each valued setting's `stored` value (an object, from config.json)
+// where it still fits the declaration, else its default. Ignores anything else in `stored`.
+JsonValue AddonSettingValues(const AddonManifest& m, const JsonValue* stored);
+// Whether `values` (an object) fits the declarations exactly: every key a valued setting, every
+// value of its kind and range. Settings left out take their default. False with `error` (one sentence).
+bool CheckAddonSettingValues(const AddonManifest& m, const JsonValue& values, std::string& error);
+// The first required setting `values` (AddonSettingValues') leaves empty, or null.
+const AddonSetting* MissingRequiredSetting(const AddonManifest& m, const JsonValue& values);
 
 // Parses addon.json's text. nullopt with `error` set (one plain sentence) when it isn't a valid
 // manifest. Skins (`"type":"skin"`) are refused for now: nothing reads them yet.

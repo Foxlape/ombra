@@ -366,8 +366,9 @@ namespace {
 
 using FlatMap = std::map<std::string, const JsonValue*>;
 
+// A Raw key's value is one leaf, whatever its shape: `addons` holds objects keyed by ids with dots.
 void Flatten(const JsonValue& v, const std::string& prefix, FlatMap& out) {
-    if (v.type == JsonValue::Type::Object) {
+    if (v.type == JsonValue::Type::Object && prefix != "addons") {
         for (const auto& [k, child] : v.obj) {
             Flatten(child, prefix.empty() ? k : prefix + "." + k, out);
         }
@@ -629,6 +630,34 @@ bool IsAudioSourcesArray(const JsonValue& v, std::string& err) {
     return true;
 }
 
+// "addons": {<add-on id>: {<setting id>: bool|number|string} or null}. Only the shape: what each
+// add-on declares is checked against its manifest where it is set (engine_pipe.cpp). Null (in a
+// set_config patch) removes that add-on's values.
+bool ValidateAddonSettingsShape(const JsonValue& v, std::string& err) {
+    constexpr size_t kMaxIds = 256, kMaxValues = 32, kMaxIdChars = 40, kMaxStringBytes = 1024;
+    if (v.type != JsonValue::Type::Object || v.obj.size() > kMaxIds) {
+        err = "must be an object of add-on ids";
+        return false;
+    }
+    for (const auto& [id, values] : v.obj) {
+        if (id.empty() || id.size() > kMaxIdChars) { err = "an add-on id is empty or too long"; return false; }
+        if (values.type == JsonValue::Type::Null) continue;
+        if (values.type != JsonValue::Type::Object || values.obj.size() > kMaxValues) {
+            err = "\"" + id + "\" must be an object of at most 32 settings, or null";
+            return false;
+        }
+        for (const auto& [key, value] : values.obj) {
+            const bool scalar = value.type == JsonValue::Type::Bool || value.type == JsonValue::Type::Number ||
+                                (value.type == JsonValue::Type::String && value.str.size() <= kMaxStringBytes);
+            if (!scalar) {
+                err = "\"" + id + "\" setting \"" + key + "\" must be true/false, a number or a short string";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 std::vector<std::string> RawConfigKeys() {
@@ -657,8 +686,17 @@ std::string DescribeNonDefaultSettings(const Config& cfg, const RawConfigMap& ra
         const JsonValue* d = def.Find(key);
         if (!d || !JsonEquals(*d, value)) add(key, value);
     }
-    for (const auto& [key, value] : raw)
-        if (value.type != JsonValue::Type::Null) add(key, value);
+    for (const auto& [key, value] : raw) {
+        if (value.type == JsonValue::Type::Null) continue;
+        if (key != "addons") {
+            add(key, value);
+            continue;
+        }
+        // Which add-ons have settings, never their values: a text setting may hold anything.
+        JsonValue ids = JsonValue::MakeArray();
+        for (const auto& [id, values] : value.obj) ids.arr.push_back(JsonValue::MakeStr(id));
+        if (!ids.arr.empty()) add(key, ids);
+    }
     return out;
 }
 
@@ -668,6 +706,7 @@ bool ValidateRawConfigValue(const std::string& key, const JsonValue& value, std:
     if (key == "audio.sources") return IsAudioSourcesArray(value, err);
     if (key == "games.list") return ValidateGamesList(value, err);
     if (key == "ui.themes") return ValidateUserThemes(value, err);
+    if (key == "addons") return ValidateAddonSettingsShape(value, err);
     err = "unknown raw key";  // should never happen -- RawConfigKeys() is the only source of names
     return false;
 }

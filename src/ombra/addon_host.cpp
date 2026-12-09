@@ -225,6 +225,7 @@ struct AddonHost::RunState {
     std::mutex                  mutex;  // the clip requests' (disk work under it)
     std::atomic<bool>           ended = false;  // set under `mutex`
     std::string                 id, name, action;
+    AddonManifest               manifest;  // as the run started (its settings' declarations)
     std::wstring                clip;  // ClipInsideRoot's path
     std::wstring                asked;  // the path the run was started with (Runs reports it)
     ClipInfo                    info;
@@ -394,6 +395,54 @@ std::optional<AddonDevRecord> AddonHost::DevRecord(const std::string& id, uint64
     out.lines.erase(out.lines.begin(), out.lines.begin() + static_cast<ptrdiff_t>(skip));
     out.first_line += skip;
     return out;
+}
+
+void AddonHost::SetStoredSettings(const JsonValue& all) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stored_settings_ = all.type == JsonValue::Type::Object ? all : JsonValue::MakeObject();
+}
+
+void AddonHost::SettingsSaved(const std::string& id, const JsonValue& values) {
+    std::vector<std::shared_ptr<RunState>> running;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto& obj = stored_settings_.obj;
+        obj.erase(std::remove_if(obj.begin(), obj.end(), [&](const auto& kv) { return kv.first == id; }), obj.end());
+        if (values.type == JsonValue::Type::Object) obj.emplace_back(id, values);
+        for (const auto& [run_id, state] : states_)
+            if (state->id == id && !state->ended) running.push_back(state);
+    }
+    if (!events_) return;
+    for (const std::shared_ptr<RunState>& state : running) {
+        JsonValue fields = JsonValue::MakeObject();
+        fields.Set("settings", AddonSettingValues(state->manifest, &values));
+        events_->PublishToAddon(id, "settings", fields);
+    }
+}
+
+std::optional<AddonManifest> AddonHost::ManifestOf(const std::string& id) const {
+    std::wstring folder;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const InstalledAddon& a : installed_)
+            if (a.manifest.id == id) return a.manifest;
+        for (const AddonDevLink& l : dev_links_)
+            if (l.id == id) folder = l.folder;
+    }
+    if (folder.empty()) return std::nullopt;
+    std::string                  error;
+    std::optional<AddonManifest> m = ReadAddonManifest(folder, error);
+    if (!m || m->id != id) return std::nullopt;
+    return m;
+}
+
+void AddonHost::AddHelloFields(const PipeCaller& caller, JsonValue& resp) const {
+    const std::shared_ptr<RunState> state = StateOf(caller.addon_run_id);
+    if (state) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        resp.Set("settings", AddonSettingValues(state->manifest, stored_settings_.Find(state->id)));
+    }
+    resp.Set("language", JsonValue::MakeStr(language_ ? language_() : std::string("en")));
 }
 
 std::vector<InstalledAddon> AddonHost::Installed() const {
@@ -768,6 +817,10 @@ bool AddonHost::RunClipAction(const std::string& id, const std::string& asked_ac
                           std::to_string(kApiVersionMax));
         if (action.empty() && !manifest->clip_actions.empty()) action = manifest->clip_actions.front().id;
         if (!ClipActionOf(*manifest, action)) return refuse("that add-on has no such clip action");
+        // Its card and `ombra addon run` show what its manifest lost (an l10n mistake).
+        std::vector<std::string> warnings;
+        for (const std::string& w : manifest->warnings) warnings.push_back("addon.json: " + w);
+        if (!warnings.empty()) dev->Append(warnings);
         addon.emplace();
         addon->dir        = AddonDevSlot(id);
         addon->entry_path = addon->dir + L"\\" + WideFromUtf8(manifest->entry);
@@ -808,10 +861,22 @@ bool AddonHost::RunClipAction(const std::string& id, const std::string& asked_ac
         error = "that clip is being edited";
         return failed();
     }
-    state->id     = id;
-    state->name   = m.name;
-    state->action = action;
-    state->dev    = dev;
+    state->id       = id;
+    state->name     = m.name;
+    state->action   = action;
+    state->dev      = dev;
+    state->manifest = m;
+
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        const JsonValue values = AddonSettingValues(m, stored_settings_.Find(id));
+        lock.unlock();
+        if (const AddonSetting* missing = MissingRequiredSetting(m, values)) {
+            error = "set \"" + missing->title + "\" in its settings first";
+            Log::Info("addons: %s not started: %s is empty", id.c_str(), missing->id.c_str());
+            return failed();
+        }
+    }
 
     std::optional<AddonApproval> approval;
     for (AddonApproval& a : LoadAddonApprovals())

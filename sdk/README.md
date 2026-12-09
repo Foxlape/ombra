@@ -52,8 +52,60 @@ An add-on is a folder with `addon.json` and its files. Ombra installs it to
 | `triggers` | What starts it. Today only `"clip_action"` does. |
 | `clip_actions` | With the `clip_action` trigger: the clip menu items, each an `id` and a `title`. |
 
+| `settings` | Optional: what the user can set for it (below). |
+| `l10n` | Optional: its text in other languages (below). |
+
 Ombra refuses a manifest with an unknown scope, trigger or access value instead of guessing.
 Fields it doesn't know are ignored.
+
+### Settings
+
+Ombra draws the add-on's settings page from `settings`, keeps the user's values, and hands them
+to each run (`Settings()`). At most 32, in the order shown:
+
+```json
+"settings": [
+  { "id": "amount", "type": "number", "title": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 1 },
+  { "id": "weighting", "type": "dropdown", "title": "Weighting", "default": "equal",
+    "options": [{ "value": "equal", "title": "Equal" }, { "value": "pyramid", "title": "Pyramid" }] },
+  { "id": "about", "type": "info", "title": "Works best on clips of 120 fps or more." }
+]
+```
+
+| `type` | Value | Fields |
+|---|---|---|
+| `checkbox` | `true`/`false` | `default` |
+| `number` | a number | `min` < `max`, `step`? (values are `min` + a whole number of steps), `default` |
+| `dropdown` | an option's `value` | `options`: 1-32 of `value` (as an id) and `title`, `default` |
+| `text` | one line | `max_length`? (1-1024, default 256), `required`? (a run won't start while it's empty), `default`? (`""`) |
+| `info` | none | a line of text on the page (`title`, up to 300 bytes) |
+
+Each has an `id` (lowercase letters, digits and `_`, starting with a letter; at most 32), a
+`title` (1-64 bytes) and an optional `description` (at most 300 bytes). A setting that doesn't
+fit these rules refuses the manifest. Ombra has no password, file or folder setting yet: it
+would keep a password in plain text, and a confined add-on can't open a path it's given.
+
+A stored value that no longer fits (a removed option, a narrower range) gives way to the default.
+
+### Translations
+
+`l10n` maps a language code (`"pt-BR"`, `"de"`) to the add-on's text in it. Ombra shows the
+user's language, then its base (`pt` for `pt-BR`), then the manifest's own text:
+
+```json
+"l10n": {
+  "pt-BR": {
+    "name": "Desfoque de movimento",
+    "description": "...",
+    "clip_actions": { "blur": "Desfocar..." },
+    "settings": { "weighting": { "title": "Peso", "description": "...", "options": { "equal": "Igual" } } }
+  }
+}
+```
+
+Anything missing falls back on its own. A bad entry is left out with a warning in Ombra's log
+(and in `ombra addon run` for a linked add-on); it never refuses the add-on. `Language()` gives the
+code Ombra shows, for the text your add-on writes itself (progress, a clip's label).
 
 ### Scopes
 
@@ -79,7 +131,9 @@ files and network, like any program you install", with a stronger confirmation.
 1. The user picks your clip action. Ombra starts your entry exe below normal priority, in a job
    that ends it with the run, without a console window (build a Windows-subsystem exe). The
    command line carries `--ombra-pipe=<handle>`: an open, inherited connection.
-2. You say hello. The reply says why you were started: the action's id and the clip.
+2. You say hello. The reply says why you were started (the action's id and the clip), your
+   settings and Ombra's language. If the user saves your settings while you run, a `settings`
+   event brings the new values.
 3. You do the work through requests and report progress. The user can cancel at any time, which
    ends your process at once. Whatever you were writing is deleted.
 4. You finish your clip, and Ombra lists it in Clips as `<clip> (<label>).mp4`. Then you exit.
@@ -181,7 +235,15 @@ lines with `"type":"event"` while you wait for a reply.
 ```
 -> {"type":"hello","id":1,"api":1}
 <- {"type":"hello","id":1,"ok":true,"api":1,"engine":"0.3.0",
-    "run":{"trigger":"clip_action","action":"mirror","path":"C:\\...\\clip.mp4"}}
+    "run":{"trigger":"clip_action","action":"mirror","path":"C:\\...\\clip.mp4"},
+    "settings":{"amount":1,"weighting":"equal"},"language":"en"}
+```
+
+`settings` has every setting your manifest declares except `info`: the user's value or the
+default. When the user saves new values during a run, this arrives, whether you subscribed or not:
+
+```
+<- {"type":"event","event":"settings","settings":{"amount":0.5,"weighting":"equal"}}
 ```
 
 Handles in replies are Win32 handle values in your own process, as numbers. Close them when

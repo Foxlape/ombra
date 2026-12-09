@@ -152,6 +152,108 @@ TEST_CASE("addons: required fields and their shapes") {
     CHECK_FALSE(Parse(ManifestWith("a", "1.0.0").replace(ManifestWith("a", "1.0.0").find("\"api\":1"), 7, "\"api\":1.5")));
 }
 
+// Motion blur's settings as a manifest declares them, with an info line and a text.
+constexpr char kBlurSettings[] =
+    R"(,"settings":[)"
+    R"({"id":"amount","type":"number","title":"Amount","min":0,"max":1,"step":0.05,"default":1},)"
+    R"({"id":"weighting","type":"dropdown","title":"Weighting","default":"equal","options":[)"
+    R"({"value":"equal","title":"Equal"},{"value":"pyramid","title":"Pyramid"},{"value":"gaussian_sym","title":"Gaussian"}]},)"
+    R"({"id":"gamma","type":"number","title":"Gamma","min":0.5,"max":3,"default":1},)"
+    R"({"id":"note","type":"info","title":"Needs a clip of 120 fps or more."},)"
+    R"({"id":"tag","type":"text","title":"Tag","max_length":8},)"
+    R"({"id":"flash","type":"checkbox","title":"Flash","default":false}])";
+
+TEST_CASE("addons settings: a manifest declares them, strictly") {
+    std::string error;
+    const std::optional<AddonManifest> m = Parse(ManifestWith("a", "1.0.0", kBlurSettings), &error);
+    REQUIRE_MESSAGE(m, error);
+    REQUIRE(m->settings.size() == 6);
+    CHECK(m->settings[0].kind == AddonSettingKind::kNumber);
+    CHECK(m->settings[0].step == 0.05);
+    CHECK(m->settings[1].options.size() == 3);
+    CHECK(m->settings[3].kind == AddonSettingKind::kInfo);
+    CHECK(m->settings[4].max_length == 8);
+    CHECK(m->settings[4].def.str.empty());  // a text may start empty
+    CHECK(m->warnings.empty());
+
+    const auto refused = [](const std::string& setting) {
+        std::string err;
+        return !Parse(ManifestWith("a", "1.0.0", R"(,"settings":[)" + setting + "]"), &err) && !err.empty();
+    };
+    for (const char* type : {"password", "file", "folder"}) {
+        std::string err;
+        CHECK_FALSE(Parse(ManifestWith("a", "1.0.0", std::string(R"(,"settings":[{"id":"x","type":")") + type +
+                                                         R"(","title":"X"}])"),
+                          &err));
+        CHECK(err.find("supported yet") != std::string::npos);
+    }
+    CHECK(refused(R"({"id":"x","type":"slider","title":"X","default":1})"));
+    CHECK(refused(R"({"id":"X","type":"checkbox","title":"X","default":true})"));      // id
+    CHECK(refused(R"({"id":"x","type":"checkbox","default":true})"));                  // no title
+    CHECK(refused(R"({"id":"x","type":"checkbox","title":"X"})"));                     // no default
+    CHECK(refused(R"({"id":"x","type":"checkbox","title":"X","default":1})"));         // wrong default
+    CHECK(refused(R"({"id":"x","type":"number","title":"X","min":1,"max":1,"default":1})"));
+    CHECK(refused(R"({"id":"x","type":"number","title":"X","min":0,"max":1,"default":2})"));
+    CHECK(refused(R"({"id":"x","type":"number","title":"X","min":0,"max":1,"step":0.5,"default":0.3})"));
+    CHECK(refused(R"({"id":"x","type":"dropdown","title":"X","options":[],"default":"a"})"));
+    CHECK(refused(R"({"id":"x","type":"dropdown","title":"X","options":[{"value":"a","title":"A"},{"value":"a","title":"B"}],"default":"a"})"));
+    CHECK(refused(R"({"id":"x","type":"dropdown","title":"X","options":[{"value":"a","title":"A"}],"default":"b"})"));
+    CHECK(refused(R"({"id":"x","type":"text","title":"X","max_length":2000})"));
+    CHECK(refused(R"({"id":"x","type":"text","title":"X","max_length":4,"default":"toolong"})"));
+    CHECK(refused(R"({"id":"x","type":"checkbox","title":"X","default":true},{"id":"x","type":"checkbox","title":"Y","default":true})"));
+}
+
+TEST_CASE("addons settings: values are the stored ones that still fit, else the defaults") {
+    const std::optional<AddonManifest> m = Parse(ManifestWith("a", "1.0.0", kBlurSettings));
+    REQUIRE(m);
+    CHECK(WriteJsonCompact(AddonSettingValues(*m, nullptr)) ==
+          R"({"amount":1,"weighting":"equal","gamma":1,"tag":"","flash":false})");
+    const JsonValue stored = ParseJson(R"({"amount":0.5,"weighting":"triangle","gamma":2.2,"gone":1})");
+    CHECK(WriteJsonCompact(AddonSettingValues(*m, &stored)) ==
+          R"({"amount":0.5,"weighting":"equal","gamma":2.2,"tag":"","flash":false})");
+
+    std::string error;
+    CHECK(CheckAddonSettingValues(*m, ParseJson(R"({"amount":0.25,"weighting":"pyramid","flash":true})"), error));
+    CHECK(error.empty());
+    for (const char* bad : {R"({"amount":0.33})", R"({"amount":"1"})", R"({"weighting":"triangle"})",
+                            R"({"note":"x"})", R"({"gone":1})", R"({"tag":"123456789"})", R"({"tag":"a\nb"})", "[]"}) {
+        error.clear();
+        CHECK_FALSE_MESSAGE(CheckAddonSettingValues(*m, ParseJson(bad), error), bad);
+        CHECK_FALSE(error.empty());
+    }
+
+    const std::optional<AddonManifest> req =
+        Parse(ManifestWith("a", "1.0.0", R"(,"settings":[{"id":"key","type":"text","title":"Key","required":true}])"));
+    REQUIRE(req);
+    CHECK(MissingRequiredSetting(*req, AddonSettingValues(*req, nullptr)) == &req->settings[0]);
+    const JsonValue set = ParseJson(R"({"key":"abc"})");
+    CHECK(MissingRequiredSetting(*req, AddonSettingValues(*req, &set)) == nullptr);
+}
+
+TEST_CASE("addons settings: l10n translates what it can and warns about the rest") {
+    const std::string l10n =
+        std::string(kBlurSettings) +
+        R"(,"l10n":{"pt":{"name":"Desfoque","clip_actions":{"blur":"Desfocar...","sharpen":"Nitidez"},)"
+        R"("settings":{"weighting":{"title":"Peso","options":{"pyramid":"Pir)" "\xc3\xa2" R"(mide"}},"nope":{"title":"N"}}},)"
+        R"("pt-BR":{"description":"Desfoque de movimento"},"bad code!":{"name":"X"},"de":{"name":"\u0001"}})";
+    std::string error;
+    const std::optional<AddonManifest> m = Parse(ManifestWith("a", "1.0.0", l10n), &error);
+    REQUIRE_MESSAGE(m, error);  // a bad translation never refuses the add-on
+    CHECK(m->warnings.size() == 4);  // undeclared action, undeclared setting, bad code, bad text
+
+    const AddonManifest pt = LocalizedAddonManifest(*m, "pt-PT");  // no pt-PT: its base, pt
+    CHECK(pt.name == "Desfoque");
+    CHECK(pt.clip_actions[0].title == "Desfocar...");
+    CHECK(pt.settings[1].title == "Peso");
+    CHECK(pt.settings[1].options[0].title == "Equal");
+    CHECK(pt.settings[1].options[1].title == "Pir\xc3\xa2mide");
+    const AddonManifest br = LocalizedAddonManifest(*m, "pt-BR");  // exact code first, not merged
+    CHECK(br.description == "Desfoque de movimento");
+    CHECK(br.name == "Motion blur");
+    CHECK(LocalizedAddonManifest(*m, "de").name == "Motion blur");
+    CHECK(LocalizedAddonManifest(*m, "en").settings[1].title == "Weighting");
+}
+
 TEST_CASE("addons: the scan keeps the highest valid version of each id") {
     const fs::path root = fs::path(TestOutputPath(L"addons-scan"));
     fs::remove_all(root);
@@ -366,6 +468,7 @@ constexpr char kClipTools[] =
 // A real pipe server serving the host's add-ons, and every run's end.
 struct HostRig {
     std::wstring root = TestRoot();  // the clips folder
+    EventHub     events;
     // An add-on's requests go to the host as engine_pipe.cpp sends them; the rest answer {}.
     PipeServer server{[](const JsonValue&) { return JsonValue::MakeObject(); },
                       [this](const JsonValue& req, const PipeCaller& caller) {
@@ -378,7 +481,8 @@ struct HostRig {
                           if (t == "frame_pass") return host.FramePass(caller.addon_run_id, req);
                           if (t == "log") return host.LogText(caller.addon_run_id, req);
                           return JsonValue::MakeObject();
-                      }};
+                      },
+                      nullptr, &events};
     std::mutex               mutex;
     std::vector<std::string> ended_ids;
     std::vector<AddonRunEnd> ends;
@@ -390,6 +494,9 @@ struct HostRig {
                        ends.push_back(end);
                    }};
     HostRig() {
+        host.SetEvents(&events);
+        host.SetLanguage([] { return std::string("pt-BR"); });
+        server.SetAddonHello([this](const PipeCaller& caller, JsonValue& resp) { host.AddHelloFields(caller, resp); });
         REQUIRE(server.Start());
         fs::remove(AddonApprovalsPath());
     }
@@ -469,6 +576,59 @@ TEST_CASE("addons host: an allowed clip action starts confined and hears its cli
     CHECK(error == "that clip can't be found");
     CHECK_FALSE(rig.host.RunClipAction("not-installed", "blur", clip, error));
     CHECK(error == "that add-on isn't installed");
+}
+
+// A running add-on hears its settings and Ombra's language in the hello, and new values when they
+// are saved; a required setting left empty stops the run before it starts.
+TEST_CASE("addons host: settings reach the hello, and a save reaches a running add-on") {
+    const ContainerCleanup cleanup{"stub-settings"};
+    const std::wstring     clip  = AClip(L"addons-settings.mp4");
+    const InstalledAddon   addon = InstallStub(
+        "stub-settings",
+        "settings\n"
+        R"({"amount":0.5,"weighting":"equal","gamma":1,"tag":"","flash":false})"
+        "\npt-BR\n"
+        R"({"amount":1,"weighting":"pyramid","gamma":2,"tag":"","flash":false})"
+        "\n",
+        false, std::string(kClipTools) + kBlurSettings);
+    HostRig rig;
+    std::string error;
+    REQUIRE(ApproveAddon(addon, error));
+    rig.host.Scan();
+    rig.host.SetStoredSettings(ParseJson(R"({"stub-settings":{"amount":0.5,"gone":3},"other":{"x":1}})"));
+    REQUIRE_MESSAGE(rig.host.RunClipAction("stub-settings", "blur", clip, error), error);
+    for (int i = 0; i < 1000; ++i) {  // its progress: it checked the hello
+        const std::vector<AddonRunInfo> runs = rig.host.Runs();
+        if (runs.size() == 1 && runs[0].fraction >= 0) break;
+        Sleep(10);
+    }
+    rig.host.SettingsSaved("other", ParseJson(R"({"x":2})"));  // not its business
+    rig.host.SettingsSaved("stub-settings", ParseJson(R"({"weighting":"pyramid","gamma":2})"));
+    const std::optional<AddonRunEnd> end = rig.End(0);
+    REQUIRE(end);
+    CHECK(end->exit_code == 0);  // 5: hello settings, 6: language, 8: the event's settings
+
+    const std::optional<AddonManifest> m = rig.host.ManifestOf("stub-settings");
+    REQUIRE(m);
+    CHECK(m->settings.size() == 6);
+    CHECK_FALSE(rig.host.ManifestOf("not-installed"));
+}
+
+TEST_CASE("addons host: a required setting left empty refuses the run") {
+    const ContainerCleanup cleanup{"stub-required"};
+    const std::wstring     clip  = AClip(L"addons-required.mp4");
+    const InstalledAddon   addon = InstallStub(
+        "stub-required", "exit\n", false,
+        std::string(kClipTools) + R"(,"settings":[{"id":"key","type":"text","title":"API key","required":true}])");
+    HostRig rig;
+    std::string error;
+    REQUIRE(ApproveAddon(addon, error));
+    rig.host.Scan();
+    CHECK_FALSE(rig.host.RunClipAction("stub-required", "blur", clip, error));
+    CHECK(error == "set \"API key\" in its settings first");
+    rig.host.SettingsSaved("stub-required", ParseJson(R"({"key":"abc"})"));
+    CHECK_MESSAGE(rig.host.RunClipAction("stub-required", "blur", clip, error), error);
+    REQUIRE(rig.End(0));
 }
 
 TEST_CASE("addons host: a changed entry, a new scope or full access needs allowing again") {

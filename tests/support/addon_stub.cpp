@@ -221,7 +221,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdline, int) {
     if (!arg) return 2;
     const HANDLE pipe = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(_wcstoui64(arg + 13, nullptr, 10)));
 
-    std::wstring lines[3];
+    std::wstring lines[4];
     {
         const std::wstring text = ReadInstructions();
         size_t start = 0;
@@ -254,6 +254,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdline, int) {
         Sleep(static_cast<DWORD>(std::wcstoul(lines[1].c_str(), nullptr, 10)));
         ombra::Run run;
         return g_ombra.Hello(&run) && run.trigger == "clip_action" ? 0 : 4;
+    }
+    if (mode == L"settings") {  // hello's settings and language, then a progress, then a "settings" event
+        if (!g_ombra.Hello()) return 4;
+        if (g_ombra.Settings().Dump() != ombra::Narrow(lines[1])) return 5;
+        if (g_ombra.Language() != ombra::Narrow(lines[2])) return 6;
+        if (!g_ombra.Progress(0.25)) return 7;
+        ombra::Json event;
+        while (g_ombra.NextEvent(event))
+            if (event["event"].String() == "settings")
+                return g_ombra.Settings().Dump() == ombra::Narrow(lines[3]) ? 0 : 8;
+        return 9;
     }
     if (mode == L"hello") {
         ombra::Run run;

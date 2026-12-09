@@ -512,7 +512,8 @@ TEST_CASE("schema: implemented flags read as deliberate, not leftover") {
 
 TEST_CASE("schema: Raw key shape validation — accept and reject cases") {
     auto keys = RawConfigKeys();
-    CHECK(keys.size() == 4);
+    CHECK(keys.size() == 5);
+    CHECK(std::find(keys.begin(), keys.end(), "addons") != keys.end());
     CHECK(std::find(keys.begin(), keys.end(), "capture.monitors") != keys.end());
     CHECK(std::find(keys.begin(), keys.end(), "audio.sources") != keys.end());
     CHECK(std::find(keys.begin(), keys.end(), "games.list") != keys.end());

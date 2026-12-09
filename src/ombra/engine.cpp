@@ -1682,6 +1682,12 @@ int RunEngine(int argc, wchar_t** argv) {
                 else SpawnToast(event, show);
             });
         addon_host->SetDevEnabled([&cfg] { return ReadLiveConfig(cfg, [](const Config& c) { return c.developer_addons; }); });
+        addon_host->SetLanguage([&cfg] { return ResolveUiLanguage(ReadLiveConfig(cfg, [](const Config& c) { return c.ui_language; })); });
+        addon_host->SetEvents(&events);
+        addon_host->SetStoredSettings(raw_config.at("addons"));
+        pipe_server->SetAddonHello([host = addon_host.get()](const PipeCaller& caller, JsonValue& resp) {
+            host->AddHelloFields(caller, resp);
+        });
         addon_host->Scan();
         pipe_api.addons = addon_host.get();
         // A failed Start() here means another ombra.exe instance already owns the pipe's single-

@@ -32,8 +32,10 @@ class EventHub;
 // One connection's subscription. Lives on the connection's thread; the hub only queues into it.
 class Subscription {
 public:
-    // `privileged`: sees the fields only Ombra's own command line may (a clip's paths).
-    Subscription(EventHub& hub, bool privileged);
+    // `privileged`: sees the fields only Ombra's own command line may (a clip's paths). `addon`:
+    // the add-on on this connection (PipeCaller::addon), which hears its own events
+    // (EventHub::PublishToAddon) whatever it subscribed to.
+    Subscription(EventHub& hub, bool privileged, std::string addon = {});
     ~Subscription();
     Subscription(const Subscription&) = delete;
     Subscription& operator=(const Subscription&) = delete;
@@ -53,10 +55,11 @@ public:
 private:
     friend class EventHub;
     // Under the hub's mutex.
-    void Queue(const std::string& name, const std::string& line);
+    void Queue(const std::string& name, const std::string& line, bool own = false);
 
     EventHub&             hub_;
     const bool            privileged_;
+    const std::string     addon_;
     HANDLE                wake_;
     std::mutex            mutex_;
     std::set<std::string> wanted_;
@@ -73,6 +76,9 @@ public:
     // Raises `name` with `fields` for everyone and `private_fields` added for privileged
     // subscriptions. No-op after Close(). Prefer PublishIfActive, which builds nothing unheard.
     void Publish(const char* name, const JsonValue& fields, const JsonValue& private_fields = {});
+    // Raises `name` with `fields` on add-on `addon`'s connections alone, subscribed or not: what
+    // is only that add-on's business (its settings). Not in kEventNames.
+    void PublishToAddon(const std::string& addon, const char* name, const JsonValue& fields);
     // `build(JsonValue& fields, JsonValue& private_fields)` runs only when someone listens.
     template <typename Build>
     void PublishIfActive(const char* name, Build&& build) {

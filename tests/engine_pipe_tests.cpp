@@ -23,8 +23,9 @@
 #include "ombra/util.h"
 #include "support/test_env.h"
 
-#include <string>
+#include <filesystem>
 #include <fstream>
+#include <string>
 #include <limits>
 #include <vector>
 
@@ -466,6 +467,42 @@ TEST_CASE("engine pipe: addon_run goes to the add-on host, internal only") {
         CAPTURE(type);
         CHECK(rig.ApiRequest(type).Find("error")->str == "not_allowed");
     }
+}
+
+// An add-on's settings are checked against its manifest and saved per add-on: one add-on's patch
+// never touches another's values, and null removes them.
+TEST_CASE("engine pipe: set_config stores each add-on's settings on their own") {
+    HandlerRig rig;
+    const std::filesystem::path dir = std::filesystem::path(AddonsRoot()) / "pipe-settings" / "1.0.0";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "addon.json", std::ios::binary)
+        << R"({"id":"pipe-settings","name":"P","version":"1.0.0","author":"T","api":1,"entry":"p.exe",)"
+           R"("triggers":["clip_action"],"clip_actions":[{"id":"go","title":"Go"}],)"
+           R"("settings":[{"id":"amount","type":"number","title":"Amount","min":0,"max":1,"default":1}]})";
+    const auto set = [&](const char* addons) {
+        JsonValue patch = JsonValue::MakeObject();
+        patch.Set("addons", ParseJson(addons));
+        return rig.SetConfig(std::move(patch));
+    };
+    const auto stored = [&] { return WriteJsonCompact(rig.raw_store["addons"]); };
+
+    CHECK(IsBool(set(R"({"pipe-settings":{"amount":0.5}})").Find("ok"), false));  // no host
+    AddonHost host([](HANDLE pipe, PipeCaller) { CloseHandle(pipe); return false; }, [] { return std::wstring(); });
+    host.Scan();
+    rig.api.addons = &host;
+    rig.raw_store["addons"] = ParseJson(R"({"kept":{"x":1}})");
+
+    CHECK(IsBool(set(R"({"pipe-settings":{"amount":0.5}})").Find("ok"), true));
+    CHECK(stored() == R"({"kept":{"x":1},"pipe-settings":{"amount":0.5}})");
+    CHECK(IsBool(set(R"({"pipe-settings":{"amount":2}})").Find("ok"), false));     // out of range
+    CHECK(IsBool(set(R"({"pipe-settings":{"other":1}})").Find("ok"), false));      // not declared
+    CHECK(IsBool(set(R"({"not-installed":{"x":1}})").Find("ok"), false));
+    CHECK(stored() == R"({"kept":{"x":1},"pipe-settings":{"amount":0.5}})");
+    CHECK(IsBool(set(R"({"pipe-settings":null})").Find("ok"), true));
+    CHECK(stored() == R"({"kept":{"x":1}})");
+    CHECK(IsBool(set(R"({"kept":null})").Find("ok"), true));  // left by an uninstalled add-on
+    CHECK(stored() == "{}");
+    std::filesystem::remove_all(dir.parent_path());
 }
 
 // Turning replay off discards the user's buffer: only Ombra's command line may, and every change

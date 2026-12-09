@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -87,6 +88,244 @@ std::optional<std::string> NormalizeEntry(std::string entry) {
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (ext != ".exe") return std::nullopt;
     return entry;
+}
+
+constexpr size_t kSettingIdMaxChars      = 32;
+constexpr size_t kSettingTextMaxBytes    = 300;   // a description, an info line
+constexpr size_t kTextDefaultMaxLength   = 256;
+constexpr size_t kTextMaxLength          = 1024;  // the most a text setting may declare
+constexpr size_t kLanguageCodeMaxChars   = 16;
+
+// Lowercase letters, digits and '_', starting with a letter: a JSON key every language reads as is.
+bool ValidSettingId(const std::string& id) {
+    if (id.empty() || id.size() > kSettingIdMaxChars || !(id[0] >= 'a' && id[0] <= 'z')) return false;
+    for (char c : id)
+        if (!IsLowerAlnum(c) && c != '_') return false;
+    return true;
+}
+
+// "de", "pt-BR", "zh-Hant": letters, then parts of letters and digits after hyphens.
+bool ValidLanguageCode(const std::string& code) {
+    if (code.size() < 2 || code.size() > kLanguageCodeMaxChars) return false;
+    bool after_hyphen = true;
+    for (size_t i = 0; i < code.size(); ++i) {
+        const char c = code[i];
+        if (c == '-') {
+            if (after_hyphen) return false;
+            after_hyphen = true;
+        } else if (std::isalnum(static_cast<unsigned char>(c)) && (i > 1 || std::isalpha(static_cast<unsigned char>(c)))) {
+            after_hyphen = false;
+        } else {
+            return false;
+        }
+    }
+    return !after_hyphen;
+}
+
+bool OnStep(double value, const AddonSetting& s) {
+    if (s.step <= 0) return true;
+    const double steps = (value - s.min) / s.step;
+    return std::abs(steps - std::round(steps)) < 1e-6;
+}
+
+bool PlainText(const std::string& text) {
+    for (char c : text)
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) return false;
+    return true;
+}
+
+// Whether `v` fits `s` as its value (never true for info).
+bool FitsSetting(const AddonSetting& s, const JsonValue& v) {
+    switch (s.kind) {
+        case AddonSettingKind::kCheckbox: return v.type == JsonValue::Type::Bool;
+        case AddonSettingKind::kNumber:
+            return v.type == JsonValue::Type::Number && v.num >= s.min && v.num <= s.max && OnStep(v.num, s);
+        case AddonSettingKind::kDropdown:
+            if (v.type != JsonValue::Type::String) return false;
+            for (const AddonSettingOption& o : s.options)
+                if (o.value == v.str) return true;
+            return false;
+        case AddonSettingKind::kText:
+            return v.type == JsonValue::Type::String && v.str.size() <= s.max_length && PlainText(v.str);
+        case AddonSettingKind::kInfo: return false;
+    }
+    return false;
+}
+
+bool NumberField(const JsonValue& obj, const char* key, double& out) {
+    const JsonValue* v = obj.Find(key);
+    if (!v) return true;
+    if (v->type != JsonValue::Type::Number || !std::isfinite(v->num)) return false;
+    out = v->num;
+    return true;
+}
+
+// One entry of "settings"; nullopt with `error` naming it.
+std::optional<AddonSetting> ParseSetting(const JsonValue& e, std::string& error) {
+    AddonSetting s;
+    const JsonValue* id = e.Find("id");
+    if (e.type != JsonValue::Type::Object || !id || id->type != JsonValue::Type::String || !ValidSettingId(id->str)) {
+        error = "each setting needs an \"id\": 1-" + std::to_string(kSettingIdMaxChars) +
+                " lowercase letters, digits and '_', starting with a letter";
+        return std::nullopt;
+    }
+    s.id = id->str;
+    const std::string named = "setting \"" + s.id + "\": ";
+
+    const JsonValue* type = e.Find("type");
+    const std::string kind = type && type->type == JsonValue::Type::String ? type->str : std::string();
+    if (kind == "checkbox") s.kind = AddonSettingKind::kCheckbox;
+    else if (kind == "number") s.kind = AddonSettingKind::kNumber;
+    else if (kind == "dropdown") s.kind = AddonSettingKind::kDropdown;
+    else if (kind == "text") s.kind = AddonSettingKind::kText;
+    else if (kind == "info") s.kind = AddonSettingKind::kInfo;
+    else if (kind == "password" || kind == "file" || kind == "folder") {
+        error = named + "\"" + kind + "\" settings aren't supported yet";
+        return std::nullopt;
+    } else {
+        error = named + "\"type\" must be checkbox, number, dropdown, text or info";
+        return std::nullopt;
+    }
+
+    const bool        info  = s.kind == AddonSettingKind::kInfo;
+    const JsonValue*  title = e.Find("title");
+    if (!title || title->type != JsonValue::Type::String ||
+        !ValidShownText(title->str, info ? kSettingTextMaxBytes : kAppNameMaxBytes)) {
+        error = named + "\"title\" must be 1-" + std::to_string(info ? kSettingTextMaxBytes : kAppNameMaxBytes) +
+                " bytes of visible text";
+        return std::nullopt;
+    }
+    s.title = title->str;
+    if (const JsonValue* d = e.Find("description")) {
+        if (d->type != JsonValue::Type::String || (!d->str.empty() && !ValidShownText(d->str, kSettingTextMaxBytes))) {
+            error = named + "\"description\" must be at most " + std::to_string(kSettingTextMaxBytes) + " bytes of text";
+            return std::nullopt;
+        }
+        s.description = d->str;
+    }
+    if (info) return s;
+
+    if (s.kind == AddonSettingKind::kNumber) {
+        bool has_range = e.Find("min") && e.Find("max");
+        if (!has_range || !NumberField(e, "min", s.min) || !NumberField(e, "max", s.max) ||
+            !NumberField(e, "step", s.step) || !(s.min < s.max) || s.step < 0 || s.step > s.max - s.min) {
+            error = named + "a number needs \"min\" below \"max\", and a \"step\" (if any) from 0 to their distance";
+            return std::nullopt;
+        }
+    } else if (s.kind == AddonSettingKind::kDropdown) {
+        const JsonValue* options = e.Find("options");
+        if (!options || options->type != JsonValue::Type::Array || options->arr.empty() || options->arr.size() > kListMax) {
+            error = named + "a dropdown needs 1-" + std::to_string(kListMax) + " \"options\"";
+            return std::nullopt;
+        }
+        for (const JsonValue& o : options->arr) {
+            const JsonValue* value = o.Find("value");
+            const JsonValue* otitle = o.Find("title");
+            if (!value || value->type != JsonValue::Type::String || !ValidSettingId(value->str) || !otitle ||
+                otitle->type != JsonValue::Type::String || !ValidAppName(otitle->str)) {
+                error = named + "each option needs a \"value\" (as a setting's id) and a \"title\" (1-64 visible bytes)";
+                return std::nullopt;
+            }
+            for (const AddonSettingOption& seen : s.options)
+                if (seen.value == value->str) {
+                    error = named + "option \"" + value->str + "\" is listed twice";
+                    return std::nullopt;
+                }
+            s.options.push_back({value->str, otitle->str});
+        }
+    } else if (s.kind == AddonSettingKind::kText) {
+        double length = static_cast<double>(kTextDefaultMaxLength);
+        if (!NumberField(e, "max_length", length) || length < 1 || length > static_cast<double>(kTextMaxLength) ||
+            length != std::floor(length)) {
+            error = named + "\"max_length\" must be a whole number from 1 to " + std::to_string(kTextMaxLength);
+            return std::nullopt;
+        }
+        s.max_length = static_cast<size_t>(length);
+        if (const JsonValue* req = e.Find("required")) {
+            if (req->type != JsonValue::Type::Bool) {
+                error = named + "\"required\" must be true or false";
+                return std::nullopt;
+            }
+            s.required = req->b;
+        }
+    }
+
+    // A text may start empty; everything else has a value from the start.
+    const JsonValue* def = e.Find("default");
+    if (!def && s.kind == AddonSettingKind::kText) {
+        s.def = JsonValue::MakeStr("");
+    } else if (!def || !FitsSetting(s, *def)) {
+        error = named + "\"default\" is missing or doesn't fit the setting";
+        return std::nullopt;
+    } else {
+        s.def = *def;
+    }
+    return s;
+}
+
+// A shown string of an l10n entry into `out`; text that wouldn't pass where the manifest's own does
+// is dropped with a warning naming `what`.
+void L10nText(const JsonValue& v, size_t max_bytes, std::string& out, const std::string& what,
+              std::vector<std::string>& warnings) {
+    if (v.type == JsonValue::Type::String && ValidShownText(v.str, max_bytes)) out = v.str;
+    else warnings.push_back("l10n " + what + " isn't valid text; left out");
+}
+void L10nString(const JsonValue& obj, const char* key, size_t max_bytes, std::string& out, const std::string& where,
+                std::vector<std::string>& warnings) {
+    if (const JsonValue* v = obj.Find(key)) L10nText(*v, max_bytes, out, where + "\"" + key + "\"", warnings);
+}
+
+void ParseL10n(const JsonValue& l10n, AddonManifest& m) {
+    if (l10n.type != JsonValue::Type::Object) {
+        m.warnings.push_back("\"l10n\" isn't an object of languages; left out");
+        return;
+    }
+    for (const auto& [code, entry] : l10n.obj) {
+        if (!ValidLanguageCode(code) || entry.type != JsonValue::Type::Object) {
+            m.warnings.push_back("l10n \"" + code + "\" isn't a language code with an object; left out");
+            continue;
+        }
+        AddonText t;
+        const std::string at = "\"" + code + "\" ";
+        L10nString(entry, "name", kAppNameMaxBytes, t.name, at, m.warnings);
+        L10nString(entry, "description", kDescriptionMaxBytes, t.description, at, m.warnings);
+        if (const JsonValue* actions = entry.Find("clip_actions"); actions && actions->type == JsonValue::Type::Object) {
+            for (const auto& [aid, title] : actions->obj) {
+                if (std::none_of(m.clip_actions.begin(), m.clip_actions.end(),
+                                 [&](const AddonClipAction& a) { return a.id == aid; })) {
+                    m.warnings.push_back("l10n " + at + "names clip action \"" + aid + "\", which isn't declared");
+                    continue;
+                }
+                std::string text;
+                L10nText(title, kAppNameMaxBytes, text, at + "clip action \"" + aid + "\"", m.warnings);
+                if (!text.empty()) t.clip_actions[aid] = text;
+            }
+        }
+        if (const JsonValue* settings = entry.Find("settings"); settings && settings->type == JsonValue::Type::Object) {
+            for (const auto& [sid, st] : settings->obj) {
+                const auto declared = std::find_if(m.settings.begin(), m.settings.end(),
+                                                   [&](const AddonSetting& s) { return s.id == sid; });
+                if (declared == m.settings.end() || st.type != JsonValue::Type::Object) {
+                    m.warnings.push_back("l10n " + at + "names setting \"" + sid + "\", which isn't declared");
+                    continue;
+                }
+                AddonSettingText text;
+                const std::string where = at + "setting \"" + sid + "\" ";
+                L10nString(st, "title", declared->kind == AddonSettingKind::kInfo ? kSettingTextMaxBytes : kAppNameMaxBytes,
+                           text.title, where, m.warnings);
+                L10nString(st, "description", kSettingTextMaxBytes, text.description, where, m.warnings);
+                if (const JsonValue* options = st.Find("options"); options && options->type == JsonValue::Type::Object) {
+                    for (const auto& [value, title] : options->obj) {
+                        std::string otitle;
+                        L10nText(title, kAppNameMaxBytes, otitle, where + "option \"" + value + "\"", m.warnings);
+                        if (!otitle.empty()) text.options[value] = otitle;
+                    }
+                }
+                t.settings[sid] = std::move(text);
+            }
+        }
+        m.l10n[code] = std::move(t);
+    }
 }
 
 std::string ReadSmallFile(const std::wstring& path, bool& ok) {
@@ -324,7 +563,90 @@ std::optional<AddonManifest> ParseAddonManifest(const std::string& text, std::st
         error = "the \"game\" trigger and \"games\" go together";
         return std::nullopt;
     }
+
+    if (const JsonValue* settings = root.Find("settings")) {
+        if (settings->type != JsonValue::Type::Array || settings->arr.size() > kListMax) {
+            error = "\"settings\" must be a list of at most " + std::to_string(kListMax) + " settings";
+            return std::nullopt;
+        }
+        for (const JsonValue& e : settings->arr) {
+            std::optional<AddonSetting> s = ParseSetting(e, error);
+            if (!s) return std::nullopt;
+            for (const AddonSetting& seen : m.settings)
+                if (seen.id == s->id) {
+                    error = "setting \"" + s->id + "\" is listed twice";
+                    return std::nullopt;
+                }
+            m.settings.push_back(std::move(*s));
+        }
+    }
+    // Only changes what is shown, so a mistake in it costs that text, not the add-on.
+    if (const JsonValue* l10n = root.Find("l10n")) ParseL10n(*l10n, m);
     return m;
+}
+
+AddonManifest LocalizedAddonManifest(const AddonManifest& m, const std::string& language) {
+    auto found = m.l10n.find(language);
+    if (found == m.l10n.end()) {
+        const std::string base = language.substr(0, language.find('-'));
+        found = m.l10n.find(base);
+    }
+    if (found == m.l10n.end()) return m;
+    const AddonText& t   = found->second;
+    AddonManifest    out = m;
+    if (!t.name.empty()) out.name = t.name;
+    if (!t.description.empty()) out.description = t.description;
+    for (AddonClipAction& a : out.clip_actions)
+        if (auto it = t.clip_actions.find(a.id); it != t.clip_actions.end()) a.title = it->second;
+    for (AddonSetting& s : out.settings) {
+        const auto it = t.settings.find(s.id);
+        if (it == t.settings.end()) continue;
+        if (!it->second.title.empty()) s.title = it->second.title;
+        if (!it->second.description.empty()) s.description = it->second.description;
+        for (AddonSettingOption& o : s.options)
+            if (auto ot = it->second.options.find(o.value); ot != it->second.options.end()) o.title = ot->second;
+    }
+    return out;
+}
+
+JsonValue AddonSettingValues(const AddonManifest& m, const JsonValue* stored) {
+    JsonValue values = JsonValue::MakeObject();
+    for (const AddonSetting& s : m.settings) {
+        if (s.kind == AddonSettingKind::kInfo) continue;
+        const JsonValue* v = stored ? stored->Find(s.id) : nullptr;
+        values.Set(s.id, v && FitsSetting(s, *v) ? *v : s.def);
+    }
+    return values;
+}
+
+bool CheckAddonSettingValues(const AddonManifest& m, const JsonValue& values, std::string& error) {
+    if (values.type != JsonValue::Type::Object) {
+        error = "an add-on's settings must be an object";
+        return false;
+    }
+    for (const auto& [key, value] : values.obj) {
+        const auto s = std::find_if(m.settings.begin(), m.settings.end(), [&](const AddonSetting& d) {
+            return d.id == key && d.kind != AddonSettingKind::kInfo;
+        });
+        if (s == m.settings.end()) {
+            error = m.id + " has no setting \"" + key + "\"";
+            return false;
+        }
+        if (!FitsSetting(*s, value)) {
+            error = "\"" + key + "\" doesn't fit " + m.id + "'s setting";
+            return false;
+        }
+    }
+    return true;
+}
+
+const AddonSetting* MissingRequiredSetting(const AddonManifest& m, const JsonValue& values) {
+    for (const AddonSetting& s : m.settings) {
+        if (!s.required) continue;
+        const JsonValue* v = values.Find(s.id);
+        if (!v || v->type != JsonValue::Type::String || v->str.empty()) return &s;
+    }
+    return nullptr;
 }
 
 std::optional<AddonManifest> ReadAddonManifest(const std::wstring& dir, std::string& error) {
@@ -367,6 +689,7 @@ std::vector<InstalledAddon> ScanAddons(const std::wstring& root, int api_max) {
                           AddonVersionText(m->version).c_str(), m->api, api_max);
                 continue;
             }
+            for (const std::string& w : m->warnings) Log::Warn("addons: %ls: %s", dir.c_str(), w.c_str());
             auto it = best.find(m->id);
             if (it != best.end() && it->second.manifest.version >= m->version) continue;
             InstalledAddon addon;

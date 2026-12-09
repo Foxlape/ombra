@@ -71,6 +71,10 @@ private:
 std::string ResolveLanguage(std::string_view setting, const std::vector<std::string>& preferred,
                             const std::vector<std::string>& available);
 
+// The language ui.language `setting` shows on this PC (OMBRA_UI_LANG wins): ResolveLanguage over
+// Windows' list and the shipped translations. Loads nothing.
+std::string ResolveUiLanguage(const std::string& setting);
+
 // Sets the process language from ui.language (OMBRA_UI_LANG wins) and loads its catalog. A
 // catalog that won't load is logged and leaves English.
 void SetUiLanguage(const std::string& setting);
