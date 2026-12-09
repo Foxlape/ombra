@@ -1781,6 +1781,7 @@ JsonValue PipeRequest::OnApiAddonDevStatus() {
     JsonValue lines = JsonValue::MakeArray();
     for (const std::string& l : rec->lines) lines.arr.push_back(JsonValue::MakeStr(l));
     resp.Set("lines", std::move(lines));
+    if (rec->more) resp.Set("more", JsonValue::MakeBool(true));
     return resp;
 }
 

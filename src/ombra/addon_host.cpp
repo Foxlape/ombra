@@ -390,10 +390,28 @@ std::optional<AddonDevRecord> AddonHost::DevRecord(const std::string& id, uint64
         log = it->second;
     }
     std::lock_guard<std::mutex> lock(log->mutex);
-    AddonDevRecord out = log->record;
-    const uint64_t skip = from > out.first_line ? (std::min<uint64_t>)(from - out.first_line, out.lines.size()) : 0;
-    out.lines.erase(out.lines.begin(), out.lines.begin() + static_cast<ptrdiff_t>(skip));
-    out.first_line += skip;
+    const AddonDevRecord& rec = log->record;
+    AddonDevRecord out;
+    out.running    = rec.running;
+    out.ended      = rec.ended;
+    out.exit_code  = rec.exit_code;
+    out.crashed    = rec.crashed;
+    out.cancelled  = rec.cancelled;
+    out.error      = rec.error;
+    out.written    = rec.written;
+    const size_t skip = from > rec.first_line
+                            ? static_cast<size_t>((std::min<uint64_t>)(from - rec.first_line, rec.lines.size()))
+                            : 0;
+    out.first_line = rec.first_line + skip;
+    size_t bytes = 0;
+    for (size_t i = skip; i < rec.lines.size(); ++i) {
+        bytes += rec.lines[i].size() + 1;
+        if (!out.lines.empty() && bytes > kAddonDevStatusBytes) {
+            out.more = true;
+            break;
+        }
+        out.lines.push_back(rec.lines[i]);
+    }
     return out;
 }
 

@@ -50,6 +50,9 @@ inline constexpr DWORD     kFramePassFinishWaitMs = 15000;
 inline constexpr size_t kAddonLogLineMaxBytes = 1000;
 inline constexpr size_t kAddonLogLinesPerRun  = 500;
 inline constexpr size_t kAddonDevLogLines     = 2000;
+// How much of that record one `addon_dev_status` reply carries: escaped as JSON (at worst 6 bytes
+// a byte) it stays under kMaxApiMessageBytes, the most a pipe reply may be.
+inline constexpr size_t kAddonDevStatusBytes  = 8 * 1024;
 
 struct AddonApproval {
     std::string id;
@@ -90,6 +93,7 @@ struct AddonDevRecord {
     std::wstring             written;           // the clip it made
     uint64_t                 first_line = 0;    // the number of lines[0] in the run's log
     std::vector<std::string> lines;             // its `log` lines, the last kAddonDevLogLines
+    bool                     more = false;      // DevRecord left lines after these
 };
 
 // An exception's or a fast fail's exit (0xC0000005, 0xC0000409...): an NTSTATUS of error severity.
@@ -146,7 +150,8 @@ public:
     // link of the same id or folder. False with `error` (one sentence) when it can't be.
     bool LinkDev(const std::wstring& folder, AddonManifest& manifest, std::string& error);
     // Add-on `id`'s last run, if it is a linked developer's add-on that ran or failed to start;
-    // its log from line `from` on.
+    // its log from line `from` on, at least one line and no more than kAddonDevStatusBytes
+    // (`more` says lines were left).
     std::optional<AddonDevRecord> DevRecord(const std::string& id, uint64_t from = 0) const;
     // Whether `id` is a developer's add-on that is linked now.
     bool IsDevLinked(const std::string& id) const;

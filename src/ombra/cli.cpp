@@ -888,6 +888,8 @@ int RunAddonRun(const Args& args) {
                 if (l.type == JsonValue::Type::String) Emit(STD_ERROR_HANDLE, Wide(l.str) + L"\n");
             if (first && first->type == JsonValue::Type::Number) from = first->num + static_cast<double>(lines->arr.size());
         }
+        const JsonValue* more = status->Find("more");
+        if (more && more->type == JsonValue::Type::Bool && more->b) continue;  // the rest, now
         const JsonValue* running = status->Find("running");
         if (!running || running->type != JsonValue::Type::Bool || !running->b) break;
         Sleep(250);
@@ -898,7 +900,7 @@ int RunAddonRun(const Args& args) {
     if (json) {
         JsonValue out = WithoutId(*status);
         out.obj.erase(std::remove_if(out.obj.begin(), out.obj.end(), [](const auto& kv) {
-                          return kv.first == "lines" || kv.first == "first_line";
+                          return kv.first == "lines" || kv.first == "first_line" || kv.first == "more";
                       }),
                       out.obj.end());
         PrintJson(out);

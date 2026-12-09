@@ -1230,6 +1230,27 @@ TEST_CASE("addons dev: a linked folder runs confined from a fresh copy, read aga
     REQUIRE(tail);
     CHECK(tail->first_line == 2);
     CHECK(tail->lines == std::vector<std::string>{"third"});
+    CHECK_FALSE(tail->more);
+
+    // A long log comes in pieces that each fit a pipe reply, read on from where the last ended.
+    WriteText(folder / "stub.txt", "long_log\n60\n");
+    REQUIRE_MESSAGE(rig.host.RunClipAction("stub-dev", "", clip, error), error);
+    rec = WaitDevEnd(rig.host, "stub-dev");
+    CHECK(rec.more);
+    CHECK(rec.lines.size() < 60);
+    size_t total = 0;
+    for (std::optional<AddonDevRecord> part = rec;;) {
+        REQUIRE(part);
+        CHECK(part->first_line == total);
+        size_t bytes = 0;
+        for (const std::string& l : part->lines) bytes += l.size() + 1;
+        CHECK(bytes <= kAddonDevStatusBytes);
+        total += part->lines.size();
+        if (!part->more) break;
+        part = rig.host.DevRecord("stub-dev", total);
+    }
+    CHECK(total == 60);
+    WriteText(folder / "stub.txt", "log\n7\n");
 
     SUBCASE("asking for more needs linking again") {
         RewriteFile(folder / "addon.json", R"("progress"])", R"("progress","control"])");
