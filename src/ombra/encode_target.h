@@ -15,6 +15,8 @@
 
 #include <winrt/base.h>
 
+#include <chrono>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -60,11 +62,40 @@ std::optional<EncodeAdapter> PickEncodeAdapter(const std::vector<AdapterFacts>& 
                                                const std::vector<AmfAdapterCaps>& amf,
                                                std::string* note = nullptr, const LUID* game_gpu = nullptr);
 
-// Process-wide result of the AMF probe, set once at startup before any pipeline is built. Default
+// Process-wide result of the AMF probe, set at startup before any pipeline is built. Default
 // empty: no AMF until something has checked it's safe.
 void SetAmfAdapterCaps(const std::vector<AmfAdapterCaps>& caps);
 std::vector<AmfAdapterCaps> AmfAdapterCapsSnapshot();
 bool AmfUsable();  // some adapter's AMF H.264 encoder passed the probe
+
+// Probes an AMD adapter that shows up after startup. A driver that restarts (a reset Windows
+// couldn't recover in place, an update) brings its GPU back under a new LUID, which the startup
+// probe's caps don't cover.
+class AmfReprobe {
+public:
+    using Clock = std::chrono::steady_clock;
+    static constexpr int  kTries      = 3;  // a driver still installing may fail the first
+    static constexpr auto kRetryAfter = std::chrono::seconds(60);
+
+    // `probed`: the adapters the startup probe already answered for, pass or fail.
+    AmfReprobe(const std::vector<AdapterFacts>& probed, std::function<AmfProbeResult()> probe);
+    // Runs the probe when `adapters` holds an AMD one with no answer yet. Returns what it
+    // found for those adapters only.
+    std::vector<AmfAdapterCaps> Check(const std::vector<AdapterFacts>& adapters, Clock::time_point now);
+
+private:
+    struct Seen {
+        LUID              luid{};
+        int               tries_left = kTries;
+        Clock::time_point next{};
+    };
+    std::vector<Seen>               seen_;
+    std::function<AmfProbeResult()> probe_;
+};
+// The resident engine's, after its startup probe: from here ResolveEncodeAdapter runs AmfReprobe,
+// which can hold its caller for the probe's timeout (~3 s). Off by default: the probe starts this
+// executable again (amf_probe.h), which only ombra.exe answers.
+void EnableAmfReprobe();
 
 // Enumerates adapters and picks. Logs a fallback note once per distinct note. `capture_monitor`
 // (nullable) is the monitor being recorded; with none, auto has no owner to prefer. `exclude`

@@ -180,11 +180,13 @@ bool PipelineSupervisor::ShouldReturnToPickedAdapter() {
         current = encode_adapter_;
     }
     // Auto's pick follows the recorded monitor's GPU, so any adapter can be the wrong one. An explicit
-    // nvidia on NVENC is where it should be; an explicit AMD or CPU too. After a hardware encoder
-    // wouldn't open, retrying here would cut the ring every check.
+    // nvidia on NVENC is where it should be, as is amd on AMF; off it, the GPU was missing when the
+    // pipeline was built (a driver reset) and may be back. The CPU is always available. After a
+    // hardware encoder wouldn't open, retrying here would cut the ring every check.
     const bool can_improve = !on_cpu_fallback_ &&
                              (encoder_opts_.adapter == "auto" ||
-                              (encoder_opts_.adapter == "nvidia" && current.backend != EncoderBackend::Nvenc));
+                              (encoder_opts_.adapter == "nvidia" && current.backend != EncoderBackend::Nvenc) ||
+                              (encoder_opts_.adapter == "amd" && current.backend != EncoderBackend::Amf));
     if (!can_improve) {
         adapter_differed_ = false;
         return false;

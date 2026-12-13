@@ -5,6 +5,7 @@
 
 #include <dxgi1_2.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <mutex>
 
@@ -135,10 +136,63 @@ bool AmfUsable() {
     return false;
 }
 
+AmfReprobe::AmfReprobe(const std::vector<AdapterFacts>& probed, std::function<AmfProbeResult()> probe)
+    : probe_(std::move(probe)) {
+    for (const auto& a : probed)
+        if (a.vendor_id == kVendorAmd && !a.software) seen_.push_back({a.luid, 0, {}});
+}
+
+std::vector<AmfAdapterCaps> AmfReprobe::Check(const std::vector<AdapterFacts>& adapters, Clock::time_point now) {
+    std::vector<LUID> due;
+    for (const auto& a : adapters) {
+        if (a.vendor_id != kVendorAmd || a.software) continue;
+        auto it = std::find_if(seen_.begin(), seen_.end(), [&](const Seen& s) { return SameLuid(s.luid, a.luid); });
+        if (it == seen_.end()) it = seen_.insert(seen_.end(), Seen{a.luid});
+        if (it->tries_left > 0 && now >= it->next) due.push_back(a.luid);
+    }
+    if (due.empty()) return {};
+    std::vector<AmfAdapterCaps> found = probe_().adapters;
+    // The child probes every AMD adapter; the ones already answered for keep their first answer.
+    std::erase_if(found, [&](const AmfAdapterCaps& c) {
+        return std::none_of(due.begin(), due.end(), [&](const LUID& l) { return SameLuid(l, c.luid); });
+    });
+    for (Seen& s : seen_) {
+        if (std::none_of(due.begin(), due.end(), [&](const LUID& l) { return SameLuid(l, s.luid); })) continue;
+        const AmfAdapterCaps* c = CapsFor(found, s.luid);
+        s.tries_left = c && c->h264 ? 0 : s.tries_left - 1;
+        s.next       = now + kRetryAfter;
+    }
+    return found;
+}
+
+namespace {
+std::mutex                g_reprobe_mutex;  // held through a probe: a second pipeline waits for its answer
+std::optional<AmfReprobe> g_reprobe;
+
+void ReprobeNewAmd(const std::vector<AdapterFacts>& adapters) {
+    std::lock_guard<std::mutex> lock(g_reprobe_mutex);
+    if (!g_reprobe) return;
+    const auto found = g_reprobe->Check(adapters, AmfReprobe::Clock::now());
+    if (found.empty()) return;
+    std::lock_guard<std::mutex> caps_lock(g_amf_caps_mutex);
+    for (const auto& c : found) {
+        std::erase_if(g_amf_caps, [&](const AmfAdapterCaps& old) { return SameLuid(old.luid, c.luid); });
+        g_amf_caps.push_back(c);
+    }
+}
+}  // namespace
+
+void EnableAmfReprobe() {
+    std::lock_guard<std::mutex> lock(g_reprobe_mutex);
+    g_reprobe.emplace(EnumerateAdapters(nullptr), ProbeAmfOutOfProcess);
+}
+
 std::optional<EncodeAdapter> ResolveEncodeAdapter(std::string_view preference, HMONITOR capture_monitor,
                                                   const LUID* exclude, const LUID* game_gpu) {
     // DXGI enumeration only: no device opens, so a sleeping GPU stays asleep through the recheck.
+    // The exception is an AMD adapter that wasn't there at startup, probed when it appears.
     auto adapters = EnumerateAdapters(capture_monitor);
+    if (preference != "cpu") ReprobeNewAmd(adapters);
     if (exclude)
         std::erase_if(adapters, [&](const AdapterFacts& a) { return SameLuid(a.luid, *exclude); });
     std::string note;

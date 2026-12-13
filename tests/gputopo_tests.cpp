@@ -242,6 +242,45 @@ TEST_CASE("PickEncodeAdapter: an explicit vendor wins, and a missing one falls b
     CHECK(note.find("no such adapter") != std::string::npos);
 }
 
+TEST_CASE("AmfReprobe: an AMD adapter that comes back under a new LUID is probed, the startup ones never again") {
+    const AmfReprobe::Clock::time_point t0{};
+    int                         probes = 0;
+    std::vector<AmfAdapterCaps> answer;
+    AmfReprobe reprobe({Adapter(kVendorNvidia, 1, L"RTX"), Adapter(kVendorAmd, 2, L"780M")}, [&] {
+        ++probes;
+        AmfProbeResult r;
+        r.adapters = answer;
+        return r;
+    });
+    // Nothing new: the startup probe's answer stands, even if it was a failure.
+    CHECK(reprobe.Check({Adapter(kVendorNvidia, 1, L"RTX"), Adapter(kVendorAmd, 2, L"780M")}, t0).empty());
+    // Not AMD, or not hardware.
+    CHECK(reprobe.Check({Adapter(kVendorNvidia, 7, L"RTX"), Adapter(kVendorAmd, 8, L"WARP", true)}, t0).empty());
+    CHECK(probes == 0);
+
+    const std::vector<AdapterFacts> back = {Adapter(kVendorAmd, 9, L"780M")};
+    SUBCASE("a pass is final") {
+        AmfAdapterCaps startup_one = Amf(2);  // the child answers for it too, worse this time
+        startup_one.h264           = false;
+        answer = {startup_one, Amf(9)};
+        const auto found = reprobe.Check(back, t0);
+        REQUIRE(found.size() == 1);
+        CHECK(found[0].luid.LowPart == 9);
+        const auto picked = PickEncodeAdapter(back, "amd", found);
+        REQUIRE(picked);
+        CHECK(picked->backend == EncoderBackend::Amf);
+        CHECK(reprobe.Check(back, t0 + std::chrono::hours(1)).empty());
+        CHECK(probes == 1);
+    }
+    SUBCASE("a failure is retried, spaced out, a few times") {
+        reprobe.Check(back, t0);
+        reprobe.Check(back, t0 + std::chrono::seconds(30));
+        CHECK(probes == 1);
+        for (int i = 1; i < 10; ++i) reprobe.Check(back, t0 + i * AmfReprobe::kRetryAfter);
+        CHECK(probes == AmfReprobe::kTries);
+    }
+}
+
 TEST_CASE("PickEncodeAdapter: AMF records on an adapter its probe passed, preferring the discrete one") {
     // Ryzen iGPU + Radeon dGPU, the iGPU enumerating first.
     AdapterFacts igpu = Adapter(kVendorAmd, 1, L"Radeon 780M", false, /*has_output=*/true);

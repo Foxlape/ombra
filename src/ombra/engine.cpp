@@ -774,6 +774,7 @@ int RunEngine(int argc, wchar_t** argv) {
     // AMF counts as an encoder only once a child process has shown its init doesn't hang or crash.
     const AmfProbeResult amf_probe = ProbeAmfOutOfProcess();
     SetAmfAdapterCaps(amf_probe.adapters);
+    EnableAmfReprobe();
     const StartupGpuSummary gpu_summary = LogGpuTopologyStartup(
         cfg.encode_adapter, amf_probe,
         MonitorForDevice(ResolveCaptureMonitors(cfg_result.raw.at("capture.monitors")).front().device));

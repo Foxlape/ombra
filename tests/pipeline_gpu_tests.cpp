@@ -450,6 +450,37 @@ TEST_CASE("gpu: a pipeline that fell to AMD returns to the GPU encode.adapter wa
     }
 }
 
+// The AMD driver restarts under an explicit encode.adapter=amd: the rebuild finds no AMD encoder
+// and lands on the CPU, then the GPU is back.
+TEST_CASE("gpu: an explicit AMD that fell to the CPU returns to AMF once the GPU is back" *
+          doctest::test_suite("gpu")) {
+    SetAmfAdapterCaps(AllAmdH264Caps());
+    const auto adapters = EnumerateAdapters(nullptr);
+    const auto amd = PickEncodeAdapter(adapters, "amd", AmfAdapterCapsSnapshot());
+    const auto cpu = PickEncodeAdapter(adapters, "cpu", {});
+    if (!amd || amd->backend != EncoderBackend::Amf || !cpu) {
+        MESSAGE("no AMD adapter: skipped");
+        return;
+    }
+    EncoderOptions opts;
+    opts.adapter = "amd";
+    std::atomic<bool> amd_back{false};
+    PipelineRig rig(L"amd-return", opts);
+    rig.supervisor.SetAdapterResolver(
+        [&](const LUID*, const LUID*) -> std::optional<EncodeAdapter> { return amd_back.load() ? *amd : *cpu; }, 200ms);
+    rig.Start();
+    REQUIRE(WaitFor([&] { return rig.scene->opens.load() == 1; }, 5000ms));
+    REQUIRE(rig.supervisor.CurrentEncodeAdapter().backend == EncoderBackend::X264);
+    std::this_thread::sleep_for(1000ms);
+    CHECK(rig.scene->opens.load() == 1);  // still missing: the CPU keeps recording, uncut
+
+    amd_back.store(true);
+    CHECK(WaitFor([&] { return rig.supervisor.CurrentEncodeAdapter().backend == EncoderBackend::Amf; }, 8000ms));
+    std::this_thread::sleep_for(2000ms);
+    CHECK(rig.scene->opens.load() == 2);  // and it stays
+    CHECK(rig.Save(QpcNow()) == SaveOutcome::kSaved);
+}
+
 // A game starts on the NVIDIA GPU while the display's AMD GPU records: auto moves at once (not on
 // the slow recheck), and after the game closes it stays until the game's footage has aged out.
 TEST_CASE("gpu: auto moves to the NVIDIA GPU a game renders on at once, and back after the hold" *
