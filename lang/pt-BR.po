@@ -214,6 +214,37 @@ msgstr[1] "{0} clipes salvos"
 msgid "Last {0}"
 msgstr "Últimos {0}"
 
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra/save_toast.h
+msgid "Clip saved to {0}"
+msgstr "Clipe salvo em {0}"
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra/save_toast.h
+msgid "Screenshot saved to {0}"
+msgstr "Captura de tela salva em {0}"
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra/save_toast.h
+msgid "Recording saved to {0}"
+msgstr "Gravação salva em {0}"
+
+#: src/ombra/save_toast.h
+msgid "Output folder blocked"
+msgstr "Pasta de saída bloqueada"
+
+#: src/ombra/save_toast.h
+msgid "Output folder full"
+msgstr "Pasta de saída cheia"
+
+#: src/ombra/save_toast.h
+msgid "Output folder not found"
+msgstr "Pasta de saída não encontrada"
+
+#: src/ombra/save_toast.h
+msgid "Output drive is read-only"
+msgstr "A unidade de saída é somente leitura"
+
 #: src/ombra/tray.cpp
 msgid "Logs saved"
 msgstr "Logs salvos"
@@ -3853,3 +3884,6 @@ msgstr "Ontem {0}"
 msgctxt "date: month, day, time or year"
 msgid "{0} {1} {2}"
 msgstr "{1} {0} {2}"
+
+#~ msgid "Check Windows Security"
+#~ msgstr "Verifique a Segurança do Windows"

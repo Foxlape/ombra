@@ -59,6 +59,7 @@ struct SaveTiming {
     double  private_mb_delta_mux = 0;  // private bytes halfway through the mux minus before it
     const char* codec            = "";  // the pinned segment's, i.e. what the file holds
     bool    fell_back            = false;
+    LastResort last_resort;
     double  clip_seconds         = 0;  // ticks / fps of the pinned window
 };
 
@@ -177,7 +178,10 @@ SaveOutcome DoSaveImpl(SaveContext* ctx, int64_t t_end, const std::wstring* grou
         return SaveOutcome::kFailed;
     }
     const std::wstring& path = dest.path;
-    if (timing) timing->fell_back = dest.fell_back;
+    if (timing) {
+        timing->fell_back   = dest.fell_back;
+        timing->last_resort = dest.last_resort;
+    }
     double private_mb_before_mux = 0, private_mb_mid_mux = 0, ws_mb_unused = 0;
     GetProcessRssMb(ws_mb_unused, private_mb_before_mux);
     bool pin_broken = false;
@@ -396,23 +400,42 @@ ClipDestination PickClipPath(SaveContext* ctx, int64_t t_end, const std::wstring
         fallback  = CheckFolder(elsewhere, room_needed);
         if (!fallback.refusal.empty()) elsewhere.clear();
     }
-    if (elsewhere.empty()) {
+    const bool refused = elsewhere.empty();
+    if (refused) {
+        dest.main             = main;
+        dest.fallback         = fallback;
+        dest.fallback_is_main = fallback_is_main;
+        dest.needed_bytes     = room_needed;
         Log::Error("%s: \"%ls\" can't take this clip (%s %lu, %s MB free, %llu MB needed; fallback: %s)", log_tag,
                    dest.path.c_str(), main.refusal.c_str(), main.error, FreeMb(main).c_str(),
                    static_cast<unsigned long long>(room_needed >> 20),
                    can_fall_back ? fallback.refusal.c_str() : fallback_is_main ? "same folder" : "none");
-        ClipDestination none;
-        none.main             = main;
-        none.fallback         = fallback;
-        none.fallback_is_main = fallback_is_main;
-        none.needed_bytes     = room_needed;
-        return none;
+        if (templated && ctx->last_resorts) {
+            for (const std::wstring& dir : ctx->last_resorts(room_needed)) {
+                if (_wcsicmp(dir.c_str(), root.c_str()) == 0 || _wcsicmp(dir.c_str(), ctx->fallback_root.c_str()) == 0)
+                    continue;  // it has just refused
+                std::wstring path = templated_path(dir, elsewhere_reservation);
+                if (!CheckFolder(path, room_needed).refusal.empty()) continue;
+                elsewhere        = std::move(path);
+                dest.last_resort = {dir, RefusalOf(main)};
+                RememberLastResortDir(dir);
+                break;
+            }
+        }
+        if (elsewhere.empty()) {
+            dest.path.clear();
+            dest.reservation.reset();
+            return dest;
+        }
     }
     Log::Warn("%s: \"%ls\" can't take this clip (drive missing, disk full or read-only); writing \"%ls\"",
               log_tag, dest.path.c_str(), elsewhere.c_str());
     dest.path        = std::move(elsewhere);
     dest.reservation = std::move(elsewhere_reservation);
     dest.fell_back   = true;
+    // The clip is safe, but both usual folders refusing it is still a fault to hear about.
+    if (refused && RefusalOf(can_fall_back ? fallback : main) != FolderRefusal::kFull)
+        ReportNoRoom(dest, "last_resort", "clip folders refused, saved to a drive's root");
     return dest;
 }
 
@@ -461,7 +484,7 @@ const char* SaveOutcomeName(SaveOutcome outcome) {
 
 // Every save goes through here so each one leaves a telemetry event with its duration and result.
 SaveOutcome DoSave(SaveContext* ctx, int64_t t_end, const std::wstring* group_folder_name,
-                   std::wstring* saved_path, bool* fell_back, double* clip_seconds) {
+                   std::wstring* saved_path, bool* fell_back, double* clip_seconds, LastResort* last_resort) {
     struct ReleaseFlight {
         SaveContext* ctx;
         ~ReleaseFlight() { ctx->save_in_flight.store(false, std::memory_order_release); }
@@ -472,6 +495,7 @@ SaveOutcome DoSave(SaveContext* ctx, int64_t t_end, const std::wstring* group_fo
     const SaveOutcome outcome = DoSaveImpl(ctx, t_end, group_folder_name, &timing, &path);
     if (saved_path) *saved_path = path;
     if (fell_back) *fell_back = timing.fell_back;
+    if (last_resort) *last_resort = timing.last_resort;
     if (clip_seconds) *clip_seconds = outcome == SaveOutcome::kSaved ? timing.clip_seconds : 0.0;
     if (Telemetry::Enabled()) {
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -531,7 +555,7 @@ std::future<ReplaySaveResults> SaveReplay(const std::vector<SaveContext*>& conte
             Log::SetThreadName("save");
             auto& result = op->result.monitors[i];
             result.outcome = DoSave(ctx, t_end, folder.empty() ? nullptr : &folder, &result.path,
-                                    &result.fell_back, &result.seconds);
+                                    &result.fell_back, &result.seconds, &result.last_resort);
             if (op->remaining.fetch_sub(1) != 1) return;
             bool saved = false, incomplete = false;
             for (const auto& monitor : op->result.monitors) {

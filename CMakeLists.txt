@@ -152,6 +152,7 @@ add_library(ombra_core STATIC
     src/ombra/audio_tracks.cpp
     src/ombra/aac_encoder.cpp
     src/ombra/reconfig.cpp
+    src/ombra/last_resort.cpp
     src/ombra/save.cpp
     src/ombra/clip.cpp
     src/ombra/recording.cpp
@@ -377,6 +378,7 @@ add_executable(ombra-ui WIN32
     src/ombra-ui/main.cpp
     src/ombra-ui/driver.cpp
     src/ombra/paths.cpp
+    src/ombra/last_resort.cpp
     src/ombra/log.cpp
     src/ombra/crash.cpp
     src/ombra/flight_recorder.cpp

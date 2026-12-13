@@ -67,22 +67,37 @@ extern std::atomic<HotkeyRegistry*> g_hotkeys_for_engine;
 extern std::atomic<GameLibrary*>    g_games_for_engine;
 extern std::atomic<DWORD>           g_pump_thread_id_for_ctrl_handler;
 
+// Where a screenshot goes in `root`, and in `fallback_root` if `root` can't take it: the same name and
+// game folder in both, each suffixed with `n` if that file exists. `fallback` is empty without a root.
+struct ScreenshotPaths {
+    std::wstring path;
+    std::wstring fallback;
+    // Its name under any folder (ScreenshotPathIn), for a last resort; empty for an explicit path,
+    // which goes nowhere else.
+    std::wstring name;
+    int          n = 0;
+};
+ScreenshotPaths ScreenshotPathsFor(const std::wstring& root, const std::wstring& fallback_root,
+                                   const std::wstring& game_name, bool per_game_folders, int n);
+std::wstring ScreenshotPathIn(const std::wstring& folder, const std::wstring& name, int n);
+
 struct ScreenshotContext {
-    std::mutex     request_mutex;
-    std::wstring    pending_path;
-    std::wstring    pending_fallback_path;  // empty: an explicit path, which doesn't fall back
-    std::wstring    fallback_root;          // FallbackClipsDir, set before the worker's first job
+    std::mutex      request_mutex;
+    ScreenshotPaths pending_paths;
+    std::wstring    fallback_root;  // FallbackClipsDir, set before the worker's first job
+    // As SaveContext's, set before the worker starts; null: none.
+    std::function<std::vector<std::wstring>(uint64_t)> last_resorts;
     // The worker's only way to tell the user: L"shot_saved", L"shot_failed" or L"shot_elsewhere"
-    // (the callee gates them by toast row). Set before it starts.
-    std::function<void(const wchar_t*)> notify;
+    // (the callee gates them by toast row), and the last-resort folder if it went to one. Set
+    // before it starts.
+    std::function<void(const wchar_t*, const LastResort&)> notify;
     std::atomic<bool> requested{false};
     std::atomic<int>  shot_count{0};
 
     std::mutex              job_mutex;
     std::condition_variable job_cv;
     bool                     job_ready = false;
-    std::wstring              job_path;
-    std::wstring              job_fallback_path;
+    ScreenshotPaths           job_paths;
     uint32_t                   job_width = 0, job_height = 0, job_row_pitch = 0;
     std::vector<uint8_t>       job_bgra;
 
@@ -162,15 +177,6 @@ bool EngineSelfRestart(const char* reason);
 inline constexpr wchar_t kSelfRestartEnv[] = L"OMBRA_SELF_RESTARTED";
 void WaitForAutotuneCompletion(AutotuneContext* ctx);
 std::wstring TrayTooltip(bool enabled);
-// Where a screenshot goes in `root`, and in `fallback_root` if `root` can't take it: the same name and
-// game folder in both, each suffixed with `n` if that file exists. `fallback` is empty without a root.
-struct ScreenshotPaths {
-    std::wstring path;
-    std::wstring fallback;
-};
-ScreenshotPaths ScreenshotPathsFor(const std::wstring& root, const std::wstring& fallback_root,
-                                   const std::wstring& game_name, bool per_game_folders, int n);
-
 // Writes each queued screenshot; returns once `running` is false and no job is left.
 void ScreenshotWorkerLoop(ScreenshotContext* ctx);
 void RequestScreenshot(ScreenshotContext* ctx, PipelineSupervisor* supervisor,

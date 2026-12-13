@@ -497,6 +497,7 @@ RecordingSession::Result RecordingSession::Run(const std::function<int64_t()>& n
     Result result;
     result.paths     = paths_;
     result.fell_back = dest_.fell_back;
+    result.last_resort = dest_.last_resort;
     result.seconds   = written_seconds_;
     result.end       = end;
     result.outcome   = end == RecordEnd::kWriteFailed ? SaveOutcome::kFailed

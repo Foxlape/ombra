@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "ombra/i18n.h"
+#include "ombra/last_resort.h"
 
 namespace ombra {
 
@@ -40,7 +41,26 @@ struct SaveToastInfo {
     // An add-on's failure in its own words (its `fail`), written before the toast starts; empty
     // for anything else. Read it through ToastReason.
     wchar_t  reason[kToastReasonUnits + 1] = {};
+    // The last-resort folder the file went to (last_resort.h), written with the result; empty
+    // when a usual folder took it. Read it through ToastLastResort.
+    wchar_t  folder[kToastAppUnits + 1] = {};
+    FolderRefusal folder_reason = FolderRefusal::kBlocked;
 };
+
+// Engine side, before the result's signal or the spawn. A folder at a drive's root always fits.
+inline void SetToastLastResort(SaveToastInfo& info, const LastResort& last_resort) {
+    const size_t n = (std::min)(last_resort.folder.size(), kToastAppUnits);
+    std::copy_n(last_resort.folder.data(), n, info.folder);
+    info.folder[n]      = L'\0';
+    info.folder_reason  = last_resort.reason;
+}
+
+// From a mapping another process wrote: bounded even if it isn't terminated.
+inline LastResort ToastLastResort(const SaveToastInfo& info) {
+    size_t n = 0;
+    while (n < kToastAppUnits && info.folder[n]) ++n;
+    return {std::wstring(info.folder, n), info.folder_reason};
+}
 
 // Copies an add-on's sentence in, cut to the buffer on a code-point boundary. Engine side, before the spawn.
 inline void SetToastReason(SaveToastInfo& info, std::wstring_view text) {
@@ -239,6 +259,23 @@ inline ToastText SavedToastText(const SaveToastInfo& info) {
     if (info.seconds > 0) t.stat = FormatClipLength(info.seconds);
     t.detail = JoinToastDetail({t.stat.empty() ? std::wstring{} : TrF(L"Last {0}", {t.stat}), ToastGame(info)});
     return t;
+}
+
+// The card's text for a file that went to a last-resort folder: where it is, then why it
+// isn't in the output folder. False when `event` isn't a file saved there.
+inline bool LastResortText(std::wstring_view event, const LastResort& last_resort, ToastText* out) {
+    if (last_resort.folder.empty()) return false;
+    std::wstring title;
+    if (event == L"save_elsewhere")      title = TrF(L"Clip saved to {0}", {last_resort.folder});
+    else if (event == L"shot_elsewhere") title = TrF(L"Screenshot saved to {0}", {last_resort.folder});
+    else if (event == L"record_saved")   title = TrF(L"Recording saved to {0}", {last_resort.folder});
+    else return false;
+    const wchar_t* why = Tr(L"Output folder blocked");
+    if (last_resort.reason == FolderRefusal::kFull)          why = Tr(L"Output folder full");
+    else if (last_resort.reason == FolderRefusal::kMissing)  why = Tr(L"Output folder not found");
+    else if (last_resort.reason == FolderRefusal::kReadOnly) why = Tr(L"Output drive is read-only");
+    *out = {std::move(title), why, {}};
+    return true;
 }
 
 // The detail an app's action shows: the app first, so a tool's action is never anonymous, even

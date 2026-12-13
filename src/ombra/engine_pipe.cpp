@@ -321,25 +321,27 @@ ScreenshotPaths ScreenshotPathsFor(const std::wstring& root, const std::wstring&
                                    const std::wstring& game_name, bool per_game_folders, int n) {
     std::wstring name = FormatFilename("{game} {date} {time}{monitor_suffix}.png", game_name, L"");
     if (per_game_folders && !game_name.empty()) name = game_name + L"\\" + name;
-    const auto in_root = [&](const std::wstring& folder) {
-        std::wstring full = folder + L"\\" + name;
-        if (GetFileAttributesW(full.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            size_t dot = full.rfind(L'.');
-            std::wstring base = (dot == std::wstring::npos) ? full : full.substr(0, dot);
-            std::wstring ext = (dot == std::wstring::npos) ? L"" : full.substr(dot);
-            wchar_t suffixed[MAX_PATH];
-            swprintf_s(suffixed, L"%s_%03d%s", base.c_str(), n, ext.c_str());
-            full = suffixed;
-        }
-        return full;
-    };
-    return {in_root(root), fallback_root.empty() ? std::wstring() : in_root(fallback_root)};
+    return {ScreenshotPathIn(root, name, n),
+            fallback_root.empty() ? std::wstring() : ScreenshotPathIn(fallback_root, name, n), name, n};
+}
+
+std::wstring ScreenshotPathIn(const std::wstring& folder, const std::wstring& name, int n) {
+    std::wstring full = folder + L"\\" + name;
+    if (GetFileAttributesW(full.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        size_t dot = full.rfind(L'.');
+        std::wstring base = (dot == std::wstring::npos) ? full : full.substr(0, dot);
+        std::wstring ext = (dot == std::wstring::npos) ? L"" : full.substr(dot);
+        wchar_t suffixed[MAX_PATH];
+        swprintf_s(suffixed, L"%s_%03d%s", base.c_str(), n, ext.c_str());
+        full = suffixed;
+    }
+    return full;
 }
 
 void ScreenshotWorkerLoop(ScreenshotContext* ctx) {
     ComInit com;
-    const auto notify = [ctx](const wchar_t* event) {
-        if (ctx->notify) ctx->notify(event);
+    const auto notify = [ctx](const wchar_t* event, const LastResort& last_resort = {}) {
+        if (ctx->notify) ctx->notify(event, last_resort);
     };
     while (true) {
         std::unique_lock<std::mutex> lock(ctx->job_mutex);
@@ -347,8 +349,8 @@ void ScreenshotWorkerLoop(ScreenshotContext* ctx) {
             return ctx->job_ready || !ctx->running.load(std::memory_order_acquire);
         });
         if (!ctx->job_ready) break;
-        std::wstring          wanted    = std::move(ctx->job_path);
-        const std::wstring     fallback  = std::move(ctx->job_fallback_path);
+        const ScreenshotPaths  paths     = std::move(ctx->job_paths);
+        const std::wstring&    wanted    = paths.path;
         const uint32_t         width     = ctx->job_width;
         const uint32_t         height    = ctx->job_height;
         const uint32_t         row_pitch = ctx->job_row_pitch;
@@ -362,7 +364,18 @@ void ScreenshotWorkerLoop(ScreenshotContext* ctx) {
             continue;
         }
         // The raw pixels bound the PNG closely enough: only room for the file matters here.
-        const std::wstring path = PickWritablePath(wanted, fallback, bgra.size());
+        std::wstring path = PickWritablePath(wanted, paths.fallback, bgra.size());
+        LastResort   last_resort;
+        if (path.empty() && !paths.name.empty() && ctx->last_resorts) {
+            const FolderRefusal reason = RefusalOf(CheckFolder(wanted, bgra.size()));
+            for (const std::wstring& dir : ctx->last_resorts(bgra.size())) {
+                const std::wstring there = ScreenshotPathIn(dir, paths.name, paths.n);
+                if (!FolderTakesFile(there, bgra.size())) continue;
+                path        = there;
+                last_resort = {dir, reason};
+                break;
+            }
+        }
         if (path.empty()) {
             Log::Error("screenshot: \"%ls\" can't take it (drive missing, disk full or read-only); not saved",
                        wanted.c_str());
@@ -377,7 +390,8 @@ void ScreenshotWorkerLoop(ScreenshotContext* ctx) {
         if (!ok) Log::Error("screenshot: could not write \"%ls\"", path.c_str());
         std::printf("\n  screenshot     %s\n", ok ? "ok" : "FAILED — could not write PNG");
         std::wprintf(L"  output         %s\n\n", path.c_str());
-        notify(!ok ? L"shot_failed" : path != wanted ? L"shot_elsewhere" : L"shot_saved");
+        if (ok) notify(path != wanted ? L"shot_elsewhere" : L"shot_saved", last_resort);
+        else notify(L"shot_failed");
     }
 }
 
@@ -389,20 +403,17 @@ void RequestScreenshot(ScreenshotContext* ctx, PipelineSupervisor* supervisor,
                   "capture, press dropped");
         return;
     }
-    std::wstring path = out_path;
-    std::wstring fallback;
-    const int    n    = ctx->shot_count.fetch_add(1);
-    if (path == L"out\\ombra_shot.png") {
+    ScreenshotPaths paths;
+    paths.path  = out_path;
+    const int n = ctx->shot_count.fetch_add(1);
+    if (out_path == L"out\\ombra_shot.png") {
         const std::wstring game_name = (controller) ? controller->CurrentGameFolder() : L"";
-        ScreenshotPaths paths = ScreenshotPathsFor(ResolveOutputRoot(output_root),
-                                                   ctx->fallback_root, game_name, per_game_folders, n);
-        path = std::move(paths.path);
-        fallback = std::move(paths.fallback);
+        paths = ScreenshotPathsFor(ResolveOutputRoot(output_root), ctx->fallback_root, game_name,
+                                   per_game_folders, n);
     }
     {
         std::lock_guard<std::mutex> lock(ctx->request_mutex);
-        ctx->pending_path = std::move(path);
-        ctx->pending_fallback_path = std::move(fallback);
+        ctx->pending_paths = std::move(paths);
     }
     ctx->requested.store(true, std::memory_order_release);
 }

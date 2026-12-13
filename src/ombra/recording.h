@@ -99,6 +99,7 @@ public:
         SaveOutcome               outcome = SaveOutcome::kFailed;  // kSaved: at least one part written
         std::vector<std::wstring> paths;  // every part, in order
         bool                      fell_back = false;
+        LastResort                last_resort;
         double                    seconds   = 0;
         RecordEnd                 end       = RecordEnd::kStopped;
     };

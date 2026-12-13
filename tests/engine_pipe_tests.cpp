@@ -104,12 +104,17 @@ namespace {
 
 // One job through the real worker; returns the toasts it asked for.
 std::vector<std::wstring> ScreenshotToasts(const std::wstring& path, const std::wstring& fallback,
-                                           std::vector<uint8_t> bgra) {
+                                           std::vector<uint8_t> bgra, const std::wstring& name = {},
+                                           const std::vector<std::wstring>& last_resorts = {},
+                                           LastResort* went_to = nullptr) {
     std::vector<std::wstring> toasts;
     ScreenshotContext ctx;
-    ctx.notify = [&toasts](const wchar_t* event) { toasts.emplace_back(event); };
-    ctx.job_path = path;
-    ctx.job_fallback_path = fallback;
+    ctx.notify = [&](const wchar_t* event, const LastResort& last_resort) {
+        toasts.emplace_back(event);
+        if (went_to) *went_to = last_resort;
+    };
+    ctx.last_resorts = [&](uint64_t) { return last_resorts; };
+    ctx.job_paths = {path, fallback, name, 0};
     ctx.job_width = ctx.job_height = 2;
     ctx.job_row_pitch = 8;
     ctx.job_bgra = std::move(bgra);
@@ -136,6 +141,16 @@ TEST_CASE("screenshot worker: a success, a failure and a fallback each tell the 
 
     CHECK(ScreenshotToasts(dead, other, pixels) == std::vector<std::wstring>{L"shot_elsewhere"});
     CHECK(GetFileAttributesW(other.c_str()) != INVALID_FILE_ATTRIBUTES);
+
+    // Both refuse it: the first drive that takes it, in the same game folder.
+    const std::wstring last = TestOutputPath(L"shot_last_resort");
+    LastResort went_to;
+    CHECK(ScreenshotToasts(dead, dead, pixels, L"League\\a.png", {blocker, last}, &went_to) ==
+          std::vector<std::wstring>{L"shot_elsewhere"});
+    CHECK(went_to.folder == last);
+    CHECK(GetFileAttributesW((last + L"\\League\\a.png").c_str()) != INVALID_FILE_ATTRIBUTES);
+    // An explicit path (no name) goes nowhere else.
+    CHECK(ScreenshotToasts(dead, L"", pixels, L"", {last}) == std::vector<std::wstring>{L"shot_failed"});
 
     CHECK(ScreenshotToasts(dead, L"", pixels) == std::vector<std::wstring>{L"shot_failed"});
     // The GPU refused the readback (the pacer passes it on empty): no file, and the user hears.

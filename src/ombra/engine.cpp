@@ -385,6 +385,14 @@ void SpawnToast(const wchar_t* event, ToastShow show = ToastShow::kPopup) {
     SpawnToastProcess(popup ? std::wstring(event) : std::wstring(event) + L" --sound-only", {}, popup);
 }
 
+// The last-resort folder an action's files went to, over its monitors; an empty one: none needed it.
+template <typename Results>
+LastResort LastResortOf(const Results& monitors) {
+    for (const auto& m : monitors)
+        if (!m.last_resort.folder.empty()) return m.last_resort;
+    return {};
+}
+
 // A save toast spawned at the press, not after the save: it waits on these events (inherited by
 // the toast process), so it appears within its own startup time and resolves in place when the
 // save ends. The engine's own process handle goes along too, so a crash mid-save still resolves it.
@@ -427,6 +435,7 @@ struct SaveToastSignal {
             out->clips = summary.clips;
             out->seconds = summary.seconds;
             SetToastGame(*out, r.game);
+            SetToastLastResort(*out, LastResortOf(r.monitors));
             UnmapViewOfFile(view);
         }
         // SetEvent orders the write above before the toast's wait returns.
@@ -469,9 +478,10 @@ std::shared_ptr<SaveToastSignal> SpawnSaveToast(const std::wstring& app, int64_t
 // A one-shot toast for an API app's action (`event` as ombra-ui's LookupToastInfo knows it), naming
 // the app through the same inheritable SaveToastInfo mapping a save toast reads: the name is
 // untrusted text, kept off the command line. `seconds`: the length the title names, if it names one.
-// `reason`: an add-on's failure in its own words, shown under its name.
+// `reason`: an add-on's failure in its own words, shown under its name. `last_resort`: the folder
+// the file went to when its usual ones refused it.
 void SpawnAppToast(const wchar_t* event, const std::wstring& app, double seconds = 0, uint32_t count = 0,
-                   const std::wstring& reason = {}) {
+                   const std::wstring& reason = {}, const LastResort& last_resort = {}) {
     SECURITY_ATTRIBUTES inheritable{sizeof(inheritable), nullptr, TRUE};
     HANDLE info = CreateFileMappingW(INVALID_HANDLE_VALUE, &inheritable, PAGE_READWRITE, 0,
                                      sizeof(SaveToastInfo), nullptr);
@@ -484,6 +494,7 @@ void SpawnAppToast(const wchar_t* event, const std::wstring& app, double seconds
         static_cast<SaveToastInfo*>(view)->seconds = static_cast<float>(seconds);
         static_cast<SaveToastInfo*>(view)->clips   = count;
         SetToastReason(*static_cast<SaveToastInfo*>(view), reason);
+        SetToastLastResort(*static_cast<SaveToastInfo*>(view), last_resort);
         UnmapViewOfFile(view);
     }
     SpawnToastProcess(std::wstring(event) + L" --info " +
@@ -523,7 +534,9 @@ StartSaveFeedback ReplayFeedback(const Config& cfg, std::wstring app = {}) {
             const wchar_t* event = SaveResultToast(r);
             if (!event) return;
             const ToastShow show = ToastRowFor(event) == ToastRow::kProblems ? problems : clip;
-            if (show == ToastShow::kPopup && !app.empty()) SpawnAppToast(event, app);
+            const LastResort last_resort = LastResortOf(r.monitors);
+            if (show == ToastShow::kPopup && (!app.empty() || !last_resort.folder.empty()))
+                SpawnAppToast(event, app, 0, 0, {}, last_resort);
             else SpawnToast(event, show);
         };
     };
@@ -884,20 +897,22 @@ int RunEngine(int argc, wchar_t** argv) {
         RecordFeedback feedback;
         feedback.started = [name = WideFromUtf8(app)] { SpawnAppToast(L"record_started", name); };
         feedback.ended   = [name = WideFromUtf8(app)](const RecordingResults& r) {
-            SpawnAppToast(RecordEndToast(r), name, r.Seconds());
+            SpawnAppToast(RecordEndToast(r), name, r.Seconds(), 0, {}, LastResortOf(r.monitors));
         };
         return feedback;
     };
     // The user's own recording follows its toast rows (toast_events.h), as the user's saves do.
     pipe_api.user_record_feedback = [&cfg] {
-        const auto toast = [&cfg](const wchar_t* event, double seconds) {
+        const auto toast = [&cfg](const wchar_t* event, double seconds, const LastResort& last_resort = {}) {
             const ToastShow show = ReadLiveConfig(cfg, [event](const Config& c) { return ToastShowFor(c, event); });
-            if (show == ToastShow::kPopup) SpawnAppToast(event, {}, seconds);  // the mapping carries the length
+            if (show == ToastShow::kPopup) SpawnAppToast(event, {}, seconds, 0, {}, last_resort);  // the mapping carries these
             else SpawnToast(event, show);
         };
         RecordFeedback feedback;
         feedback.started = [toast] { toast(L"record_started", 0); };
-        feedback.ended   = [toast](const RecordingResults& r) { toast(RecordEndToast(r), r.Seconds()); };
+        feedback.ended   = [toast](const RecordingResults& r) {
+            toast(RecordEndToast(r), r.Seconds(), LastResortOf(r.monitors));
+        };
         return feedback;
     };
     // The pipe's events: before the pipe server, the saves and the controller (whose destructor
@@ -1196,6 +1211,7 @@ int RunEngine(int argc, wchar_t** argv) {
         mp.save_ctx.per_game_folders   = cfg.output_per_game_folders;
         mp.save_ctx.output_root        = cfg.output_root;
         mp.save_ctx.fallback_root      = FallbackClipsDir();
+        mp.save_ctx.last_resorts       = LastResortClipsDirs;
         mp.save_ctx.output_filename    = cfg.output_filename;
         mp.save_ctx.save_overlap_policy = cfg.save_overlap_policy;
         mp.save_ctx.monitor_suffix      = WideFromUtf8(mp.spec.suffix);
@@ -1225,8 +1241,11 @@ int RunEngine(int argc, wchar_t** argv) {
     // StartSegment() (the one place a Pacer is constructed) reads it fresh each time.
     ScreenshotContext screenshot_ctx;
     screenshot_ctx.fallback_root = FallbackClipsDir();
-    screenshot_ctx.notify = [&cfg](const wchar_t* event) {
-        SpawnToast(event, ReadLiveConfig(cfg, [event](const Config& c) { return ToastShowFor(c, event); }));
+    screenshot_ctx.last_resorts  = LastResortClipsDirs;
+    screenshot_ctx.notify = [&cfg](const wchar_t* event, const LastResort& last_resort) {
+        const ToastShow show = ReadLiveConfig(cfg, [event](const Config& c) { return ToastShowFor(c, event); });
+        if (show == ToastShow::kPopup && !last_resort.folder.empty()) SpawnAppToast(event, {}, 0, 0, {}, last_resort);
+        else SpawnToast(event, show);
     };
     screenshot_ctx.worker = std::thread([&screenshot_ctx] {
         Log::SetThreadName("screenshot");
@@ -1235,11 +1254,10 @@ int RunEngine(int argc, wchar_t** argv) {
     AutotuneContext autotune_ctx;
     supervisor.SetPreEncodeCallback([&](ICaptureSource& capture, uint32_t slot, const Tick&) {
         if (!screenshot_ctx.requested.exchange(false, std::memory_order_acq_rel)) return;
-        std::wstring path, fallback;
+        ScreenshotPaths paths;
         {
             std::lock_guard<std::mutex> lock(screenshot_ctx.request_mutex);
-            path = screenshot_ctx.pending_path;
-            fallback = screenshot_ctx.pending_fallback_path;
+            paths = screenshot_ctx.pending_paths;
         }
         std::vector<uint8_t> bgra;
         uint32_t              pitch = 0;
@@ -1248,8 +1266,7 @@ int RunEngine(int argc, wchar_t** argv) {
         // An empty readback goes on to the worker, which reports it: this is the pacer's thread.
         {
             std::lock_guard<std::mutex> lock(screenshot_ctx.job_mutex);
-            screenshot_ctx.job_path      = std::move(path);
-            screenshot_ctx.job_fallback_path = std::move(fallback);
+            screenshot_ctx.job_paths     = std::move(paths);
             screenshot_ctx.job_width     = capture.Width();
             screenshot_ctx.job_height    = capture.Height();
             screenshot_ctx.job_row_pitch = pitch;

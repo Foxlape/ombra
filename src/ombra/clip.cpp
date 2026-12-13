@@ -235,6 +235,7 @@ ClipSession::Result ClipSession::Run(const std::function<int64_t()>& now, const 
     Result result;
     result.path      = dest_.path;
     result.fell_back = dest_.fell_back;
+    result.last_resort = dest_.last_resort;
     last_drain_      = now();
 
     const MuxPullSample next = [&](MuxVideoSample& sample, std::vector<uint8_t>& bytes) {
@@ -367,7 +368,7 @@ std::shared_ptr<ClipGroup> StartClip(const std::vector<SaveContext*>& contexts, 
         std::thread([op, finish, session = group->sessions_[k], i = opened[k]] {
             Log::SetThreadName("clip");
             const ClipSession::Result r = session->Run(QpcNow, [] { Sleep(kClipPollMs); });
-            op->result.monitors[i] = {r.outcome, r.path, r.fell_back, r.seconds};
+            op->result.monitors[i] = {r.outcome, r.path, r.fell_back, r.seconds, r.last_resort};
             if (op->remaining.fetch_sub(1) == 1) finish();
             session->Close();  // last: the engine's exit waits for it before tearing the context down
         }).detach();

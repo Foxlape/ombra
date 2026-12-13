@@ -217,6 +217,37 @@ msgstr[2] "Сохранено {0} клипов"
 msgid "Last {0}"
 msgstr "Последние {0}"
 
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra/save_toast.h
+msgid "Clip saved to {0}"
+msgstr "Клип сохранён в {0}"
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra/save_toast.h
+msgid "Screenshot saved to {0}"
+msgstr "Скриншот сохранён в {0}"
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra/save_toast.h
+msgid "Recording saved to {0}"
+msgstr "Запись сохранена в {0}"
+
+#: src/ombra/save_toast.h
+msgid "Output folder blocked"
+msgstr "Доступ к папке заблокирован"
+
+#: src/ombra/save_toast.h
+msgid "Output folder full"
+msgstr "В папке нет места"
+
+#: src/ombra/save_toast.h
+msgid "Output folder not found"
+msgstr "Папка не найдена"
+
+#: src/ombra/save_toast.h
+msgid "Output drive is read-only"
+msgstr "Диск доступен только для чтения"
+
 #: src/ombra/tray.cpp
 msgid "Logs saved"
 msgstr "Логи сохранены"
@@ -3869,3 +3900,6 @@ msgstr "Вчера {0}"
 msgctxt "date: month, day, time or year"
 msgid "{0} {1} {2}"
 msgstr "{1} {0} {2}"
+
+#~ msgid "Check Windows Security"
+#~ msgstr "Проверьте «Безопасность Windows»"

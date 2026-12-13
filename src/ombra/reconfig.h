@@ -10,6 +10,8 @@
 #include "ombra/supervisor.h"
 #include "ombra/tray.h"
 #include <atomic>
+#include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -59,8 +61,11 @@ struct SaveContext {
     GameFolderSource*    controller = nullptr;
     bool                 per_game_folders = false;
     std::string          output_root = "%USERPROFILE%\\Videos\\" OMBRA_PRODUCT_NAME;
-    // Where a clip goes when output_root can't take it (FallbackClipsDir); empty: the save fails.
+    // Where a clip goes when output_root can't take it (FallbackClipsDir); empty: none.
     std::wstring         fallback_root;
+    // Where it goes when that can't either (LastResortClipsDirs), in order, given the bytes it
+    // needs; null: the save fails.
+    std::function<std::vector<std::wstring>(uint64_t)> last_resorts;
     std::string          output_filename = "{game} {date} {time}{monitor_suffix}";
     std::string          save_overlap_policy = "truncate";
     // {monitor_suffix} for this pipeline's saved filenames — "" for the sole

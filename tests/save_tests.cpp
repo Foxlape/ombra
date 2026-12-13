@@ -12,6 +12,8 @@
 #include "support/test_env.h"
 
 #include "ombra/audio_tracks.h"
+#include "ombra/last_resort.h"
+#include "ombra/paths.h"
 #include "ombra/reconfig.h"
 #include "ombra/ring.h"
 #include "ombra/save.h"
@@ -257,6 +259,28 @@ TEST_CASE("save: an app's toast always names the app, the detail only while the 
 }
 
 TEST_CASE("save: a recording's toast names its length, in hours past one") {
+    // A last-resort folder crosses the mapping, and the card names it.
+    SaveToastInfo elsewhere;
+    ToastText text;
+    CHECK_FALSE(LastResortText(L"save_elsewhere", ToastLastResort(elsewhere), &text));  // the usual fallback
+    SetToastLastResort(elsewhere, {L"D:\\Ombra", FolderRefusal::kBlocked});
+    REQUIRE(LastResortText(L"save_elsewhere", ToastLastResort(elsewhere), &text));
+    CHECK(text.title == L"Clip saved to D:\\Ombra");
+    CHECK(text.detail == L"Output folder blocked");
+    FolderCheck check;
+    check.refusal = "no_folder";
+    check.error = ERROR_ACCESS_DENIED;
+    CHECK(RefusalOf(check) == FolderRefusal::kBlocked);
+    check.error = ERROR_PATH_NOT_FOUND;
+    CHECK(RefusalOf(check) == FolderRefusal::kMissing);
+    check.error = ERROR_WRITE_PROTECT;
+    CHECK(RefusalOf(check) == FolderRefusal::kReadOnly);
+    SetToastLastResort(elsewhere, {L"D:\\Ombra", FolderRefusal::kFull});
+    REQUIRE(LastResortText(L"record_saved", ToastLastResort(elsewhere), &text));
+    CHECK(text.title == L"Recording saved to D:\\Ombra");
+    CHECK(text.detail == L"Output folder full");
+    CHECK_FALSE(LastResortText(L"record_write_failed", ToastLastResort(elsewhere), &text));
+
     CHECK(RecordingSavedText(0).detail.empty());
     CHECK(RecordingSavedText(0).title == L"Recording saved");
     CHECK(RecordingSavedText(725).detail == L"12 min 5 s");
@@ -1037,6 +1061,48 @@ TEST_CASE("save: an output folder that can't take the clip writes it to the fall
     CheckDecodesCleanly(result.monitors[0].path);
     // The probe leaves nothing beside the clip.
     CHECK(GetFileAttributesW((result.monitors[0].path + L".probe").c_str()) == INVALID_FILE_ATTRIBUTES);
+}
+
+TEST_CASE("save: a last-resort folder takes the clip only when the output folder and the fallback refuse it") {
+    SaveRig rig(L"last-resort");
+    FeedRecent(rig);
+    rig.ctx.out_path = L"out\\ombra.mp4";
+    rig.ctx.output_root = UnreachableRoot(L"save-last-blocker");
+    const std::string blocked = UnreachableRoot(L"save-last-blocker2");
+    const std::wstring blocked_dir(blocked.begin(), blocked.end());
+    const std::wstring last = TestOutputPath(L"save\\last-resort-root");
+    // The tests share one OMBRA_HOME: a folder left remembered is one more the Clips screen lists.
+    struct Forget {
+        static void Now() { DeleteFileW((Instance().data_dir + L"\\last_resort_folders.txt").c_str()); }
+        Forget() { Now(); }
+        ~Forget() { Now(); }
+    } forget;
+    int asked = 0;
+    rig.ctx.last_resorts = [&](uint64_t bytes) {
+        ++asked;
+        CHECK(bytes > 0);
+        return std::vector<std::wstring>{blocked_dir, last};
+    };
+
+    SUBCASE("the fallback takes it: no drive is looked at") {
+        rig.ctx.fallback_root = TestOutputPath(L"save\\last-resort-unused");
+        const auto result = SaveReplay({&rig.ctx}).get();
+        REQUIRE(result.outcome == SaveOutcome::kSaved);
+        CHECK(asked == 0);
+        CHECK(result.monitors[0].last_resort.folder.empty());
+    }
+    SUBCASE("both refuse: the first drive that takes it, remembered for the Clips screen") {
+        rig.ctx.fallback_root = blocked_dir;
+        const auto result = SaveReplay({&rig.ctx}).get();
+        REQUIRE(result.outcome == SaveOutcome::kSaved);
+        CHECK(result.monitors[0].fell_back);
+        CHECK(result.monitors[0].last_resort.folder == last);
+        CHECK(result.monitors[0].path.rfind(last + L"\\", 0) == 0);
+        CheckDecodesCleanly(result.monitors[0].path);
+        RememberLastResortDir(last);  // twice is once
+        const std::vector<std::wstring> used = UsedLastResortDirs();
+        CHECK(std::count(used.begin(), used.end(), last) == 1);
+    }
 }
 
 TEST_CASE("save: a reachable output folder doesn't fall back") {

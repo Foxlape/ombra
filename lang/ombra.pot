@@ -214,6 +214,37 @@ msgstr[1] ""
 msgid "Last {0}"
 msgstr ""
 
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra/save_toast.h
+msgid "Clip saved to {0}"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra/save_toast.h
+msgid "Screenshot saved to {0}"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra/save_toast.h
+msgid "Recording saved to {0}"
+msgstr ""
+
+#: src/ombra/save_toast.h
+msgid "Output folder blocked"
+msgstr ""
+
+#: src/ombra/save_toast.h
+msgid "Output folder full"
+msgstr ""
+
+#: src/ombra/save_toast.h
+msgid "Output folder not found"
+msgstr ""
+
+#: src/ombra/save_toast.h
+msgid "Output drive is read-only"
+msgstr ""
+
 #: src/ombra/tray.cpp
 msgid "Logs saved"
 msgstr ""

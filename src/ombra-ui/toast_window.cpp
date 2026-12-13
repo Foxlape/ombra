@@ -192,6 +192,14 @@ bool LookupToastInfo(const std::wstring& event, ToastInfo* out) {
     return false;
 }
 
+// A file that went to a last-resort folder: the card says where, as a warning whatever its event.
+void ShowLastResort(ToastInfo* info, const std::wstring& event, const ombra::LastResort& last_resort) {
+    if (!ombra::LastResortText(event, last_resort, &info->text)) return;
+    info->icon  = IconType::Alert;
+    info->tone  = ToastTone::Warning;
+    info->brand = false;
+}
+
 // Copied from overlay_window.cpp's anonymous-namespace SaveBgraToPng --
 // see toast_window.h's header comment on why this is a copy rather than a shared extraction.
 bool SaveBgraToPng(IWICImagingFactory* wic, int width, int height, const uint8_t* bgra_data,
@@ -312,6 +320,7 @@ public:
                 info_seconds = saved->seconds;
                 info_count   = saved->clips;
                 info_reason  = ombra::ToastReason(*saved);
+                last_resort  = ombra::ToastLastResort(*saved);
                 UnmapViewOfFile(view);
             }
         }
@@ -320,6 +329,7 @@ public:
     float info_seconds = 0;  // the length a one-shot toast's mapping names (a recording's); 0: none
     uint32_t info_count = 0;  // and how many files it covers (recovered recordings)
     std::wstring info_reason;  // an add-on's failure in its own words; empty: none
+    ombra::LastResort last_resort;  // where a one-shot toast's file went if its usual folders refused it
     std::wstring note;         // what the card wraps under its lines (ToastCard::note)
     bool IsPending() const { return pending_; }
     void SetCompact(bool compact) { compact_ = compact; }
@@ -876,9 +886,11 @@ bool ToastWindow::PollSaveResult() {
     if (!event) return false;
     LookupToastInfo(event, &info);
     if (sound_cfg_) sound_event_ = event;
-    if (r == WAIT_OBJECT_0 && info_) {
+    if ((r == WAIT_OBJECT_0 || r == WAIT_OBJECT_0 + 4) && info_) {
         if (const void* view = MapViewOfFile(info_, FILE_MAP_READ, 0, 0, sizeof(ombra::SaveToastInfo))) {
-            info.text = ombra::SavedToastText(*static_cast<const ombra::SaveToastInfo*>(view));
+            const auto& saved = *static_cast<const ombra::SaveToastInfo*>(view);
+            if (r == WAIT_OBJECT_0) info.text = ombra::SavedToastText(saved);
+            else ShowLastResort(&info, event, ombra::ToastLastResort(saved));
             UnmapViewOfFile(view);
         }
     }
@@ -1052,6 +1064,7 @@ int RunToast(const std::wstring& event, std::vector<HANDLE> save_waits, HANDLE s
     if (event == L"record_saved") toast.info.text = ombra::RecordingSavedText(toast.info_seconds);
     if (event == L"record_recovered")
         toast.info.text = ombra::RecordingRecoveredText(toast.info_seconds, toast.info_count);
+    ShowLastResort(&toast.info, event, toast.last_resort);
     // The add-on's own sentence, under its name (the card's app), never in place of it.
     if (event == L"addon_failed" && !toast.info_reason.empty()) {
         toast.info.text.detail.clear();
@@ -1115,7 +1128,7 @@ int RunToast(const std::wstring& event, std::vector<HANDLE> save_waits, HANDLE s
 
 int RunToastTest(const std::wstring& out_png_path, const std::wstring& event, bool compact, double seconds, bool alpha,
                  float scale, const std::wstring& app, uint32_t clips, const std::wstring& title,
-                 const std::wstring& game, float bar_fill, const std::wstring& reason) {
+                 const std::wstring& game, float bar_fill, const std::wstring& reason, const std::wstring& detail) {
     ToastInfo info{};
     if (!LookupToastInfo(event, &info)) {
         ombra::Log::Error("RunToastTest: unrecognized event \"%ls\"", event.c_str());
@@ -1134,8 +1147,9 @@ int RunToastTest(const std::wstring& out_png_path, const std::wstring& event, bo
     if (event == L"record_recovered") info.text = ombra::RecordingRecoveredText(seconds, clips);
     if (event == L"addon_failed" && !reason.empty()) info.text.detail.clear();  // as RunToast
     if (!title.empty()) info.text.title = title;
+    if (!detail.empty()) info.text.detail = detail;
     ToastWindow toast;
-    if (event == L"addon_failed") toast.note = reason;
+    toast.note = reason;
     toast.info = info;
     toast.app = app;
     toast.SetCompact(compact);

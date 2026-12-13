@@ -76,6 +76,7 @@ public:
         SaveOutcome  outcome = SaveOutcome::kFailed;
         std::wstring path;
         bool         fell_back = false;
+        LastResort   last_resort;
         double       seconds   = 0;
         ClipEnd      end       = ClipEnd::kStopped;
     };

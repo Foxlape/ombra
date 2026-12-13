@@ -1159,7 +1159,7 @@ int RunUi() {
     }
     if (argv && argc > 1 && std::wstring(argv[1]) == L"--toasttest") {
         const std::wstring out_png = (argc > 2) ? argv[2] : L"out\\ombra_toast_test.png";
-        // --toasttest [PNG] [EVENT] [card|compact] [SECONDS] [alpha|opaque] [SCALE] [APP] [CLIPS] [TITLE] [GAME] [BAR] [REASON]
+        // --toasttest [PNG] [EVENT] [card|compact] [SECONDS] [alpha|opaque] [SCALE] [APP] [CLIPS] [TITLE] [GAME] [BAR] [REASON] [DETAIL]
         // BAR: the time bar's part left, 0..1 (default 0.6, a still from mid-hold).
         const std::wstring event = (argc > 3) ? argv[3] : L"save_ok";
         const bool compact = argc > 4 && std::wstring(argv[4]) == L"compact";
@@ -1172,7 +1172,9 @@ int RunUi() {
         const std::wstring game = argc > 11 ? argv[11] : L"";
         const float bar = argc > 12 ? static_cast<float>(_wtof(argv[12])) : 0.6f;
         const std::wstring reason = argc > 13 ? argv[13] : L"";
-        const int rc = ombra_ui::RunToastTest(out_png, event, compact, seconds, alpha, scale, app, clips, title, game, bar, reason);
+        const std::wstring detail = argc > 14 ? argv[14] : L"";
+        const int rc = ombra_ui::RunToastTest(out_png, event, compact, seconds, alpha, scale, app, clips, title, game, bar, reason,
+                                              detail);
         LocalFree(argv);
         return rc;
     }

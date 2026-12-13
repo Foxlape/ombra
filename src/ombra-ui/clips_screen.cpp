@@ -7,6 +7,7 @@
 #include "ombra/clip_file.h"
 #include "ombra/clip_ops.h"
 #include "ombra/i18n.h"
+#include "ombra/last_resort.h"
 #include "ombra/log.h"
 #include "ombra/paths.h"
 #include "ombra/util.h"
@@ -647,13 +648,26 @@ void ClipsScreen::WaitForWrites(DWORD timeout_ms) {
     while (writes_->load() > 0 && GetTickCount64() < until) Sleep(20);
 }
 
+namespace {
+// The folders whose clips are listed: the output folder, then those a save goes to when it can't
+// take one (a missing drive, a full disk; save.cpp PickClipPath).
+std::vector<std::wstring> ListedRoots(const std::wstring& root) {
+    std::vector<std::wstring> roots{root};
+    const auto add = [&roots](const std::wstring& dir) {
+        if (!dir.empty() && std::none_of(roots.begin(), roots.end(),
+                                         [&](const std::wstring& r) { return _wcsicmp(r.c_str(), dir.c_str()) == 0; }))
+            roots.push_back(dir);
+    };
+    add(ombra::FallbackClipsDir());
+    for (const std::wstring& dir : ombra::UsedLastResortDirs()) add(dir);
+    return roots;
+}
+}  // namespace
+
 void ClipsScreen::LoadList() {
     const uint64_t gen = ++generation_;
     loading_ = true;
-    // The fallback folder too: a clip saved there when output.root's drive was missing (save.cpp).
-    std::vector<std::wstring> roots{root_};
-    const std::wstring fallback = ombra::FallbackClipsDir();
-    if (!fallback.empty() && _wcsicmp(fallback.c_str(), root_.c_str()) != 0) roots.push_back(fallback);
+    const std::vector<std::wstring> roots = ListedRoots(root_);
     host_->RunAsync([this, gen, roots, post = host_->UiPoster()] {
         std::vector<ClipEntry> found;
         namespace fs = std::filesystem;
@@ -1412,7 +1426,7 @@ void ClipsScreen::RenameClip(const std::wstring& path, const std::wstring& name)
     c.path = target;
     // At the top of a listed folder (any spelling of it), the game comes from the name.
     const std::filesystem::path parent = std::filesystem::path(target).parent_path();
-    for (const std::wstring& root : {root_, ombra::FallbackClipsDir()}) {
+    for (const std::wstring& root : ListedRoots(root_)) {
         std::error_code ec;
         if (!root.empty() && std::filesystem::equivalent(parent, root, ec)) {
             c.game = GameOf(target, parent);

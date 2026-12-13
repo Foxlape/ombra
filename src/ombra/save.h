@@ -2,6 +2,7 @@
 // build the audio tracks (grouping/mixing by group_id, gain, optional full-mix track), and mux.
 #pragma once
 
+#include "ombra/last_resort.h"
 #include "ombra/reconfig.h"
 #include "ombra/util.h"
 
@@ -53,19 +54,22 @@ std::wstring ClipTitleForName(const std::wstring& title);
 // ctx->out_path when a test set one), never over an existing file or a name another save or clip
 // holds (`reservation`, until the destination is destroyed). `group_folder_name` as for DoSave;
 // `title`, when non-empty, ends a single file's name. When output.root can't take `room_needed`
-// bytes, ctx->fallback_root (`fell_back`). Empty path: neither can (logged under `log_tag`).
+// bytes, ctx->fallback_root, then ctx->last_resorts (`fell_back` for both). Empty path: none can
+// (logged under `log_tag`).
 struct ClipDestination {
     std::wstring          path;
     bool                  fell_back = false;
+    LastResort            last_resort;
     std::shared_ptr<void> reservation;
-    // When no folder takes the clip (`path` empty): why each refused (`fallback` keeps an empty
+    // When output.root and the fallback both refused: why each did (`fallback` keeps an empty
     // refusal when there was none to try, `fallback_is_main` when that is because it is the folder
     // that just refused) and what the clip needed.
     FolderCheck main, fallback;
     bool        fallback_is_main = false;
     uint64_t    needed_bytes = 0;
 };
-// The error report for a clip, save or recording no folder takes, with `dest`'s reasons as context.
+// The error report for a clip, save or recording that output.root and the fallback both refused,
+// with `dest`'s reasons as context.
 void ReportNoRoom(const ClipDestination& dest, const char* code, const char* detail);
 // Moves `full` (ending in `ext`) to the first name neither on disk nor held by another save, clip
 // or recording (`_001` on), and holds it until the returned token is destroyed.
@@ -76,17 +80,18 @@ ClipDestination PickClipPath(SaveContext* ctx, int64_t t_end, const std::wstring
 // `group_folder_name`, when non-null, names the subfolder a multi-monitor SaveReplay action
 // writes each monitor's file into. Clears ctx->save_in_flight on every
 // return path and records a telemetry event. Never dies on I/O. `fell_back`: the clip was written to
-// ctx->fallback_root because output_root couldn't take it (still kSaved).
+// ctx->fallback_root or a last-resort folder because output_root couldn't take it (still kSaved).
 // `clip_seconds`: the saved clip's length (first to last video tick), 0 unless kSaved.
 SaveOutcome DoSave(SaveContext* ctx, int64_t t_end, const std::wstring* group_folder_name = nullptr,
                    std::wstring* saved_path = nullptr, bool* fell_back = nullptr,
-                   double* clip_seconds = nullptr);
+                   double* clip_seconds = nullptr, LastResort* last_resort = nullptr);
 
 struct ReplaySaveResult {
     SaveOutcome outcome = SaveOutcome::kBusy;
     std::wstring path;
     bool fell_back = false;
     double seconds = 0;  // the clip's length when kSaved: shorter than the buffer after a recent save
+    LastResort last_resort;
 };
 struct ReplaySaveResults {
     SaveOutcome outcome;
@@ -94,7 +99,7 @@ struct ReplaySaveResults {
     std::wstring game;  // the game's folder name when the save started, as its files are named; empty off one
 };
 // The whole action's result, once: `outcome` folds the monitors (any failed or busy one makes it
-// kFailed); a monitor's `fell_back` means its clip went to the fallback folder, not output.root.
+// kFailed); a monitor's `fell_back` means its clip went to another folder than output.root.
 using SaveFeedback = std::function<void(const ReplaySaveResults&)>;
 using StartSaveFeedback = std::function<SaveFeedback()>;
 
