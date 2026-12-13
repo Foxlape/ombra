@@ -344,11 +344,13 @@ private:
     // before anything is closed: a Close that crashes on a dead device must not take the reason
     // down with it.
     // Why the torn-down generation stopped: `code` is a stable token for error reports (encoder.h
-    // FaultCode), `capture` says the capture side failed rather than the encoder.
+    // FaultCode), `capture` says the capture side failed rather than the encoder. `backend` is the
+    // encoder it ran on: a rebuild may already be trying another by the time it's reported.
     struct FaultInfo {
-        std::string reason;
-        std::string code;
-        bool        capture = false;
+        std::string    reason;
+        std::string    code;
+        bool           capture = false;
+        EncoderBackend backend = EncoderBackend::Nvenc;
     };
     void TeardownGeneration(FaultInfo* out_fault = nullptr,
                             const std::function<void(const FaultInfo&)>& on_fault = {});

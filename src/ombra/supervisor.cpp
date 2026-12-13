@@ -709,6 +709,7 @@ void PipelineSupervisor::TeardownGeneration(FaultInfo* out_fault,
             out_fault->code   = encoder->FaultCode();
         }
         if (out_fault->code.empty()) out_fault->code = "unknown";
+        out_fault->backend = CurrentEncodeAdapter().backend;
         if (on_fault) on_fault(*out_fault);
     }
     const uint32_t leaked_before = EncodersLeaked();
@@ -809,9 +810,10 @@ bool PipelineSupervisor::RebuildWithBackoff(int attempt, int& backoff_index) {
             // Grouped by what started it: "down:device_removed" and an AMF timeout's outage are
             // different issues.
             const bool encoder_fault = !cause.code.empty() && !cause.capture;
+            const EncoderBackend backend = cause.code.empty() ? CurrentEncodeAdapter().backend : cause.backend;
             crash_upload::ReportError(encoder_fault ? crash_upload::ErrorKind::Encoder : crash_upload::ErrorKind::Capture,
                                       cause.code.empty() ? std::string("rebuilds_failing") : "down:" + cause.code,
-                                      BackendName(CurrentEncodeAdapter().backend), "recording down, rebuilds failing",
+                                      BackendName(backend), "recording down, rebuilds failing",
                                       std::nullopt, {{"down_seconds", std::to_string(down_seconds())}});
         }
         // A display wait is told apart from a fault by DXGI showing no output for the monitor. If
@@ -1182,7 +1184,7 @@ void PipelineSupervisor::WatchdogLoop() {
             const int times = ++faults_today_[fault.code];
             if (times == kRecurringFaultReport) {
                 crash_upload::ReportError(fault.capture ? crash_upload::ErrorKind::Capture : crash_upload::ErrorKind::Encoder,
-                                          fault.code, BackendName(CurrentEncodeAdapter().backend),
+                                          fault.code, BackendName(fault.backend),
                                           "pipeline fault keeps recurring", std::nullopt,
                                           {{"faults_today", std::to_string(times)}});
             }
