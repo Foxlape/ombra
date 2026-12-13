@@ -59,8 +59,10 @@ struct ClipDestination {
     bool                  fell_back = false;
     std::shared_ptr<void> reservation;
     // When no folder takes the clip (`path` empty): why each refused (`fallback` keeps an empty
-    // refusal when there was none to try) and what the clip needed.
+    // refusal when there was none to try, `fallback_is_main` when that is because it is the folder
+    // that just refused) and what the clip needed.
     FolderCheck main, fallback;
+    bool        fallback_is_main = false;
     uint64_t    needed_bytes = 0;
 };
 // The error report for a clip, save or recording no folder takes, with `dest`'s reasons as context.

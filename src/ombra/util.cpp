@@ -89,7 +89,8 @@ size_t FirstCreatableDirOffset(const std::wstring& dir) {
     return dir.find_first_of(L"\\/", server_end + 1);
 }
 
-bool EnsureParentDir(const std::wstring& path) {
+bool EnsureParentDir(const std::wstring& path, DWORD* error) {
+    if (error) *error = 0;
     const size_t slash = path.find_last_of(L"\\/");
     if (slash == std::wstring::npos) return true;
     const std::wstring dir = path.substr(0, slash);
@@ -100,10 +101,15 @@ bool EnsureParentDir(const std::wstring& path) {
     while (true) {
         pos = dir.find_first_of(L"\\/", pos + 1);
         const std::wstring prefix = (pos == std::wstring::npos) ? dir : dir.substr(0, pos);
-        if (!prefix.empty() && !CreateDirectoryW(prefix.c_str(), nullptr) &&
-            GetLastError() != ERROR_ALREADY_EXISTS) {
-            Log::Warn("could not create output directory for \"%ls\"", path.c_str());
-            return false;
+        if (!prefix.empty() && !CreateDirectoryW(prefix.c_str(), nullptr)) {
+            const DWORD why = GetLastError();
+            // A folder that is already there will do, whatever refused the attempt to create it.
+            const DWORD attributes = why == ERROR_ALREADY_EXISTS ? FILE_ATTRIBUTE_DIRECTORY : GetFileAttributesW(prefix.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                Log::Warn("could not create output directory for \"%ls\" (error %lu)", path.c_str(), why);
+                if (error) *error = why;
+                return false;
+            }
         }
         if (pos == std::wstring::npos) break;
     }
@@ -118,11 +124,13 @@ FolderCheck CheckFolder(const std::wstring& path, uint64_t bytes) {
         check.refusal = why;
         return check;
     };
-    if (!EnsureParentDir(path)) return refuse("no_folder");
+    if (!EnsureParentDir(path, &check.error)) return refuse("no_folder");
     const std::wstring folder = path.substr(0, path.find_last_of(L"\\/") + 1);
     ULARGE_INTEGER free_now{};
-    if (!GetDiskFreeSpaceExW(folder.empty() ? L"." : folder.c_str(), &free_now, nullptr, nullptr))
+    if (!GetDiskFreeSpaceExW(folder.empty() ? L"." : folder.c_str(), &free_now, nullptr, nullptr)) {
+        check.error = GetLastError();
         return refuse("no_volume");
+    }
     check.free_bytes = free_now.QuadPart;
     if (free_now.QuadPart < bytes) return refuse("full");
     HANDLE probe = CreateFileW((path + L".probe").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,

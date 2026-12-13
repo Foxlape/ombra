@@ -1013,6 +1013,8 @@ TEST_CASE("CheckFolder: says why a folder can't take a file, with the room it ha
     CHECK(full.free_bytes != UINT64_MAX);  // read before refusing
     const FolderCheck missing = CheckFolder(std::wstring(dead_root.begin(), dead_root.end()) + L"\\clip.mp4", 1024);
     CHECK(missing.refusal == "no_folder");
+    CHECK(missing.error == ERROR_PATH_NOT_FOUND);  // the reason reaches the log and the report
+    CHECK(full.error == 0);
     CHECK(missing.free_bytes == UINT64_MAX);  // unknown, never a 0 that reads as a full disk
 }
 
