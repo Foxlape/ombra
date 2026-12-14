@@ -4,6 +4,7 @@
 #include "ombra/capturebench.h"
 #include "ombra/log.h"
 #include "ombra/protocol.h"
+#include "ombra/telemetry.h"
 #include "ombra/util.h"
 #include "ombra/window_target.h"
 
@@ -388,15 +389,21 @@ void BufferController::WorkerLoop() {
         const bool poll = NeedsWindowPoll(s.mode, s.target) || arm_.leaving || game_gpu_pending_;
 
         HWND foreground = nullptr;
+        bool woken = true;
         {
             std::unique_lock<std::mutex> lock(queue_mutex_);
             const auto ready = [&] { return dirty_ || !running_.load(std::memory_order_acquire); };
-            if (poll) queue_cv_.wait_for(lock, kPollInterval, ready);
-            else      queue_cv_.wait(lock, ready);
+            if (poll || watch_exclusive_) woken = queue_cv_.wait_for(lock, kPollInterval, ready);
+            else                          queue_cv_.wait(lock, ready);
             if (!running_.load(std::memory_order_acquire)) return;
             foreground          = pending_foreground_;
             pending_foreground_ = nullptr;
             dirty_              = false;
+        }
+        // Always + displays polls only for exclusive fullscreen: one system call, unless there is some.
+        if (!poll && !woken && exclusive_.pid == 0 && !exclusive_probe_ && !AnyDisplayOwnedExclusively()) {
+            exclusive_ = {};
+            continue;
         }
         {
             std::lock_guard<std::mutex> lock(settings_mutex_);
@@ -465,6 +472,7 @@ void BufferController::Evaluate(const Settings& s) {
     in.recording     = recordings_.load(std::memory_order_acquire) > 0;
 
     const WindowCandidate* game = nullptr;
+    const WindowCandidate* subject = nullptr;  // the game, or One window's program
     std::vector<WindowCandidate> windows;
     // Always + displays looks too, not to arm but to name the game: {game}, per-game folders and
     // game_only audio read it. It has no poll, so this runs on a foreground change (a game opening or
@@ -474,9 +482,10 @@ void BufferController::Evaluate(const Settings& s) {
         if (in.window_target) {
             WindowTarget t;
             t.match = WideFromUtf8(s.target_window);
-            in.target_present = !t.Empty() && std::any_of(windows.begin(), windows.end(), [&](const WindowCandidate& w) {
-                return WindowMatchesTarget(t, w);
-            });
+            const uint64_t recorded = supervisors_.empty() ? 0 : supervisors_.front()->RecordedWindowId();
+            const int pick = t.Empty() ? -1 : ChooseTargetWindow(t, windows, recorded);
+            if (pick >= 0) subject = &windows[static_cast<size_t>(pick)];
+            in.target_present = subject != nullptr;
         } else {
             if (games_) games_->RescanIfOlderThan(kGameRescanAge);  // a game installed while running
             WindowTarget t;
@@ -492,11 +501,12 @@ void BufferController::Evaluate(const Settings& s) {
                 }))
                 current = 0;
             const int pick = ChooseTargetWindow(t, windows, current);
-            if (pick >= 0) game = &windows[static_cast<size_t>(pick)];
+            if (pick >= 0) subject = game = &windows[static_cast<size_t>(pick)];
             in.target_present = game != nullptr;
         }
     }
     UpdateGameGpu(game);  // before arming, so the first build already records on the game's GPU
+    UpdateExclusive(subject);
 
     const bool was   = arm_.armed;
     const bool was_leaving = arm_.leaving;
@@ -615,6 +625,37 @@ void BufferController::UpdateGameGpu(const WindowCandidate* game) {
     game_gpu_pending_ = pid && !game_gpu_ && game_gpu_tries_ < kTries;
     if (changed)
         for (PipelineSupervisor* sup : supervisors_) sup->SetGameGpu(game_gpu_);
+}
+
+void BufferController::UpdateExclusive(const WindowCandidate* subject) {
+    watch_exclusive_ = subject != nullptr;
+    DWORD pid = 0;
+    if (subject) GetWindowThreadProcessId(reinterpret_cast<HWND>(subject->id), &pid);
+    const bool exclusive = subject && !subject->minimized &&
+                           (exclusive_probe_ ? exclusive_probe_(subject->id) : OwnsDisplayExclusively(subject->id));
+    const DWORD before = exclusive_.pid;
+    const DWORD now    = StepExclusive(exclusive_, pid, exclusive, subject && subject->minimized);
+    if (now == before) return;
+
+    std::optional<ExclusiveGame> found;
+    if (now != 0) {
+        found = ExclusiveGame{now, ResolveGameName(subject->image_path), subject->image_path,
+                              ReadFullscreenFlag(subject->image_path)};
+        const char* flag = FullscreenFlagName(found->flag);
+        Log::WarnW(L"exclusive fullscreen  \"%s\" can't be recorded in this mode  flag=%hs  %s", found->name.c_str(),
+                   flag, found->exe_path.c_str());
+        if (Telemetry::Enabled()) Telemetry::Event("exclusive_fullscreen", "on=1 flag=%s", flag);
+    } else {
+        Log::Info("exclusive fullscreen  over");
+        if (Telemetry::Enabled()) Telemetry::Event("exclusive_fullscreen", "on=0");
+    }
+    std::lock_guard<std::mutex> lock(folder_mutex_);
+    exclusive_game_ = std::move(found);
+}
+
+std::optional<BufferController::ExclusiveGame> BufferController::CurrentExclusiveGame() const {
+    std::lock_guard<std::mutex> lock(folder_mutex_);
+    return exclusive_game_;
 }
 
 std::wstring BufferController::CurrentGameFolder() const {

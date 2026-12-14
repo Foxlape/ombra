@@ -136,6 +136,7 @@ add_library(ombra_core STATIC
     src/ombra/frame_scaler.cpp
     ${OMBRA_SHADER_HEADERS}
     src/ombra/supervisor.cpp
+    src/ombra/fullscreen.cpp
     src/ombra/controller.cpp
     src/ombra/hotkeys.cpp
     src/ombra/hotkey_spec.cpp
@@ -325,6 +326,7 @@ add_executable(ombra-tests
     tests/audio_hw_tests.cpp
     tests/capture_gpu_tests.cpp
     tests/window_target_tests.cpp
+    tests/fullscreen_tests.cpp
     tests/games_tests.cpp
     tests/ui_tests.cpp
     tests/color_tests.cpp

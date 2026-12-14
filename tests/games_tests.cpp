@@ -613,6 +613,50 @@ TEST_CASE("Always + displays still names the game it's recording") {
     DestroyWindow(hwnd);
 }
 
+// Displays and One window find no game to arm for, so each needs its own way to the exclusive check.
+TEST_CASE("a game in exclusive fullscreen is reported for every target, and still while minimized") {
+    const std::wstring exe = L"C:\\Games\\Renderer\\renderer.exe";
+    GameLibrary lib(LauncherRoots{}, L"");
+    lib.SetDecisions({Entry(L"Renderer", exe.c_str(), true)});
+    HWND hwnd = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    REQUIRE(hwnd);
+    for (const char* target : {"monitor", "game", "window"}) {
+        CAPTURE(target);
+        std::atomic<bool> exclusive{true}, minimized{false};
+        std::atomic<int>  looks{0};
+        BufferController controller("desktop", target, "renderer.exe", {}, &lib);
+        controller.SetWindowSnapshotForTest([&] {
+            ++looks;
+            WindowCandidate w;
+            w.id         = reinterpret_cast<uint64_t>(hwnd);
+            w.image_path = exe;
+            w.foreground = !minimized;
+            w.minimized  = minimized;
+            return std::vector<WindowCandidate>{w};
+        });
+        controller.SetExclusiveProbeForTest([&](uint64_t) { return exclusive.load(); });
+        const auto wait = [&](bool want) {
+            for (int i = 0; i < 500 && controller.CurrentExclusiveGame().has_value() != want; ++i) Sleep(10);
+            return controller.CurrentExclusiveGame().has_value() == want;
+        };
+        controller.Start();
+        REQUIRE(wait(true));
+        CHECK(controller.CurrentExclusiveGame()->pid == GetCurrentProcessId());
+        CHECK(controller.CurrentExclusiveGame()->exe_path == exe);
+        CHECK(controller.CurrentExclusiveGame()->flag == FullscreenFlag::None);
+        minimized = true;  // what opening the overlay does
+        exclusive = false;
+        const int from = looks;  // the 4th look starts after 2 whole passes that saw it minimized
+        for (int i = 0; i < 1000 && looks < from + 4; ++i) Sleep(10);
+        REQUIRE(looks >= from + 4);
+        CHECK(controller.CurrentExclusiveGame().has_value());
+        minimized = false;
+        CHECK(wait(false));
+        controller.Stop();
+    }
+    DestroyWindow(hwnd);
+}
+
 TEST_CASE("arm rule: every display off stops recording after the settle, and coming back is immediate") {
     ArmInputs off = Inputs(true, false, false, false);
     off.display_off = true;

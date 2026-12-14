@@ -215,6 +215,9 @@
 //   get_status      -> {}
 //                   <- {"enabled":bool (the Instant Replay switch), "armed":bool (recording now),
 //                       "mode":"desktop"|"game", "target":"monitor"|"game"|"window", "current_game":string|null,
+//                       "exclusive_fullscreen":{"game", "exe", "flag":"none"|"user"|"machine" (who
+//                       ticked "Disable fullscreen optimizations" when the game was seen), "fixed":bool
+//                       (unticked since: the game needs a restart)}|null (no game in that mode),
 //                       "buffer_seconds":number, "last_save_path":string|null,
 //                       "last_save_time_qpc":number|null, "rss_ws_mb":number, "rss_private_mb":number,
 //                       "gpu_topology":"T1".."T6"|"Unknown", "gpu_topology_desc":string,

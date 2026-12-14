@@ -27,6 +27,7 @@
 // runs on the worker thread.
 #pragma once
 
+#include "ombra/fullscreen.h"
 #include "ombra/game_library.h"
 #include "ombra/gputopo.h"
 #include "ombra/gpuwatch.h"
@@ -169,6 +170,18 @@ public:
     // The game's PID while armed for it, else 0 (audio "game_only" captures this process).
     DWORD CurrentGamePid() const;
 
+    // The game (or One window's program) running in exclusive fullscreen, where capture gets the
+    // desktop or nothing. Kept while it is minimized, so the overlay can tell the user.
+    struct ExclusiveGame {
+        DWORD          pid = 0;
+        std::wstring   name;
+        std::wstring   exe_path;
+        FullscreenFlag flag = FullscreenFlag::None;  // when it was first seen; unticking it later doesn't change it
+    };
+    std::optional<ExclusiveGame> CurrentExclusiveGame() const;
+    // Test seam: stands in for OwnsDisplayExclusively. Set before Start.
+    void SetExclusiveProbeForTest(std::function<bool(uint64_t window)> probe) { exclusive_probe_ = std::move(probe); }
+
 private:
     struct Settings {
         std::string mode;
@@ -189,6 +202,7 @@ private:
     void ChangeRecordings(int delta);
     std::wstring ResolveGameName(const std::wstring& exe_path);
     void UpdateGameGpu(const WindowCandidate* game);
+    void UpdateExclusive(const WindowCandidate* subject);
     double ComputeGameConfidence(DWORD pid, bool covers_monitor) const;
 
     std::vector<PipelineSupervisor*> supervisors_;
@@ -235,10 +249,14 @@ private:
     int                    game_gpu_tries_  = 0;
     std::optional<LUID>    game_gpu_;
     bool                   game_gpu_pending_ = false;
+    std::function<bool(uint64_t)> exclusive_probe_;  // SetExclusiveProbeForTest
+    ExclusiveState         exclusive_;
+    bool                   watch_exclusive_ = false;  // a game is open: look every poll
 
     mutable std::mutex folder_mutex_;
     std::wstring       folder_snapshot_;
     DWORD              pid_snapshot_ = 0;
+    std::optional<ExclusiveGame> exclusive_game_;
     void Publish(const std::wstring& folder, DWORD pid);
 };
 

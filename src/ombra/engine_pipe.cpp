@@ -1335,6 +1335,17 @@ JsonValue PipeRequest::OnGetStatus() {
     resp.Set("mode", JsonValue::MakeStr(cfg.capture_mode));
     resp.Set("target", JsonValue::MakeStr(cfg.capture_target));
     resp.Set("current_game", game.empty() ? JsonValue{} : JsonValue::MakeStr(NarrowUtf8(game)));
+    JsonValue exclusive = JsonValue{};
+    if (const auto g = controller.CurrentExclusiveGame()) {
+        exclusive = JsonValue::MakeObject();
+        exclusive.Set("game", JsonValue::MakeStr(NarrowUtf8(g->name)));
+        exclusive.Set("exe", JsonValue::MakeStr(NarrowUtf8(g->exe_path)));
+        exclusive.Set("flag", JsonValue::MakeStr(FullscreenFlagName(g->flag)));
+        // Read again: the box may have been unticked since, here or in Windows.
+        exclusive.Set("fixed", JsonValue::MakeBool(g->flag != FullscreenFlag::None &&
+                                                   ReadFullscreenFlag(g->exe_path) == FullscreenFlag::None));
+    }
+    resp.Set("exclusive_fullscreen", std::move(exclusive));
     resp.Set("buffer_seconds", JsonValue::MakeNum(cfg.buffer_seconds));
     // Recording now: the user's own (`my_recording`, null when none) and every app's.
     JsonValue mine = JsonValue{};
