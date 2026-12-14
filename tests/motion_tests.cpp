@@ -17,21 +17,20 @@ struct MotionOn {
         g_now = 1000.0;
         motion::SetClockForTest(TestClock);
         motion::SetForcedOff(false);
-        if (!motion::Enabled()) skip = true;
+        motion::SetForcedOn(true);
         motion::TakeRunning();
     }
     ~MotionOn() {
         motion::SetClockForTest(nullptr);
         motion::SetForcedOff(false);
+        motion::SetForcedOn(false);
     }
-    bool skip = false;
 };
 
 }  // namespace
 
 TEST_CASE("motion: a fade runs for its duration, then rests and asks for no frames") {
     MotionOn m;
-    if (m.skip) { MESSAGE("Animation effects are off in Windows: nothing to time"); return; }
     Fade f;
     CHECK(f.Track(false, kFadeMs) == 0.0f);  // first read: the state as it is, no fade in
     CHECK_FALSE(motion::TakeRunning());
@@ -49,7 +48,6 @@ TEST_CASE("motion: a fade runs for its duration, then rests and asks for no fram
 
 TEST_CASE("motion: a reversal starts from where the fade is and takes the time left") {
     MotionOn m;
-    if (m.skip) return;
     Fade f;
     f.Track(false, kFadeMs);
     f.Track(true, kFadeMs);
@@ -76,7 +74,6 @@ TEST_CASE("motion: off, every fade is its end state at once") {
 
 TEST_CASE("motion: hover moving between items fades one out while the next comes in") {
     MotionOn m;
-    if (m.skip) return;
     ItemFade items;
     items.Track(-1, kFadeMs);
     items.Track(0, kFadeMs);
