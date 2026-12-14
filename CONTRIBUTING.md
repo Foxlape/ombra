@@ -57,7 +57,8 @@ A translation is one gettext file, `lang/<code>.po`; any string it lacks shows i
 3. Preview it without building: run Ombra with `OMBRA_LANG_DIR` set to your `lang` folder and
    `OMBRA_UI_LANG=<code>`. `OMBRA_UI_LANG=qps-ploc` shows the pseudo-locale, which marks every
    translatable string and lengthens it by a third, so text that isn't translatable or gets cut
-   off stands out.
+   off stands out. With a build, `py -I scripts/check-translation.py <code>` renders the Settings
+   pages, Home and setup to PNGs and lists text that overflows or is cut.
 4. `py -I scripts/i18n.py check` must pass. Open a pull request with only the `.po` file (and the
    `lang.rc` line for a new language), with `--drive` screenshots of a few screens.
 
