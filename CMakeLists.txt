@@ -176,10 +176,12 @@ add_dependencies(ombra_core ombra_build_info)
 # when CPU mode runs, so it adds disk size, not resident memory.
 add_subdirectory(third_party/x264)
 add_subdirectory(third_party/puff)
+add_subdirectory(third_party/libvpl)
 target_link_libraries(ombra_core PUBLIC
     ombra_common
     x264
     puff
+    vpl
     d3d11 dxgi windowsapp user32 ole32 mfplat mfuuid mfreadwrite shell32 pdh winmm version windowscodecs
     advapi32 gdi32 dwmapi mmdevapi shcore winhttp bcrypt userenv)
 
