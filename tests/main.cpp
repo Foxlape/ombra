@@ -10,6 +10,7 @@
 #include <doctest/doctest.h>
 
 #include "support/test_env.h"
+#include "support/watchdog.h"
 
 #include "ombra/log.h"
 #include "ombra/mux.h"
@@ -47,6 +48,11 @@ int main(int argc, char** argv) {
         wchar_t** wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
         return wargv ? ombra::RunAddonFetchChild(wargc, wargv) : 1;
     }
+    if (argc > 3 && std::strcmp(argv[1], "--dump-stuck") == 0) {
+        int       wargc = 0;
+        wchar_t** wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+        return wargv && wargc > 3 ? ombra::test::RunDumpChild(wargv[2], wargv[3]) : 1;
+    }
     ombra::test::InitTestEnvironment();
     // UI tests cover the Add-ons page while release builds hide it (screens.h).
     ombra_ui::SetAddonsPageShown(true);
@@ -69,5 +75,6 @@ int main(int argc, char** argv) {
     if (!audio) context.addFilter("test-suite-exclude", "audio-hw");
     if (!large) context.addFilter("test-suite-exclude", "large");
     context.applyCommandLine(static_cast<int>(args.size()), args.data());
+    ombra::test::StartWatchdog();
     return context.run();
 }
