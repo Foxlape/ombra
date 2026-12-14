@@ -130,6 +130,8 @@ add_library(ombra_core STATIC
     src/ombra/nv12_converter.cpp
     src/ombra/x264_encoder.cpp
     src/ombra/amf_probe.cpp
+    src/ombra/qsv_probe.cpp
+    src/ombra/child_process.cpp
     src/ombra/gputopo.cpp
     src/ombra/gpuwatch.cpp
     src/ombra/capturebench.cpp
@@ -327,6 +329,7 @@ add_executable(ombra-tests
     tests/gputopo_tests.cpp
     tests/amf_encoder_tests.cpp
     tests/qsv_encoder_tests.cpp
+    tests/qsv_probe_tests.cpp
     tests/pacer_tests.cpp
     tests/encode_static_bench.cpp
     tests/reconfig_tests.cpp

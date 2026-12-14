@@ -1,11 +1,12 @@
 #include "ombra/http.h"
 
+#include "ombra/child_process.h"
 #include "ombra/util.h"
 #include "ombra/version.h"
 
 #include <winhttp.h>
 
-#include <thread>
+#include <utility>
 #include <vector>
 
 namespace ombra {
@@ -110,67 +111,11 @@ bool HttpGet(const std::wstring& url, const wchar_t* accept, uint64_t max_bytes,
 }
 
 std::string RunOmbraChild(const std::wstring& args, HANDLE stop, DWORD timeout_ms, std::string* error) {
-    wchar_t exe[MAX_PATH]{};
-    if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) {
-        *error = "GetModuleFileNameW failed";
-        return {};
-    }
-    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-    HANDLE              read_end = nullptr, write_end = nullptr;
-    if (!CreatePipe(&read_end, &write_end, &sa, 1 << 16)) {
-        *error = "CreatePipe failed";
-        return {};
-    }
-    SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0);
-    SIZE_T attr_size = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
-    std::vector<uint8_t> attr_buf(attr_size);
-    auto* attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
-    InitializeProcThreadAttributeList(attrs, 1, 0, &attr_size);
-    UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &write_end, sizeof(write_end),
-                              nullptr, nullptr);
-    STARTUPINFOEXW si{};
-    si.StartupInfo.cb         = sizeof(si);
-    si.StartupInfo.dwFlags    = STARTF_USESTDHANDLES;
-    si.StartupInfo.hStdOutput = write_end;
-    si.StartupInfo.hStdError  = write_end;
-    si.lpAttributeList        = attrs;
-    std::wstring        cmd   = L"\"" + std::wstring(exe) + L"\" " + args;
-    PROCESS_INFORMATION pi{};
-    const BOOL created = CreateProcessW(exe, cmd.data(), nullptr, nullptr, TRUE,
-                                        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | BELOW_NORMAL_PRIORITY_CLASS,
-                                        nullptr, nullptr, &si.StartupInfo, &pi);
-    DeleteProcThreadAttributeList(attrs);
-    CloseHandle(write_end);
-    if (!created) {
-        CloseHandle(read_end);
-        *error = "couldn't start ombra.exe " + NarrowUtf8(args.substr(0, args.find(L' ')));
-        return {};
-    }
-    // Read while the child runs: its output can pass the pipe's buffer, and a child blocked on a
-    // full pipe would never exit. The read ends when the child's end closes (it exited or was
-    // terminated); the output is capped, past which the rest is drained and dropped.
-    std::string output;
-    std::thread reader([&] {
-        for (;;) {
-            char  buf[4096];
-            DWORD got = 0;
-            if (!ReadFile(read_end, buf, sizeof(buf), &got, nullptr) || got == 0) break;
-            if (output.size() < (256u << 10)) output.append(buf, got);
-        }
-    });
-    HANDLE      waits[2] = {pi.hProcess, stop};
-    const DWORD w        = WaitForMultipleObjects(stop ? 2 : 1, waits, FALSE, timeout_ms);
-    if (w != WAIT_OBJECT_0) {
-        TerminateProcess(pi.hProcess, 1);
-        WaitForSingleObject(pi.hProcess, 5000);
-        *error = w == WAIT_OBJECT_0 + 1 ? "stopped" : "timed out";
-    }
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    reader.join();
-    CloseHandle(read_end);
-    return error->empty() ? output : std::string();
+    ChildRun run = RunThisExe(args, stop, timeout_ms, BELOW_NORMAL_PRIORITY_CLASS);
+    if (run.stopped) *error = "stopped";
+    else if (run.timed_out) *error = "timed out";
+    else if (!run.error.empty()) *error = run.error;
+    return error->empty() ? std::move(run.output) : std::string();
 }
 
 std::string OneLine(std::string s) {

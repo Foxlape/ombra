@@ -24,6 +24,8 @@ namespace {
 
 std::mutex                  g_amf_caps_mutex;
 std::vector<AmfAdapterCaps> g_amf_caps;
+std::mutex                  g_qsv_caps_mutex;
+std::vector<QsvAdapterCaps> g_qsv_caps;
 
 const AdapterFacts* FindVendor(const std::vector<AdapterFacts>& adapters, UINT vendor) {
     for (const auto& a : adapters)
@@ -135,6 +137,18 @@ bool AmfUsable() {
     for (const auto& c : g_amf_caps)
         if (c.h264) return true;
     return false;
+}
+
+void SetQsvAdapterCaps(const std::vector<QsvAdapterCaps>& caps) {
+    std::lock_guard<std::mutex> lock(g_qsv_caps_mutex);
+    g_qsv_caps = caps;
+}
+
+std::optional<QsvAdapterCaps> QsvAdapterCapsFor(const LUID& luid) {
+    std::lock_guard<std::mutex> lock(g_qsv_caps_mutex);
+    for (const auto& c : g_qsv_caps)
+        if (SameLuid(c.luid, luid)) return c;
+    return std::nullopt;
 }
 
 AmfReprobe::AmfReprobe(const std::vector<AdapterFacts>& probed, std::function<AmfProbeResult()> probe)

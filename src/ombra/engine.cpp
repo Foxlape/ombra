@@ -21,6 +21,7 @@
 #include "ombra/addon_catalog.h"
 #include "ombra/addon_host.h"
 #include "ombra/amf_probe.h"
+#include "ombra/qsv_probe.h"
 #include "ombra/encode_target.h"
 #include "ombra/encoder.h"
 #include "ombra/gputopo.h"
@@ -690,6 +691,7 @@ int RunEngine(int argc, wchar_t** argv) {
     // The AMF probe child (amf_probe.h): before logging and the instance lock, since it runs
     // alongside a starting engine and must touch nothing of the engine's.
     if (argc > 1 && std::wstring(argv[1]) == L"amfprobe") return RunAmfProbeChild();
+    if (argc > 1 && std::wstring(argv[1]) == L"qsvprobe") return RunQsvProbeChild();  // qsv_probe.h, likewise
     // The update check (update.h): same reasons, it runs beside the engine and owns nothing of it.
     if (argc > 1 && std::wstring(argv[1]) == L"update-check") return RunUpdateCheckChild(argc, argv);
     if (argc > 1 && std::wstring(argv[1]) == L"addon-fetch") return RunAddonFetchChild(argc, argv);
@@ -738,7 +740,7 @@ int RunEngine(int argc, wchar_t** argv) {
             const AmfProbeResult probe = ProbeAmfOutOfProcess();
             SetAmfAdapterCaps(probe.adapters);
         }
-        return RunGpuTest(stdout, pid);
+        return RunGpuTest(stdout, pid, ProbeQsvOutOfProcess());
     }
     if (argc > 1 && std::wstring(argv[1]) == L"export") return RunExport(cfg, argc, argv);
     if (argc > 1 && std::wstring(argv[1]) == L"capturebench") {

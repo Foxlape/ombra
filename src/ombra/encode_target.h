@@ -9,6 +9,7 @@
 
 #include "ombra/amf_probe.h"
 #include "ombra/gputopo.h"
+#include "ombra/qsv_probe.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -46,6 +47,14 @@ inline bool SameLuid(const LUID& a, const LUID& b) {
     return a.HighPart == b.HighPart && a.LowPart == b.LowPart;
 }
 
+// How the probe children write one (amf_probe.h, qsv_probe.h).
+inline uint64_t LuidToU64(const LUID& l) {
+    return (static_cast<uint64_t>(static_cast<uint32_t>(l.HighPart)) << 32) | l.LowPart;
+}
+inline LUID U64ToLuid(uint64_t v) {
+    return LUID{static_cast<DWORD>(v & 0xFFFFFFFFu), static_cast<LONG>(v >> 32)};
+}
+
 // Pure: picks from an enumerated adapter list. `amf` is the out-of-process probe's per-adapter
 // caps (amf_probe.h): an AMD adapter alone is not enough (AMF init can hang or crash on a bad
 // driver), and on a Ryzen iGPU + Radeon dGPU machine each has its own answer. Only an adapter the
@@ -69,6 +78,11 @@ std::optional<EncodeAdapter> PickEncodeAdapter(const std::vector<AdapterFacts>& 
 void SetAmfAdapterCaps(const std::vector<AmfAdapterCaps>& caps);
 std::vector<AmfAdapterCaps> AmfAdapterCapsSnapshot();
 bool AmfUsable();  // some adapter's AMF H.264 encoder passed the probe
+
+// The same for the Quick Sync probe (qsv_probe.h). QsvEncoder::Open reads its GPU's entry: which
+// codecs passed, and how fast each is. nullopt for a GPU no probe has answered for.
+void SetQsvAdapterCaps(const std::vector<QsvAdapterCaps>& caps);
+std::optional<QsvAdapterCaps> QsvAdapterCapsFor(const LUID& luid);
 
 // Probes an AMD adapter that shows up after startup. A driver that restarts (a reset Windows
 // couldn't recover in place, an update) brings its GPU back under a new LUID, which the startup

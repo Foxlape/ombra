@@ -386,7 +386,7 @@ bool MixedOutputOwnership(const std::vector<AdapterFacts>& adapters) {
     return owners > 1;
 }
 
-int RunGpuTest(FILE* out, DWORD pid) {
+int RunGpuTest(FILE* out, DWORD pid, const QsvProbeResult& quick_sync) {
     Report(out, OMBRA_PRODUCT_NAME " -- GPU topology");
 
     HMONITOR target = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
@@ -457,6 +457,7 @@ int RunGpuTest(FILE* out, DWORD pid) {
     for (auto& n : mft.hevc_encoders) Report(out, "    hevc  %ls", n.c_str());
     Report(out, "  AMF      %s", AmfUsable() ? "usable (probe passed; details in the log)"
                                               : "not usable (no AMD adapter, or the probe failed)");
+    for (const auto& line : DescribeQsvProbe(quick_sync)) Report(out, "  Quick Sync  %s", line.c_str());
 
     const auto encode = PickEncodeAdapter(adapters, "auto", AmfAdapterCapsSnapshot());
     const AdapterFacts* encoder = encode ? FindByLuid(adapters, encode->luid) : nullptr;

@@ -1,0 +1,95 @@
+// The Quick Sync probe's report (qsv_probe.h): what the child writes and what the engine makes of it.
+// Headless: the probe itself needs an Intel GPU (`ombra.exe qsvprobe`).
+
+#include <doctest/doctest.h>
+
+#include "ombra/qsv_probe.h"
+
+namespace ombra::test {
+
+namespace {
+
+// With a log line of the encoder's in between, as in a real run.
+const std::string kHealthy =
+    "try=device\r\ntry=runtime\r\nadapter=0000000100012235 runtime=1.35\r\ntry=h264 open\r\n"
+    "[12:00:00.000] [INFO ] [E 1 2] quick sync        h264 1920x1080 @60  us=5\r\n"
+    "h264=ok us=16200 off by 0.8\r\nhevc=unverified us=32800 no decoder to check it with\r\n"
+    "av1=unsupported\r\ntry=runtime close\r\n";
+
+}  // namespace
+
+TEST_CASE("FinishQsvProbe: a healthy child's report") {
+    const auto r = FinishQsvProbe(kHealthy, false, 0);
+    CHECK(r.ran);
+    CHECK(r.error.empty());
+    CHECK(r.step.empty());
+    REQUIRE(r.adapters.size() == 1);
+    const QsvAdapterCaps& a = r.adapters[0];
+    CHECK(a.luid.LowPart == 0x12235);
+    CHECK(a.luid.HighPart == 1);
+    CHECK(a.runtime == "1.35");
+    CHECK(a.h264.state == QsvCodecState::kOk);
+    CHECK(a.h264.Usable());
+    CHECK(a.h264.balanced_us == 16200);
+    CHECK(a.h264.detail == "off by 0.8");
+    CHECK(a.hevc.state == QsvCodecState::kUnverified);
+    CHECK(a.hevc.Usable());
+    CHECK(a.hevc.balanced_us == 32800);
+    CHECK(a.av1.state == QsvCodecState::kUnsupported);
+    CHECK_FALSE(a.av1.Usable());
+    CHECK(a.av1.balanced_us == 0);
+}
+
+TEST_CASE("FinishQsvProbe: a codec that failed leaves the others, and each GPU its own") {
+    const auto r = FinishQsvProbe(
+        "adapter=0000000000000001 runtime=1.35\nh264=ok us=16200\nhevc=failed us=9000 wrong picture, off by 41.0\n"
+        "adapter=0000000000000002\nh264=unsupported no Quick Sync runtime in the driver\n",
+        false, 0);
+    REQUIRE(r.adapters.size() == 2);
+    CHECK(r.adapters[0].h264.Usable());
+    CHECK_FALSE(r.adapters[0].hevc.Usable());
+    CHECK(r.adapters[0].hevc.detail == "wrong picture, off by 41.0");
+    CHECK(r.adapters[0].av1.state == QsvCodecState::kUntested);
+    CHECK_FALSE(r.adapters[0].av1.Usable());
+    CHECK(r.adapters[1].runtime.empty());
+    CHECK_FALSE(r.adapters[1].h264.Usable());
+    CHECK(r.adapters[1].h264.detail == "no Quick Sync runtime in the driver");
+}
+
+TEST_CASE("FinishQsvProbe: a child that hung or died leaves no GPU usable and says where") {
+    const std::string cut = kHealthy.substr(0, kHealthy.find("hevc=")) + "try=hevc encode\n";
+
+    const auto own_deadline = FinishQsvProbe(cut + "error=timed out\n", false, 1);
+    CHECK(own_deadline.adapters.empty());
+    CHECK(own_deadline.error == "timed out");
+    CHECK(own_deadline.step == "hevc encode");
+
+    const auto killed = FinishQsvProbe(cut, true, 1);
+    CHECK(killed.adapters.empty());
+    CHECK(killed.error == "probe process hung");
+    CHECK(killed.step == "hevc encode");
+
+    const auto crashed = FinishQsvProbe(kHealthy, false, 0xC0000005);  // in the driver's teardown
+    CHECK(crashed.adapters.empty());
+    CHECK(crashed.error == "probe process died (exit 0xC0000005)");
+    CHECK(crashed.step == "runtime close");
+
+    CHECK_FALSE(FinishQsvProbe("", false, 0).error.empty());
+}
+
+TEST_CASE("FormatQsvCodec: what the child writes reads back the same") {
+    for (const QsvCodecCaps& caps : {QsvCodecCaps{QsvCodecState::kOk, 16200, "off by 0.8"},
+                                     QsvCodecCaps{QsvCodecState::kUnverified, 1, ""},
+                                     QsvCodecCaps{QsvCodecState::kUnsupported, 0, ""},
+                                     QsvCodecCaps{QsvCodecState::kFailed, 0, "MFXVideoENCODE_Init:-3"}}) {
+        for (const VideoCodec codec : {VideoCodec::H264, VideoCodec::HEVC, VideoCodec::AV1}) {
+            const auto r = ParseQsvProbeOutput("adapter=1\n" + FormatQsvCodec(codec, caps) + "\n");
+            REQUIRE(r.adapters.size() == 1);
+            CHECK(r.adapters[0].For(codec).state == caps.state);
+            CHECK(r.adapters[0].For(codec).balanced_us == caps.balanced_us);
+            CHECK(r.adapters[0].For(codec).detail == caps.detail);
+        }
+    }
+}
+
+}  // namespace ombra::test

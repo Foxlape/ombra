@@ -12,6 +12,7 @@
 
 #include "ombra/amf_probe.h"
 #include "ombra/config.h"
+#include "ombra/qsv_probe.h"
 
 #include <windows.h>
 #include <dxgi1_2.h>
@@ -110,7 +111,7 @@ const char* TopologyDescription(Topology t);   // "hybrid, display on integrated
 // report to `out` and mirrors it to Log::Info, and returns a process exit code
 // (always 0 — a topology this module can't fully resolve, e.g. no NVIDIA adapter, is data to
 // report, not a tool failure).
-int RunGpuTest(FILE* out, DWORD pid);
+int RunGpuTest(FILE* out, DWORD pid, const QsvProbeResult& quick_sync);
 
 // The subset of a startup topology probe worth handing back to a caller instead of just logging
 // it — get_status wants this so ombra-ui's first-run screen and the engine's

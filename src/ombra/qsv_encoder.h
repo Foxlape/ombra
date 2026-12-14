@@ -52,6 +52,20 @@ struct QsvParams {
     std::vector<mfxExtBuffer*> ext;
 };
 
+// A session with the driver's runtime on `device`'s GPU. Loads driver code, so in the engine only for
+// a GPU the probe passed (qsv_probe.h).
+struct QsvSession {
+    mfxLoader  loader  = nullptr;
+    mfxSession session = nullptr;
+    mfxVersion version{};  // the runtime's API
+
+    // False leaves the failing call in `what` and its status in `sts`. Close either way.
+    bool Open(ID3D11Device* device, std::string& what, mfxStatus& sts);
+    void Close();
+};
+
+mfxU32 QsvCodecId(VideoCodec codec);
+
 class QsvEncoder : public IVideoEncoder {
 public:
     bool Open(ID3D11Device* device, uint32_t width, uint32_t height, uint32_t fps, uint32_t bitrate_kbps,

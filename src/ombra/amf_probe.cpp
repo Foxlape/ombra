@@ -1,6 +1,7 @@
 #include "ombra/amf_probe.h"
 
 #include "ombra/amf_encoder.h"
+#include "ombra/child_process.h"
 #include "ombra/encode_target.h"
 #include "ombra/log.h"
 
@@ -22,31 +23,6 @@ namespace {
 // wins when it can). OBS uses 2.5 s for the same probe.
 constexpr DWORD kChildTimeoutMs  = 2500;
 constexpr DWORD kParentTimeoutMs = 4000;
-
-uint64_t LuidToU64(const LUID& l) {
-    return (static_cast<uint64_t>(static_cast<uint32_t>(l.HighPart)) << 32) | l.LowPart;
-}
-
-LUID U64ToLuid(uint64_t v) {
-    LUID l{};
-    l.LowPart  = static_cast<DWORD>(v & 0xFFFFFFFFu);
-    l.HighPart = static_cast<LONG>(v >> 32);
-    return l;
-}
-
-void WriteOut(const std::string& line) {
-    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (!out || out == INVALID_HANDLE_VALUE) return;
-    DWORD written = 0;
-    WriteFile(out, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
-}
-
-DWORD WINAPI ChildDeadline(LPVOID) {
-    Sleep(kChildTimeoutMs);
-    WriteOut("error=AMF init timed out\n");
-    TerminateProcess(GetCurrentProcess(), 1);
-    return 0;
-}
 
 }  // namespace
 
@@ -105,19 +81,19 @@ AmfProbeResult FinishAmfProbe(const std::string& output, bool timed_out, unsigne
 }
 
 int RunAmfProbeChild() {
-    if (HANDLE t = CreateThread(nullptr, 0, ChildDeadline, nullptr, 0, nullptr)) CloseHandle(t);
+    EndChildAfter(kChildTimeoutMs, "error=AMF init timed out");
 
     std::string error;
     const AmfRuntime* rt = LoadAmfRuntime(&error);
     if (!rt) {
-        WriteOut("error=" + error + "\n");
+        WriteChildLine("error=" + error);
         return 0;
     }
-    WriteOut("version=" + AmfVersionString(rt->version) + "\n");
+    WriteChildLine("version=" + AmfVersionString(rt->version));
 
     winrt::com_ptr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(winrt::guid_of<IDXGIFactory1>(), factory.put_void()))) {
-        WriteOut("error=CreateDXGIFactory1 failed\n");
+        WriteChildLine("error=CreateDXGIFactory1 failed");
         return 0;
     }
     for (UINT i = 0;; ++i) {
@@ -141,11 +117,11 @@ int RunAmfProbeChild() {
         uint32_t   av1_align_w = 1, av1_align_h = 1;
         const bool av1 = AmfAv1Alignment(*rt, context, av1_align_w, av1_align_h);
         char line[192];
-        std::snprintf(line, sizeof(line), "adapter=%016llx h264=%d hevc=%d av1=%d av1_align=%ux%u\n",
+        std::snprintf(line, sizeof(line), "adapter=%016llx h264=%d hevc=%d av1=%d av1_align=%ux%u",
                       static_cast<unsigned long long>(LuidToU64(desc.AdapterLuid)),
                       has(AMFVideoEncoderVCE_AVC), has(L"AMFVideoEncoderHW_HEVC"), av1, av1_align_w,
                       av1_align_h);
-        WriteOut(line);
+        WriteChildLine(line);
         context->Terminate();
     }
     return 0;
@@ -165,71 +141,15 @@ AmfProbeResult ProbeAmfOutOfProcess() {
     }
     FreeLibrary(as_data);
 
-    const DWORD started = GetTickCount();
-    AmfProbeResult failed;
-    failed.ran = true;
-
-    wchar_t exe[MAX_PATH]{};
-    if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) {
-        failed.error = "GetModuleFileNameW failed";
+    const ChildRun run = RunThisExe(L"amfprobe", nullptr, kParentTimeoutMs);
+    if (!run.error.empty()) {
+        AmfProbeResult failed;
+        failed.ran   = true;
+        failed.error = run.error;
         return failed;
     }
-    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-    HANDLE read_end = nullptr, write_end = nullptr;
-    if (!CreatePipe(&read_end, &write_end, &sa, 0)) {
-        failed.error = "CreatePipe failed";
-        return failed;
-    }
-    SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0);
-
-    // Hand the child exactly one handle, its stdout, not whatever else happens to be inheritable.
-    SIZE_T attr_size = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
-    std::vector<uint8_t> attr_buf(attr_size);
-    auto* attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
-    InitializeProcThreadAttributeList(attrs, 1, 0, &attr_size);
-    UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &write_end,
-                              sizeof(write_end), nullptr, nullptr);
-
-    STARTUPINFOEXW si{};
-    si.StartupInfo.cb         = sizeof(si);
-    si.StartupInfo.dwFlags    = STARTF_USESTDHANDLES;
-    si.StartupInfo.hStdOutput = write_end;
-    si.StartupInfo.hStdError  = write_end;
-    si.StartupInfo.hStdInput  = nullptr;
-    si.lpAttributeList        = attrs;
-
-    std::wstring cmd = L"\"" + std::wstring(exe) + L"\" amfprobe";
-    PROCESS_INFORMATION pi{};
-    // Null environment: the child inherits OMBRA_HOME, like every other child the engine starts.
-    const BOOL created = CreateProcessW(exe, cmd.data(), nullptr, nullptr, TRUE,
-                                        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr,
-                                        nullptr, &si.StartupInfo, &pi);
-    DeleteProcThreadAttributeList(attrs);
-    CloseHandle(write_end);  // the child holds its own copy; EOF arrives when it exits
-    if (!created) {
-        CloseHandle(read_end);
-        failed.error = "could not start the probe process";
-        return failed;
-    }
-
-    std::string output;
-    const DWORD wait = WaitForSingleObject(pi.hProcess, kParentTimeoutMs);
-    if (wait == WAIT_TIMEOUT) TerminateProcess(pi.hProcess, 1);
-    DWORD exit_code = 0;
-    GetExitCodeProcess(pi.hProcess, &exit_code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    for (;;) {
-        char  buf[1024];
-        DWORD got = 0;
-        if (!ReadFile(read_end, buf, sizeof(buf), &got, nullptr) || got == 0) break;
-        output.append(buf, got);
-    }
-    CloseHandle(read_end);
-
-    AmfProbeResult result = FinishAmfProbe(output, wait == WAIT_TIMEOUT, exit_code);
-    result.elapsed_ms = GetTickCount() - started;
+    AmfProbeResult result = FinishAmfProbe(run.output, run.timed_out, run.exit_code);
+    result.elapsed_ms = run.elapsed_ms;
 
     std::string caps;
     for (const auto& a : result.adapters) {

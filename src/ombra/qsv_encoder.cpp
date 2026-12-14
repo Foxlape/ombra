@@ -28,14 +28,6 @@ int64_t MsSince(int64_t qpc) { return (QpcNow() - qpc) * 1000 / QpcFrequency(); 
 
 uint16_t U16(uint32_t v) { return static_cast<uint16_t>((std::min)(v, 65535u)); }
 
-mfxU32 MfxCodec(VideoCodec codec) {
-    switch (codec) {
-        case VideoCodec::AV1: return MFX_CODEC_AV1;
-        case VideoCodec::HEVC: return MFX_CODEC_HEVC;
-        default: return MFX_CODEC_AVC;
-    }
-}
-
 mfxVariant Variant(mfxU32 v) {
     mfxVariant x{};
     x.Type     = MFX_VARIANT_TYPE_U32;
@@ -43,14 +35,17 @@ mfxVariant Variant(mfxU32 v) {
     return x;
 }
 
-// The index DXGI gives this GPU right now, which is how the dispatcher names one.
-bool DxgiIndexOf(ID3D11Device* device, UINT& index, UINT& device_id) {
+bool AdapterDescOf(ID3D11Device* device, DXGI_ADAPTER_DESC& desc) {
     winrt::com_ptr<IDXGIDevice>  dxgi;
     winrt::com_ptr<IDXGIAdapter> adapter;
-    DXGI_ADAPTER_DESC            own{};
-    if (FAILED(device->QueryInterface(IID_PPV_ARGS(dxgi.put()))) || FAILED(dxgi->GetAdapter(adapter.put())) ||
-        FAILED(adapter->GetDesc(&own)))
-        return false;
+    return SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(dxgi.put()))) && SUCCEEDED(dxgi->GetAdapter(adapter.put())) &&
+           SUCCEEDED(adapter->GetDesc(&desc));
+}
+
+// The index DXGI gives this GPU right now, which is how the dispatcher names one.
+bool DxgiIndexOf(ID3D11Device* device, UINT& index, UINT& device_id) {
+    DXGI_ADAPTER_DESC own{};
+    if (!AdapterDescOf(device, own)) return false;
     winrt::com_ptr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())))) return false;
     for (UINT i = 0;; ++i) {
@@ -66,6 +61,14 @@ bool DxgiIndexOf(ID3D11Device* device, UINT& index, UINT& device_id) {
 }
 
 }  // namespace
+
+mfxU32 QsvCodecId(VideoCodec codec) {
+    switch (codec) {
+        case VideoCodec::AV1: return MFX_CODEC_AV1;
+        case VideoCodec::HEVC: return MFX_CODEC_HEVC;
+        default: return MFX_CODEC_AVC;
+    }
+}
 
 QsvBitrate QsvBitrateFor(uint32_t target_kbps, uint32_t peak_kbps) {
     peak_kbps              = (std::max)(peak_kbps, target_kbps);
@@ -101,7 +104,7 @@ QsvParams::QsvParams(const QsvRequest& r) {
     video.AsyncDepth      = 1;
     video.IOPattern       = MFX_IOPATTERN_IN_VIDEO_MEMORY;
     mfxInfoMFX& m         = video.mfx;
-    m.CodecId             = MfxCodec(r.codec);
+    m.CodecId             = QsvCodecId(r.codec);
     m.CodecProfile        = U16(av1 ? MFX_PROFILE_AV1_MAIN : hevc ? MFX_PROFILE_HEVC_MAIN : MFX_PROFILE_AVC_HIGH);
     // AV1 exists only on the fixed-function encoder. For the others the runtime picks the one the GPU has.
     m.LowPower            = U16(av1 ? MFX_CODINGOPTION_ON : MFX_CODINGOPTION_UNKNOWN);
@@ -171,8 +174,8 @@ struct QsvEncoder::Session {
     winrt::com_ptr<ID3D11Device>        device;
     winrt::com_ptr<ID3D11DeviceContext> context;
     winrt::com_ptr<ID3D11Multithread>   multithread;
-    mfxLoader                           loader    = nullptr;
-    mfxSession                          session   = nullptr;
+    QsvSession                          runtime;
+    mfxSession                          session = nullptr;  // runtime's
     mfxFrameAllocator                   allocator{};
     uint32_t                            refused_fourcc = 0;  // a frame format Alloc doesn't make
     mfxFrameAllocResponse               pool{};
@@ -190,8 +193,7 @@ struct QsvEncoder::Session {
         if (session) MFXVideoENCODE_Close(session);
         targets.clear();
         Free(this, &pool);
-        if (session) MFXClose(session);
-        if (loader) MFXUnload(loader);
+        runtime.Close();
     }
 
     static mfxStatus MFX_CDECL Alloc(mfxHDL self, mfxFrameAllocRequest* request, mfxFrameAllocResponse* response);
@@ -305,21 +307,25 @@ IVideoEncoder::AccessUnit QsvEncoder::Fault(const char* what, mfxStatus sts) {
     return AccessUnit{.ok = false};
 }
 
-bool QsvEncoder::OpenSession(ID3D11Device* device) {
-    s_ = std::make_unique<Session>();
-    s_->device.copy_from(device);
-    device->GetImmediateContext(s_->context.put());
-    s_->multithread = s_->context.try_as<ID3D11Multithread>();
-    // The runtime submits from its own threads. Capture::Open has already set this on its device.
-    if (!s_->multithread) return OpenFailed("ID3D11Multithread missing");
-    s_->multithread->SetMultithreadProtected(TRUE);
+void QsvSession::Close() {
+    if (session) MFXClose(session);
+    if (loader) MFXUnload(loader);
+    session = nullptr;
+    loader  = nullptr;
+}
 
+bool QsvSession::Open(ID3D11Device* device, std::string& what, mfxStatus& sts) {
+    const auto failed = [&](std::string step, mfxStatus status = MFX_ERR_NONE) {
+        what = std::move(step);
+        sts  = status;
+        return false;
+    };
     UINT index = 0, device_id = 0;
-    if (!DxgiIndexOf(device, index, device_id)) return OpenFailed("DXGI adapter index not found");
+    if (!DxgiIndexOf(device, index, device_id)) return failed("DXGI adapter index not found");
 
-    s_->loader          = MFXLoad();
-    const mfxConfig cfg = s_->loader ? MFXCreateConfig(s_->loader) : nullptr;
-    if (!cfg) return OpenFailed("MFXLoad");
+    loader              = MFXLoad();
+    const mfxConfig cfg = loader ? MFXCreateConfig(loader) : nullptr;
+    if (!cfg) return failed("MFXLoad");
     // With exactly these filters the dispatcher loads the runtime from the driver's own folder. Any
     // other one, the adapter's LUID included, also makes it search Ombra's folder and PATH, and takes
     // five times as long.
@@ -338,27 +344,42 @@ bool QsvEncoder::OpenSession(ID3D11Device* device) {
         {"DXGIAdapterIndex", Variant(index)},
     };
     for (const auto& f : filters) {
-        const mfxStatus sts = MFXSetConfigFilterProperty(cfg, reinterpret_cast<const mfxU8*>(f.property), f.value);
-        if (sts != MFX_ERR_NONE) return OpenFailed(std::string("MFXSetConfigFilterProperty(") + f.property + ")", sts);
+        sts = MFXSetConfigFilterProperty(cfg, reinterpret_cast<const mfxU8*>(f.property), f.value);
+        if (sts != MFX_ERR_NONE) return failed(std::string("MFXSetConfigFilterProperty(") + f.property + ")", sts);
     }
-    mfxStatus sts = MFXCreateSession(s_->loader, 0, &s_->session);
+    sts = MFXCreateSession(loader, 0, &session);
     if (sts != MFX_ERR_NONE) {
-        s_->session = nullptr;
-        return OpenFailed("MFXCreateSession", sts);
+        session = nullptr;
+        return failed("MFXCreateSession", sts);
     }
-    mfxVersion version{};
-    sts = MFXQueryVersion(s_->session, &version);
-    if (sts != MFX_ERR_NONE) return OpenFailed("MFXQueryVersion", sts);
-    api_major_ = version.Major;
-    api_minor_ = version.Minor;
+    sts = MFXQueryVersion(session, &version);
+    if (sts != MFX_ERR_NONE) return failed("MFXQueryVersion", sts);
 
-    sts = MFXVideoCORE_SetHandle(s_->session, MFX_HANDLE_D3D11_DEVICE, device);
-    if (sts != MFX_ERR_NONE) return OpenFailed("SetHandle(D3D11)", sts);
+    sts = MFXVideoCORE_SetHandle(session, MFX_HANDLE_D3D11_DEVICE, device);
+    if (sts != MFX_ERR_NONE) return failed("SetHandle(D3D11)", sts);
     // The dispatcher also succeeds with a session on another GPU when the index no longer fits.
     mfxPlatform platform{};
-    sts = MFXVideoCORE_QueryPlatform(s_->session, &platform);
+    sts = MFXVideoCORE_QueryPlatform(session, &platform);
     if (sts == MFX_ERR_NONE && platform.DeviceId != 0 && platform.DeviceId != device_id)
-        return OpenFailed("session is on another GPU");
+        return failed("session is on another GPU");
+    return true;
+}
+
+bool QsvEncoder::OpenSession(ID3D11Device* device) {
+    s_ = std::make_unique<Session>();
+    s_->device.copy_from(device);
+    device->GetImmediateContext(s_->context.put());
+    s_->multithread = s_->context.try_as<ID3D11Multithread>();
+    // The runtime submits from its own threads. Capture::Open has already set this on its device.
+    if (!s_->multithread) return OpenFailed("ID3D11Multithread missing");
+    s_->multithread->SetMultithreadProtected(TRUE);
+
+    std::string what;
+    mfxStatus   sts = MFX_ERR_NONE;
+    if (!s_->runtime.Open(device, what, sts)) return OpenFailed(what, sts);
+    s_->session = s_->runtime.session;
+    api_major_  = s_->runtime.version.Major;
+    api_minor_  = s_->runtime.version.Minor;
 
     s_->allocator.pthis  = s_.get();
     s_->allocator.Alloc  = Session::Alloc;
@@ -449,18 +470,23 @@ bool QsvEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fps
     if ((w & 1) || (h & 1) || w == 0 || h == 0) return OpenFailed("odd or empty size");
     if (!OpenSession(device)) return false;
 
-    // Whether the GPU has the codec at all, asked with settings every encoder takes.
+    DXGI_ADAPTER_DESC gpu{};
+    const std::optional<QsvAdapterCaps> caps = AdapterDescOf(device, gpu) ? QsvAdapterCapsFor(gpu.AdapterLuid) : std::nullopt;
+
+    // Whether the probe found the codec working and the GPU has it, asked with settings every encoder takes.
     codec_ = options.codec;
     if (codec_ != VideoCodec::H264) {
         const QsvRequest plain{codec_, 1280, 720, 30, 6000, 2, {}, MFX_TARGETUSAGE_BALANCED, api_major_, api_minor_};
-        if ((codec_ == VideoCodec::AV1 && Av1UnsupportedForTest()) || !Accepts(plain)) {
+        if ((codec_ == VideoCodec::AV1 && Av1UnsupportedForTest()) || (caps && !caps->For(codec_).Usable()) ||
+            !Accepts(plain)) {
             Log::Info("quick sync        no %s on this GPU, encoding H.264", VideoCodecName(codec_));
             codec_ = VideoCodec::H264;
         }
     }
 
     const QsvRequest request{codec_, w, h, fps, bitrate_kbps, keyframe_sec, options,
-                             QsvTargetUsageFor(options.preset, 0, w, h, fps), api_major_, api_minor_};
+                             QsvTargetUsageFor(options.preset, caps ? caps->For(codec_).balanced_us : 0, w, h, fps),
+                             api_major_, api_minor_};
     if (!Accepts(request)) {
         FindSizeLimits(request);
         if (size_limits_ && (w < size_limits_->min_width || h < size_limits_->min_height ||

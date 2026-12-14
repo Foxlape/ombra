@@ -1,0 +1,70 @@
+// Does Intel Quick Sync work on this machine, for which codecs, and how fast? Asked in a child process
+// (`ombra.exe qsvprobe`), as for AMF (amf_probe.h): opening the runtime loads driver code, which can
+// hang or crash. The child runs the real QsvEncoder on known frames, decodes what it wrote and compares.
+#pragma once
+
+#include "ombra/video_codec.h"
+
+#include <windows.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace ombra {
+
+enum class QsvCodecState {
+    kUntested,
+    kOk,
+    kUnverified,   // encodes, but the GPU has no decoder to check the result with
+    kUnsupported,  // the GPU or its runtime doesn't have it
+    kFailed,       // it should work and doesn't
+};
+
+struct QsvCodecCaps {
+    QsvCodecState state       = QsvCodecState::kUntested;
+    uint32_t      balanced_us = 0;  // what one 1080p frame takes at TargetUsage 4, 0 when unknown
+    std::string   detail;           // the failing step and status, or a remark
+
+    bool Usable() const { return state == QsvCodecState::kOk || state == QsvCodecState::kUnverified; }
+};
+
+struct QsvAdapterCaps {
+    LUID         luid{};
+    std::string  runtime;  // its API version, "1.35" (Media SDK) or "2.9" (VPL)
+    QsvCodecCaps h264, hevc, av1;
+
+    const QsvCodecCaps& For(VideoCodec codec) const {
+        return codec == VideoCodec::AV1 ? av1 : codec == VideoCodec::HEVC ? hevc : h264;
+    }
+    QsvCodecCaps& For(VideoCodec codec) {
+        return codec == VideoCodec::AV1 ? av1 : codec == VideoCodec::HEVC ? hevc : h264;
+    }
+};
+
+struct QsvProbeResult {
+    bool                        ran = false;  // false: no Intel GPU
+    std::vector<QsvAdapterCaps> adapters;
+    std::string                 error;  // why no adapter counts: the child hung, died or couldn't start
+    std::string                 step;   // what the child was doing then ("hevc encode")
+    DWORD                       elapsed_ms = 0;
+};
+
+// Parent side: skips cheaply when there's no Intel GPU, otherwise runs the child with a hard timeout.
+// Never dies. Logs the result.
+QsvProbeResult ProbeQsvOutOfProcess();
+
+// Child side (`ombra.exe qsvprobe`): writes "key=value" lines to stdout and exits. Must run before
+// Log::Init and the instance lock. Also a command to run by hand: `ombra.exe qsvprobe | more`.
+int RunQsvProbeChild();
+
+// Pure, for headless tests.
+std::string    FormatQsvCodec(VideoCodec codec, const QsvCodecCaps& caps);  // the child's line for a codec
+QsvProbeResult ParseQsvProbeOutput(const std::string& text);
+// The child's report, trusted only if it ran to a clean exit: otherwise `error` says why and no
+// adapter counts.
+QsvProbeResult FinishQsvProbe(const std::string& output, bool timed_out, unsigned long exit_code);
+// One line per adapter for people, or why there is none.
+std::vector<std::string> DescribeQsvProbe(const QsvProbeResult& result);
+
+}  // namespace ombra

@@ -17,6 +17,8 @@
 //          launched automatically, see capturebench.cpp's safety contract)
 //        build\Release\ombra.exe amfprobe                            (the out-of-process AMF
 //          probe the engine spawns, amf_probe.h)
+//        build\Release\ombra.exe qsvprobe                            (the same for Intel Quick
+//          Sync, qsv_probe.h)
 //        build\Release\ombra.exe --help                              (every config key)
 // Tests live in ombra-tests.exe (tests/).
 
