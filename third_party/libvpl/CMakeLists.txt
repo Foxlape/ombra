@@ -24,7 +24,8 @@ add_library(vpl STATIC
 target_include_directories(vpl
     PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/api"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/libvpl")
-# Upstream's own definition for the library: it implements the deprecated entry points too.
-target_compile_definitions(vpl PRIVATE MFX_DEPRECATED_OFF)
+# Upstream's own definition for the library, which implements the deprecated entry points too. Public:
+# the API headers mark names this project's encoder needs for older drivers.
+target_compile_definitions(vpl PUBLIC MFX_DEPRECATED_OFF)
 # Third-party code, so no warnings. It throws and catches C++ exceptions.
 target_compile_options(vpl PRIVATE /W0 /EHsc /utf-8)

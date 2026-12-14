@@ -40,7 +40,6 @@ int AmfQualityPresetFor(const std::string& preset);
 // The same mapping onto AMF's AV1 and HEVC quality presets.
 int AmfAv1QualityPresetFor(const std::string& preset);
 int AmfHevcQualityPresetFor(const std::string& preset);
-bool IsAnnexB(const std::vector<uint8_t>& bytes);
 // The AV1 encoder's size alignment caps on `context`'s device (1x1 when it reports none). False when
 // the device has no AV1 encoder. Read without Init, so it's cheap; the probe child calls it.
 bool AmfAv1Alignment(const AmfRuntime& rt, amf::AMFContext* context, uint32_t& align_w, uint32_t& align_h);

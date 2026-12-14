@@ -25,12 +25,14 @@
 namespace ombra {
 
 // X264 is the CPU encoder (x264_encoder.h): its "adapter" is only where capture runs.
-enum class EncoderBackend { Nvenc, Amf, X264 };
+// PickEncodeAdapter doesn't answer Qsv yet (qsv_encoder.h).
+enum class EncoderBackend { Nvenc, Amf, X264, Qsv };
 
 inline constexpr UINT kVendorNvidia = 0x10DE;
 inline constexpr UINT kVendorAmd    = 0x1002;
+inline constexpr UINT kVendorIntel  = 0x8086;
 
-const char* BackendName(EncoderBackend b);  // "NVENC" / "AMF" / "x264"
+const char* BackendName(EncoderBackend b);  // "NVENC" / "AMF" / "x264" / "Quick Sync"
 
 struct EncodeAdapter {
     EncoderBackend backend = EncoderBackend::Nvenc;

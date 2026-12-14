@@ -63,6 +63,24 @@ std::optional<EncodeAdapter> AmdAdapter() {
     return picked;
 }
 
+// The Intel adapter whose Quick Sync encoder takes `codec`, or nullopt. In-process, as AMF above.
+std::optional<EncodeAdapter> IntelAdapter(VideoCodec codec = VideoCodec::H264) {
+    for (const auto& a : EnumerateAdapters(nullptr)) {
+        if (a.vendor_id != kVendorIntel || a.software) continue;
+        const EncodeAdapter                 intel{EncoderBackend::Qsv, a.luid, a.description};
+        winrt::com_ptr<ID3D11Device>        device;
+        winrt::com_ptr<ID3D11DeviceContext> context;
+        std::string                         error;
+        REQUIRE_MESSAGE(CreateD3D11DeviceOnAdapter(a.luid, device, context, error), error);
+        EncoderOptions opts;
+        opts.codec         = codec;
+        const auto encoder = CreateVideoEncoder(intel.backend);
+        REQUIRE_MESSAGE(encoder->TryOpen(device.get(), 1280, 720, 30, 4000, 1, opts), encoder->FaultReason());
+        if (encoder->Codec() == codec) return intel;
+    }
+    return std::nullopt;
+}
+
 // The CPU encoder on WARP, the software rasterizer: the NV12 shaders, the readback and x264 run with
 // no GPU at all, so these tests are in the default suite.
 EncodeAdapter WarpCpuAdapter() {
@@ -313,6 +331,73 @@ TEST_CASE("gpu: AMF AV1 off its alignment grid pads, and the sequence header say
     RoundTripColours(*amd, L"colours-amf-180.obu", VideoCodec::AV1, 320, 180, PredictPaddedSize({320, 180}, aw, ah));
 }
 
+TEST_CASE("gpu: Quick Sync round-trips solid colours in every codec it has, tags BT.709 limited, flags key frames" *
+          doctest::test_suite("gpu")) {
+    for (const VideoCodec codec : {VideoCodec::H264, VideoCodec::HEVC, VideoCodec::AV1}) {
+        const std::string name = VideoCodecName(codec);
+        CAPTURE(name);
+        const auto intel = IntelAdapter(codec);
+        if (!intel) {
+            MESSAGE("no Intel adapter with " << name << ": skipped");
+            continue;
+        }
+        const std::wstring ext = codec == VideoCodec::AV1 ? L".obu" : codec == VideoCodec::HEVC ? L".hevc" : L".h264";
+        // 180 and 1080 lines are off the 16-line grid the encoder's frames sit on: the stream must
+        // crop the padding away.
+        RoundTripColours(*intel, L"colours-qsv" + ext, codec);
+        RoundTripColours(*intel, L"colours-qsv-1080p" + ext, codec, 1920, 1080);
+    }
+}
+
+// Every rate control and preset the settings offer, at a GOP and bitrate past the API's 16-bit fields.
+TEST_CASE("gpu: Quick Sync gives one frame out for one frame in with every preset and rate control" *
+          doctest::test_suite("gpu")) {
+    const auto intel = IntelAdapter();
+    if (!intel) {
+        MESSAGE("no Intel adapter: skipped");
+        return;
+    }
+    winrt::com_ptr<ID3D11Device>        device;
+    winrt::com_ptr<ID3D11DeviceContext> context;
+    std::string                         error;
+    REQUIRE_MESSAGE(CreateD3D11DeviceOnAdapter(intel->luid, device, context, error), error);
+    D3D11_TEXTURE2D_DESC td{1280, 720, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
+                            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    winrt::com_ptr<ID3D11Texture2D>        texture;
+    winrt::com_ptr<ID3D11RenderTargetView> rtv;
+    REQUIRE(SUCCEEDED(device->CreateTexture2D(&td, nullptr, texture.put())));
+    REQUIRE(SUCCEEDED(device->CreateRenderTargetView(texture.get(), nullptr, rtv.put())));
+    for (const VideoCodec codec : {VideoCodec::H264, VideoCodec::HEVC, VideoCodec::AV1}) {
+        for (const char* rate_control : {"vbr", "cbr", "cqp"}) {
+            for (const char* preset : {"p1", "p4", "p7"}) {
+                const std::string label = std::string(VideoCodecName(codec)) + " " + rate_control + " " + preset;
+                CAPTURE(label);
+                EncoderOptions opts;
+                opts.codec        = codec;
+                opts.rate_control = rate_control;
+                opts.preset       = preset;
+                auto encoder      = CreateVideoEncoder(intel->backend);
+                REQUIRE_MESSAGE(encoder->TryOpen(device.get(), 1280, 720, 24, 100000, 1, opts), encoder->FaultReason());
+                if (encoder->Codec() != codec) break;
+                REQUIRE(encoder->RegisterSlot(texture.get(), 1280, 720));
+                std::vector<uint64_t> keys;
+                for (uint64_t i = 0; i < 50; ++i) {
+                    const float shade  = static_cast<float>(i % 10) / 10.0f;
+                    const float rgba[] = {shade, 1.0f - shade, 0.5f, 1.0f};
+                    context->ClearRenderTargetView(rtv.get(), rgba);
+                    const auto au = encoder->EncodeSlot(0, 1280, 720, i);
+                    REQUIRE_MESSAGE(au.ok, encoder->FaultReason());
+                    REQUIRE(au.size > 0);
+                    if (au.is_keyframe) keys.push_back(i);
+                    encoder->UnlockLast();
+                }
+                CHECK(keys == std::vector<uint64_t>{0, 24, 48});
+                encoder->Close();
+            }
+        }
+    }
+}
+
 // The fallback path, forced: a GPU "without" AV1 opens H.264 and says so.
 TEST_CASE("gpu: an encoder asked for AV1 on a GPU without it opens H.264" * doctest::test_suite("gpu")) {
     SetAv1UnsupportedForTest(true);
@@ -343,10 +428,7 @@ TEST_CASE("gpu: an encoder asked for AV1 on a GPU without it opens H.264" * doct
 
 // A minimized window's 160x28 and a size past H.264's maximum: each hardware encoder either opens,
 // or refuses with kFaultSizeOutOfRange and its range, and opens at the size FitIntoLimits makes of it.
-TEST_CASE("gpu: a hardware encoder refuses a size outside its caps with its range, and opens fitted" *
-          doctest::test_suite("gpu")) {
-    std::vector<EncodeAdapter> adapters{NvidiaAdapter()};
-    if (const auto amd = AmdAdapter()) adapters.push_back(*amd);
+void RefusesSizesOutsideItsCaps(const std::vector<EncodeAdapter>& adapters) {
     for (const EncodeAdapter& adapter : adapters) {
         winrt::com_ptr<ID3D11Device>        device;
         winrt::com_ptr<ID3D11DeviceContext> context;
@@ -377,6 +459,23 @@ TEST_CASE("gpu: a hardware encoder refuses a size outside its caps with its rang
             }
         }
     }
+}
+
+TEST_CASE("gpu: a hardware encoder refuses a size outside its caps with its range, and opens fitted" *
+          doctest::test_suite("gpu")) {
+    std::vector<EncodeAdapter> adapters{NvidiaAdapter()};
+    if (const auto amd = AmdAdapter()) adapters.push_back(*amd);
+    RefusesSizesOutsideItsCaps(adapters);
+}
+
+TEST_CASE("gpu: Quick Sync refuses a size outside its caps with its range, and opens fitted" *
+          doctest::test_suite("gpu")) {
+    const auto intel = IntelAdapter();
+    if (!intel) {
+        MESSAGE("no Intel adapter: skipped");
+        return;
+    }
+    RefusesSizesOutsideItsCaps({*intel});
 }
 
 // A driver from 471.41 to 569 stops at API 11.x: the 11.1 copy records H.264 with the same colours.

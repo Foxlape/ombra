@@ -126,6 +126,7 @@ add_library(ombra_core STATIC
     src/ombra/nvenc11.cpp
     src/ombra/encode_target.cpp
     src/ombra/amf_encoder.cpp
+    src/ombra/qsv_encoder.cpp
     src/ombra/nv12_converter.cpp
     src/ombra/x264_encoder.cpp
     src/ombra/amf_probe.cpp
@@ -325,6 +326,7 @@ add_executable(ombra-tests
     tests/audio_format_tests.cpp
     tests/gputopo_tests.cpp
     tests/amf_encoder_tests.cpp
+    tests/qsv_encoder_tests.cpp
     tests/pacer_tests.cpp
     tests/encode_static_bench.cpp
     tests/reconfig_tests.cpp

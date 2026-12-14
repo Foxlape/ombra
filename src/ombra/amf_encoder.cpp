@@ -150,11 +150,6 @@ int64_t AmfHeaderSpacing(uint32_t fps, uint32_t keyframe_sec) {
     return fps <= 1000 ? int64_t(fps) : 1000;
 }
 
-bool IsAnnexB(const std::vector<uint8_t>& b) {
-    return (b.size() >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 1) ||
-           (b.size() >= 3 && b[0] == 0 && b[1] == 0 && b[2] == 1);
-}
-
 std::string AmfEncoder::ResultText(AMF_RESULT res) const {
     if (runtime_ && runtime_->trace) return Narrow(runtime_->trace->GetResultText(res));
     return "AMF_RESULT " + std::to_string(static_cast<int>(res));

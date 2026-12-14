@@ -1,5 +1,5 @@
 // The video encoder seam (IVideoEncoder) and its factory. The implementations: NVENC (nvenc.h),
-// AMF (amf_encoder.h), x264 (x264_encoder.h).
+// AMF (amf_encoder.h), Quick Sync (qsv_encoder.h), x264 (x264_encoder.h).
 #pragma once
 
 #include <windows.h>
@@ -176,6 +176,9 @@ public:
 // is decided by ResolveEncodeAdapter (encode_target.h); the device passed to Open() must be on that
 // adapter.
 std::unique_ptr<IVideoEncoder> CreateVideoEncoder(EncoderBackend backend);
+
+// Starts with a start code, as H.264 and HEVC parameter sets must for the mux to split them.
+bool IsAnnexB(const std::vector<uint8_t>& bytes);
 
 // Encoder sessions Close() left un-terminated in this process because tearing them down could crash
 // the driver (a stuck encode, a removed device). Each holds its session, device and driver threads
