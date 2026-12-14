@@ -12,7 +12,8 @@
 // benchmark; this one's saves go to the sandbox (RedirectOutputs). It still captures the desktop
 // and audio like the real one. --keep leaves it running for the next --drive run. Folder pickers
 // and Explorer never open: the driver prints "blocked: would open ..." (SetNativeWindowSink).
-// Without --engine: schema defaults, and every async list stays empty.
+// Without --engine: schema defaults, and every async list stays empty. OMBRA_UI_LANG=ru picks the
+// language (`commit ui.language` doesn't).
 //
 // A target is "text" (exact match, else prefix; "text"#2 = second match in draw order, default
 // the top-most), key:<setting.key>, x,y, gear, back or close. Commands (one per line, # comments):
@@ -22,10 +23,12 @@
 //   clearclips | seedclip SRC GAME [START LEN] [AGE]: an exact grid (the demo video): SRC's cut into
 //     clips\GAME, named and dated AGE ago (5m, 3h, 2d, 1d4h)
 //   click T | rclick T | hover T | drag T T2|dx,dy [hold] | release | scroll T NOTCHES | key [ctrl+|alt+|shift+]NAME
-//     (NAME: a letter, f1-f12, esc, enter, tab, space, arrows, home, end, pageup, comma, period,
+//     (NAME: any case; a letter, f1-f12, esc, enter, tab, space, arrows, home, end, pageup, comma, period,
 //     apps (the menu key), ...; rclick presses and releases, so its release opens a context menu)
 //     ("hold" keeps the button down so a snap shows the drag in progress; release lets go there)
-//   type "text" | set KEY JSON | commit KEY JSON (set, as if saved; no engine) | wait MS | waitfor "text" [MS]
+//     (scroll: positive NOTCHES scroll down, negative up)
+//   type "text" | retype "text" (empties the focused field first) | wait MS | waitfor "text" [MS]
+//   set KEY JSON | commit KEY JSON (set, as if saved; no engine)
 //     (set/commit fail on a key Settings doesn't know or before Settings loaded: `fixture settings`
 //     first. A quoted JSON arg is unescaped once before parsing, so a path needs "C:\\\\x\\\\y".)
 //   fixture settings [panel [game]]: seeds illustrative devices/memory, two displays and 60 fps, no engine
@@ -47,7 +50,8 @@
 //     updaterunning (the install refused) | refused (the folder refused)
 //   fixture home [on|off|waiting] [SECONDS] [game:NAME|window:NAME|displays:N] [frames:S,N,R,D]: Home
 //     with an engine's status and config (hotkeys, folder, stats), recording that subject ("game:A B"
-//     for spaces); frames: the save window held S s, N frames, R repeated, D dropped, at 60 fps.
+//     for spaces); frames: the save window held S s, N frames, R repeated, D dropped, at 60 fps
+//     (frames:30,1800,600,0 shows the stutter notice).
 //     exclusive:user|machine|none|fixed in its place: the game runs in exclusive fullscreen, with
 //     that flag ("waiting" for a game target, which pauses)
 //   fixture homeupdate STATE [KIND] [long]: Home's update plate as if update_status said STATE
@@ -66,7 +70,7 @@
 //   fixture sent [empty]: nine made-up records of what was sent (every kind; failed, unconfirmed)
 //     in the sandbox's sent_reports, then Settings; `empty` leaves none
 //   fixture ask: a made-up crash from before setup was finished, and Home asking whether to send it
-//   snap NAME [card|T|x,y,w,h] [SCALE] | backdrop PNG|gray
+//   snap NAME [card|T|x,y,w,h] [SCALE] | backdrop PNG|gray   (x,y,w,h: window pixels, not the card's)
 //   text [FILTER] | lint | expect "text" | expect-not "text" | status | engine JSON | echo ...
 // Snaps go to out\drive\NAME.png, composited opaque over the backdrop (default flat gray). Every
 // snap reports text that overflows its box (lint lists overlaps too). Lint problems, failed expects
@@ -398,6 +402,9 @@ private:
             const auto found = FindText(needle, &exact);
             if (found.empty()) {
                 std::printf("  no text matching %s on screen\n", spec.c_str());
+                if (const size_t hash = needle.rfind(L'#'); hash != std::wstring::npos && hash + 1 < needle.size() &&
+                                                            std::iswdigit(needle[hash + 1]))
+                    std::printf("  for the Nth match put #N after the quotes: \"text\"#2\n");
                 PrintNearMatches(needle);
                 return std::nullopt;
             }
@@ -655,7 +662,11 @@ private:
             return Settle();
         }
         if (c == "key") return Key(arg(1));
-        if (c == "type") {
+        if (c == "type" || c == "retype") {
+            if (c == "retype") {  // the fields have no selection, so empty the focused one by key
+                host_.DispatchForDriver(WM_KEYDOWN, VK_END, 0);
+                for (int i = 0; i < 512; ++i) host_.DispatchForDriver(WM_KEYDOWN, VK_BACK, 0);
+            }
             const std::wstring text = Widen(arg(1).size() >= 2 ? arg(1).substr(1, arg(1).size() - 2) : arg(1));
             for (wchar_t ch : text) host_.DispatchForDriver(WM_CHAR, ch, 0);
             return Settle();
@@ -751,6 +762,7 @@ private:
 
     void Key(const std::string& spec) {
         std::string s = spec;
+        for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         std::vector<UINT> mods;
         for (;;) {
             if (s.rfind("ctrl+", 0) == 0) { mods.push_back(VK_CONTROL); s = s.substr(5); }
@@ -763,14 +775,18 @@ private:
             {"backspace", VK_BACK}, {"delete", VK_DELETE}, {"up", VK_UP}, {"down", VK_DOWN},
             {"left", VK_LEFT}, {"right", VK_RIGHT}, {"home", VK_HOME}, {"end", VK_END},
             {"pageup", VK_PRIOR}, {"pagedown", VK_NEXT}, {"comma", VK_OEM_COMMA}, {"period", VK_OEM_PERIOD},
-            {"apps", VK_APPS}};
+            {"apps", VK_APPS}, {"escape", VK_ESCAPE}, {"return", VK_RETURN}};
         UINT vk = 0;
         for (const auto& [name, code] : kNames)
             if (s == name) vk = code;
-        if (!vk && s.size() >= 2 && (s[0] == 'f' || s[0] == 'F') && std::isdigit(static_cast<unsigned char>(s[1])))
+        if (!vk && s.size() >= 2 && s[0] == 'f' && std::isdigit(static_cast<unsigned char>(s[1])))
             vk = VK_F1 + static_cast<UINT>(std::atoi(s.c_str() + 1)) - 1;
         if (!vk && s.size() == 1) vk = static_cast<UINT>(std::toupper(static_cast<unsigned char>(s[0])));
-        if (!vk) return Fail("unknown key name");
+        if (!vk) {
+            std::string why = "unknown key " + spec + "; a letter or digit, f1-f12";
+            for (const auto& [name, code] : kNames) why += std::string(", ") + name;
+            return Fail(why.c_str());
+        }
         const bool alt = std::find(mods.begin(), mods.end(), static_cast<UINT>(VK_MENU)) != mods.end();
         const UINT down = alt ? WM_SYSKEYDOWN : WM_KEYDOWN, up = alt ? WM_SYSKEYUP : WM_KEYUP;
         for (UINT m : mods) host_.DispatchForDriver(down, m, 0);
