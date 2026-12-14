@@ -17,7 +17,7 @@ inline Microsoft::WRL::ComPtr<IDXGIAdapter1> AdapterForMonitor(HMONITOR mon) {
     ComPtr<IDXGIAdapter1> adapter;
     for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
         ComPtr<IDXGIOutput> output;
-        for (UINT j = 0; adapter->EnumOutputs(j, &output) != DXGI_ERROR_NOT_FOUND; ++j) {
+        for (UINT j = 0; SUCCEEDED(adapter->EnumOutputs(j, &output)); ++j) {
             DXGI_OUTPUT_DESC od{};
             if (SUCCEEDED(output->GetDesc(&od)) && od.Monitor == mon) return adapter;
             output.Reset();

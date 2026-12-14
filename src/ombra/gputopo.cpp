@@ -49,7 +49,7 @@ std::vector<AdapterFacts> EnumerateAdapters(HMONITOR target_monitor, bool driver
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) return result;
 
     IDXGIAdapter1* adapter = nullptr;
-    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
+    for (UINT i = 0; SUCCEEDED(factory->EnumAdapters1(i, &adapter)); ++i) {
         DXGI_ADAPTER_DESC1 desc{};
         if (SUCCEEDED(adapter->GetDesc1(&desc))) {
             AdapterFacts fa;
@@ -69,7 +69,8 @@ std::vector<AdapterFacts> EnumerateAdapters(HMONITOR target_monitor, bool driver
             }
 
             IDXGIOutput* output = nullptr;
-            for (UINT j = 0; adapter->EnumOutputs(j, &output) != DXGI_ERROR_NOT_FOUND; ++j) {
+            // Outside a desktop session (a service, SSH) this fails with NOT_CURRENTLY_AVAILABLE.
+            for (UINT j = 0; SUCCEEDED(adapter->EnumOutputs(j, &output)); ++j) {
                 DXGI_OUTPUT_DESC od{};
                 if (SUCCEEDED(output->GetDesc(&od))) {
                     fa.output_devices.push_back(od.DeviceName);
