@@ -1,14 +1,16 @@
 # Starts or stops an isolated engine (OMBRA_HOME) beside the real one, for end-to-end checks: its
 # own pipe, config, logs and ring, no tray icon, hotkeys or toasts, and audio off. Video still
 # records the desktop. Clips go to <Dir>\clips.
-#   powershell -ExecutionPolicy Bypass -File scripts/isolated-engine.ps1 start [-Dir DIR] [-Audio]
+#   powershell -ExecutionPolicy Bypass -File scripts/isolated-engine.ps1 start [-Dir DIR] [-Audio] [-Set KEY=JSON,...]
 #   powershell -ExecutionPolicy Bypass -File scripts/isolated-engine.ps1 stop  [-Dir DIR]
 # Talk to it with the same OMBRA_HOME:  $env:OMBRA_HOME = DIR; build\Release\ombra.com status
-# start writes a fresh config.json each time; -Audio keeps the default desktop loopback on.
+# start writes a fresh config.json each time; -Audio keeps the default desktop loopback on. -Set adds
+# settings (-Set buffer.seconds=60,encode.video_codec=hevc); a value that isn't JSON is taken as text.
 param(
     [Parameter(Mandatory = $true, Position = 0)][ValidateSet('start', 'stop')][string]$Action,
     [string]$Dir = (Join-Path $env:TEMP 'ombra-isolated'),
-    [switch]$Audio
+    [switch]$Audio,
+    [string[]]$Set = @()
 )
 # Not 'Stop': Windows PowerShell turns a redirected native stderr line into a terminating error.
 $root = Split-Path -Parent $PSScriptRoot
@@ -32,8 +34,15 @@ $config = [ordered]@{
 }
 # "audio.sources": [] falls back to the default desktop loopback, so audio off is a disabled source.
 if (-not $Audio) { $config['audio.sources'] = @(@{ id = 'source0'; kind = 'output_loopback'; enabled = $false }) }
+# powershell -File passes the list as one string; a comma inside a JSON value isn't followed by a KEY=.
+foreach ($pair in (($Set -join ',') -split ',(?=[a-z0-9_]+\.[a-z0-9_.]+=)' | Where-Object { $_ })) {
+    $key, $value = $pair -split '=', 2
+    if ($null -eq $value) { "-Set wants KEY=JSON, got $pair"; exit 1 }
+    if ($key -in 'output.root', 'buffer.file_path', 'audio.sources') { "-Set can't change $key"; exit 1 }
+    try { $config[$key] = (ConvertFrom-Json "{`"v`":$value}" -ErrorAction Stop).v } catch { $config[$key] = $value }
+}
 # No BOM, whatever the PowerShell version.
-[IO.File]::WriteAllText((Join-Path $Dir 'config.json'), (ConvertTo-Json $config -Depth 4), (New-Object Text.UTF8Encoding $false))
+[IO.File]::WriteAllText((Join-Path $Dir 'config.json'), (ConvertTo-Json $config -Depth 10), (New-Object Text.UTF8Encoding $false))
 
 $proc = Start-Process $engine -WindowStyle Hidden -PassThru
 # status waits for a starting engine only once its instance mutex exists, so poll until then.
