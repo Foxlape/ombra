@@ -6,7 +6,8 @@ translation needs no build.
 
 PNGs and log.txt go to out/translation-CODE. Exit 1 when the driver reports a problem; cut text is
 only listed, since some of it is cut in English too. Look at the PNGs as well: a bad line break
-isn't listed, and only the part of a page in view is checked.
+isn't listed, nor is a long side menu label, which widens the menu and squeezes the page. Only the
+part of a page in view is checked.
 """
 import argparse
 import glob
@@ -70,6 +71,8 @@ def main():
             page = snap.group(1)
         elif re.search(r"\btrimmed\b", line.rpartition('"')[2]):
             cut.setdefault(line.strip(), page)
+        elif "FAIL layout lint" in line:
+            continue  # its problems are the lines above it
         elif re.search("overflow|overlap|fail ", re.sub('".*"', "", line), re.I):  # not the text itself
             problems.setdefault(line.strip(), page)
     for title, found in (("layout problems", problems), ("cut with an ellipsis", cut)):
