@@ -492,7 +492,10 @@ std::vector<FieldSpec> ParseSchema(const ombra::JsonValue& schema_obj) {
 HomeScreen::HomeScreen(ScreenHost* host) : host_(host) {
     update_notes_btn_.label = ombra::Tr(L"What's new");
     update_notes_btn_.in_row = update_action_btn_.in_row = true;
-    update_notes_btn_.on_click = update_action_btn_.on_click = [this]() { OpenWhatsNew(); };
+    update_notes_btn_.on_click = update_action_btn_.on_click = [this]() {
+        if (exclusive_.game.empty()) OpenWhatsNew();
+        else OpenExclusiveSheet();
+    };
     ApplyUpdate({});
     replay_card_.title = ombra::Tr(L"Instant Replay");
     hint_suffix_ = ombra::Tr(L"Press {0} to save your replay");  // the hint line, {0} where the keys go
@@ -748,6 +751,8 @@ void HomeScreen::MarkEngineUnavailable() {
     engine_unavailable_ = true;
     live_stats_str_.clear();
     notice_text_.clear();
+    exclusive_ = {};
+    RefreshOfferButtons();
     my_recording_ = false;  // nothing to stop; the next status says otherwise
     my_elapsed_ = {};
     RefreshReplayDetail();
@@ -768,12 +773,13 @@ void HomeScreen::UpdateState(const ombra::JsonValue* status_resp, const ombra::J
         status_target_ = status_target && status_target->type == ombra::JsonValue::Type::String ? status_target->str : std::string();
         const auto* game = status_resp->Find("current_game");  // null while no game runs
         running_game_ = game && game->type == ombra::JsonValue::Type::String ? Utf8ToWide(game->str) : std::wstring();
+        exclusive_ = ParseExclusiveView(*status_resp);
+        RefreshOfferButtons();
         waiting_text_.clear();
-        if (is_armed_ && have_armed && !armed->b) {
-            const auto* target = status_resp->Find("target");
-            const bool  window = target && target->type == ombra::JsonValue::Type::String && target->str == "window";
-            waiting_text_ = ombra::Tr(window ? L"Waiting for the window" : L"Waiting for a game");
-        }
+        if (is_armed_ && have_armed && !armed->b)
+            waiting_text_ = ombra::Tr(exclusive_.paused             ? L"Paused for this game"
+                                      : status_target_ == "window" ? L"Waiting for the window"
+                                                                   : L"Waiting for a game");
         if (const auto* v = status_resp->Find("buffer_fill_pct"); v && v->type == ombra::JsonValue::Type::Number) {
             double private_mb = 0.0;
             if (const auto* r = status_resp->Find("rss_private_mb"); r && r->type == ombra::JsonValue::Type::Number) private_mb = r->num;
@@ -794,8 +800,10 @@ void HomeScreen::UpdateState(const ombra::JsonValue* status_resp, const ombra::J
         }
         notice_text_.clear();
         notice_tone_ = 0;
-        // Only while recording: a disarmed ring still holds the last game's footage.
-        if (const auto* f = status_resp->Find("frames"); f && f->type == ombra::JsonValue::Type::Object && have_armed && armed->b) {
+        // Only while recording: a disarmed ring still holds the last game's footage. Not of a game
+        // that isn't in the picture: its own plate says so.
+        if (const auto* f = status_resp->Find("frames"); f && f->type == ombra::JsonValue::Type::Object && have_armed &&
+                                                         armed->b && exclusive_.game.empty()) {
             auto num = [](const ombra::JsonValue* o, const char* key) {
                 const auto* v = o->Find(key);
                 return v && v->type == ombra::JsonValue::Type::Number ? v->num : 0.0;
@@ -905,12 +913,15 @@ float HomeScreen::NoticeWidth(float s) const {
 }
 
 float HomeScreen::UpdateHeight(float s) const {
-    if (HomeUpdateOffer(update_) == UpdateOffer::None) return 0.0f;
+    if (!HasOffer()) return 0.0f;
     const Sizes z = host_ ? host_->GetTheme().size : Sizes{};
     return z.space_sm() * s + z.control_sm() * s + 2 * z.space_sm() * s;
 }
 
 std::wstring HomeScreen::UpdateHeadline() const {
+    if (!exclusive_.game.empty())
+        return exclusive_.fixed ? ombra::TrF(L"Restart {0} to record it", {exclusive_.game})
+                                : ombra::TrF(L"{0} can't be recorded in this fullscreen mode", {exclusive_.game});
     const std::wstring name = L"" OMBRA_PRODUCT_NAME " " + Utf8ToWide(update_.latest);
     return HomeUpdateOffer(update_) == UpdateOffer::Install ? ombra::TrF(L"{0} is ready", {name})
                                                             : ombra::TrF(L"{0} is out", {name});
@@ -925,19 +936,23 @@ float HomeScreen::UpdateRow(ID2D1DeviceContext* dc, const Theme& t, float s, flo
     const paint::Paint p{dc, t, s};
     const Sizes& z = t.size;
     const LayoutContext ctx{s, &t};
-    const UpdateOffer offer = HomeUpdateOffer(update_);
-    const bool scoop = offer == UpdateOffer::Scoop;
-    if (offer == UpdateOffer::None) return 0.0f;
+    const bool exclusive = !exclusive_.game.empty();
+    const bool scoop = !exclusive && HomeUpdateOffer(update_) == UpdateOffer::Scoop;
+    if (!HasOffer()) return 0.0f;
     const float sp = z.space_sm() * s, dot = z.space_xs() * 0.75f * s;
-    const std::wstring head = UpdateHeadline();
+    std::wstring head = UpdateHeadline();
     const float chip_w = scoop ? p.TextW(kScoopUpdateCommand, TypeRole::Mono) + 2 * z.space_xs() * s : 0.0f;
     const D2D1_SIZE_F nm = update_notes_btn_.visible ? update_notes_btn_.Measure({}, ctx) : D2D1_SIZE_F{};
-    const D2D1_SIZE_F am = update_action_btn_.Measure({}, ctx);
-    const float fixed = 2 * dot + sp + (scoop ? sp + chip_w : 0.0f) + (nm.width > 0 ? sp * 1.5f + nm.width : 0.0f) + sp + am.width;
+    const D2D1_SIZE_F am = update_action_btn_.visible ? update_action_btn_.Measure({}, ctx) : D2D1_SIZE_F{};
+    const float fixed = 2 * dot + sp + (scoop ? sp + chip_w : 0.0f) + (nm.width > 0 ? sp * 1.5f + nm.width : 0.0f) +
+                        (am.width > 0 ? sp + am.width : 0.0f);
+    // A long name would cut the end off, which is the part that matters.
+    if (exclusive && p.TextW(head, TypeRole::Label) > max_w - fixed)
+        head = ombra::Tr(exclusive_.fixed ? L"Restart the game to record it" : L"This game can't be recorded in this fullscreen mode");
     const float head_w = (std::max)(0.0f, (std::min)(p.TextW(head, TypeRole::Label), max_w - fixed));
     if (!dc) return fixed + head_w;
     float w = 0;
-    p.Circle(x + dot, cy, dot, t.color.accent);
+    p.Circle(x + dot, cy, dot, exclusive ? t.color.warning : t.color.accent);
     w += 2 * dot + sp;
     const float lh = LineHeight(TypeRole::Label) * s;
     p.Text(head, TypeRole::Label, D2D1::RectF(x + w, cy - lh * 0.5f, x + w + head_w + 1, cy + lh * 0.5f), t.color.text,
@@ -959,6 +974,7 @@ float HomeScreen::UpdateRow(ID2D1DeviceContext* dc, const Theme& t, float s, flo
         update_notes_btn_.Draw(dc, t, s);
         w += nm.width;
     }
+    if (am.width <= 0) return w;
     w += sp;
     update_action_btn_.Arrange(D2D1::RectF(x + w, cy - am.height * 0.5f, x + w + am.width, cy + am.height * 0.5f), ctx);
     update_action_btn_.Draw(dc, t, s);
@@ -966,12 +982,23 @@ float HomeScreen::UpdateRow(ID2D1DeviceContext* dc, const Theme& t, float s, flo
 }
 
 float HomeScreen::UpdateWidth(float s) const {
-    if (!host_ || HomeUpdateOffer(update_) == UpdateOffer::None) return 0.0f;
+    if (!host_ || !HasOffer()) return 0.0f;
     return UpdateRow(nullptr, host_->GetTheme(), s, 0, 0, 1.0e6f) + 2 * host_->GetTheme().size.space_md() * s;
 }
 
 void HomeScreen::ApplyUpdate(UpdateView v) {
     update_ = std::move(v);
+    RefreshOfferButtons();
+}
+
+void HomeScreen::RefreshOfferButtons() {
+    if (!exclusive_.game.empty()) {
+        update_notes_btn_.visible = false;
+        update_action_btn_.visible = !exclusive_.fixed;  // a restart is all that's left
+        update_action_btn_.label = ombra::Tr(L"How to fix");
+        update_action_btn_.kind = ButtonControl::Kind::Primary;
+        return;
+    }
     const UpdateOffer offer = HomeUpdateOffer(update_);
     const bool scoop = offer == UpdateOffer::Scoop;
     update_notes_btn_.visible = offer != UpdateOffer::None && !scoop;
@@ -1006,6 +1033,93 @@ void HomeScreen::RequestUpdateStatus() {
 void HomeScreen::SeedUpdateForSnapshot(UpdateView v) {
     update_seeded_ = true;
     ApplyUpdate(std::move(v));
+}
+
+ExclusiveView ParseExclusiveView(const ombra::JsonValue& status) {
+    using T = ombra::JsonValue::Type;
+    const auto str = [](const ombra::JsonValue& o, const char* key) {
+        const auto* v = o.Find(key);
+        return v && v->type == T::String ? v->str : std::string();
+    };
+    const auto yes = [](const ombra::JsonValue& o, const char* key) {
+        const auto* v = o.Find(key);
+        return v && v->type == T::Bool && v->b;
+    };
+    ExclusiveView out;
+    const auto* e = status.Find("exclusive_fullscreen");
+    if (!e || e->type != T::Object) return out;
+    // Switched off with no recording running, there's nothing to fix.
+    const auto* mine = status.Find("my_recording");
+    if (!yes(status, "enabled") && !(mine && mine->type == T::Object)) return out;
+    out.game   = Utf8ToWide(str(*e, "game"));
+    out.exe    = str(*e, "exe");
+    out.flag   = str(*e, "flag");
+    out.fixed  = yes(*e, "fixed");
+    out.paused = !out.game.empty() && !yes(status, "armed") && str(status, "target") != "monitor";
+    return out;
+}
+
+void HomeScreen::OpenExclusiveSheet(bool manual) {
+    if (!host_ || exclusive_.game.empty()) return;
+    using K = NoteBlock::Kind;
+    const std::wstring path = Utf8ToWide(exclusive_.exe);
+    const std::wstring exe  = path.substr(path.find_last_of(L'\\') + 1);
+    auto sheet = std::make_unique<NotesSheet>();
+    sheet->title    = ombra::TrF(L"{0} can't be recorded right now", {exclusive_.game});
+    sheet->subtitle = ombra::Tr(L"It runs in exclusive fullscreen.");
+    sheet->sections.push_back({ombra::Tr(L"What's wrong"), {{K::Text, ombra::Tr(exclusive_.paused
+        ? L"Exclusive fullscreen is an older mode where the game takes over the display. Windows then gives " OMBRA_PRODUCT_NAME
+          L" your desktop instead of the game, so recording is paused until the game leaves that mode."
+        : L"Exclusive fullscreen is an older mode where the game takes over the display. Windows then gives " OMBRA_PRODUCT_NAME
+          L" your desktop instead of the game, so clips show the desktop until the game leaves that mode.")}}});
+    sheet->confirm_text = N_(L"Close");
+    sheet->cancel_text.clear();
+    sheet->confirm_secondary = true;
+    if (exclusive_.flag == "user" && !manual) {
+        sheet->sections.push_back({ombra::Tr(L"The fix"), {
+            {K::Text, ombra::TrF(L"“Disable fullscreen optimizations” is ticked for {0} in Windows. " OMBRA_PRODUCT_NAME " can untick it.", {exe})},
+            {K::Bullet, ombra::Tr(L"The game stays fullscreen. Only the way Windows shows it changes.")},
+            {K::Bullet, ombra::Tr(L"It takes effect the next time you start the game.")},
+            {K::Bullet, ombra::TrF(L"To tick it again, right-click {0} and choose Properties, then Compatibility.", {exe})}}});
+        sheet->confirm_text = N_(L"Untick it");
+        sheet->cancel_text  = N_(L"Not now");
+        sheet->confirm_secondary = false;
+        sheet->foot = ombra::Tr(L"Changes one Windows setting, for this game only.");
+        sheet->on_confirm = [this, asked = exclusive_.exe]() {
+            if (!host_) return;
+            ombra::JsonValue req = ombra::JsonValue::MakeObject();
+            req.Set("type", ombra::JsonValue::MakeStr("untick_fullscreen_flag"));
+            req.Set("exe", ombra::JsonValue::MakeStr(asked));
+            host_->RequestAsync(std::move(req), 2000, [this, asked](std::optional<ombra::JsonValue> resp) {
+                if (exclusive_.exe != asked) return;  // the game closed meanwhile
+                const auto* ok = resp ? resp->Find("ok") : nullptr;
+                if (ok && ok->type == ombra::JsonValue::Type::Bool && ok->b) {
+                    exclusive_.fixed = true;  // as the next status says
+                    RefreshOfferButtons();
+                } else {
+                    OpenExclusiveSheet(true);
+                }
+                if (host_) host_->RequestRepaint();
+            });
+        };
+    } else if (exclusive_.flag == "user") {
+        sheet->sections.push_back({ombra::Tr(L"The fix"), {
+            {K::Text, ombra::Tr(L"" OMBRA_PRODUCT_NAME " couldn't untick “Disable fullscreen optimizations”. After you quit the game:")},
+            {K::Bullet, ombra::TrF(L"Right-click {0} and choose Properties, then Compatibility.", {exe})},
+            {K::Bullet, ombra::Tr(L"Untick “Disable fullscreen optimizations”, then start the game again.")}}});
+    } else if (exclusive_.flag == "machine") {
+        sheet->sections.push_back({ombra::Tr(L"The fix"), {
+            {K::Text, ombra::Tr(L"“Disable fullscreen optimizations” is ticked for every user of this PC, which only an "
+                                L"administrator can change. After you quit the game:")},
+            {K::Bullet, ombra::TrF(L"Right-click {0} and choose Properties, then Compatibility.", {exe})},
+            {K::Bullet, ombra::Tr(L"Choose “Change settings for all users”.")},
+            {K::Bullet, ombra::Tr(L"Untick “Disable fullscreen optimizations”, then start the game again.")}}});
+    } else {
+        sheet->sections.push_back({ombra::Tr(L"What to do"), {{K::Text, ombra::Tr(exclusive_.paused
+            ? L"In the game's video settings, choose Windowed Fullscreen or Borderless instead of Fullscreen. Recording starts again on its own."
+            : L"In the game's video settings, choose Windowed Fullscreen or Borderless instead of Fullscreen. Clips then show the game again.")}}});
+    }
+    host_->ShowSheet(std::move(sheet));
 }
 
 void HomeScreen::OpenWhatsNew() {
@@ -1089,7 +1203,9 @@ float HomeScreen::RowTileMinWidth(float s) const {
     const paint::Paint p{nullptr, t, s};
     const Sizes& z = t.size;
     const float foot = p.TextW(replay_card_.foot_label, TypeRole::Caption) + (z.space_sm() + z.switch_w()) * s;
-    return (std::max)(foot, p.TextW(replay_card_.title, TypeRole::Title)) + 2 * z.card_padding() * s;
+    // Why nothing records is the line that must stay whole ("Paused for this game").
+    const float why = is_armed_ && !engine_unavailable_ ? p.TextW(waiting_text_, TypeRole::Body) + 1 : 0.0f;
+    return (std::max)({foot, p.TextW(replay_card_.title, TypeRole::Title), why}) + 2 * z.card_padding() * s;
 }
 
 D2D1_SIZE_F HomeScreen::Measure(float max_w, float max_h, float s) const {
@@ -1199,8 +1315,8 @@ void HomeScreen::Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_scal
                {TextAlign::Leading, false, true});
         plates_bottom = plate.bottom;
     }
-    if (HomeUpdateOffer(update_) != UpdateOffer::None) {
-        // A newer release, on its own plate under the others, as wide as the hint's; the row
+    if (HasOffer()) {
+        // A game that can't be recorded or a newer release, on its own plate under the others, as wide as the hint's; the row
         // centred in it (its headline cut short when the tiles are narrower than the row).
         const float v = theme.size.space_sm() * s, pad = theme.size.space_md() * s;
         const auto plate = D2D1::RectF(hint_plate.left, plates_bottom + v, hint_plate.right,

@@ -47,7 +47,9 @@
 //     updaterunning (the install refused) | refused (the folder refused)
 //   fixture home [on|off|waiting] [SECONDS] [game:NAME|window:NAME|displays:N] [frames:S,N,R,D]: Home
 //     with an engine's status and config (hotkeys, folder, stats), recording that subject ("game:A B"
-//     for spaces); frames: the save window held S s, N frames, R repeated, D dropped, at 60 fps
+//     for spaces); frames: the save window held S s, N frames, R repeated, D dropped, at 60 fps.
+//     exclusive:user|machine|none|fixed in its place: the game runs in exclusive fullscreen, with
+//     that flag ("waiting" for a game target, which pauses)
 //   fixture homeupdate STATE [KIND] [long]: Home's update plate as if update_status said STATE
 //     (ready|available|...) for KIND (installer|portable|scoop), 0.2.7 -> 0.2.9 with two releases'
 //     notes (long: seven, to scroll); after `fixture home` for the rest of Home. Its buttons
@@ -832,7 +834,15 @@ private:
         // SECONDS given (the demo video): that buffer length and a same-GPU encode, no "(cross-GPU)".
         status.Set("gpu_topology", JsonValue::MakeStr(seconds.empty() ? "T2" : "T1"));
         status.Set("fps", JsonValue::MakeNum(60));
-        if (!frames.empty()) {
+        if (frames.rfind("exclusive:", 0) == 0) {
+            const std::string flag = frames.substr(10);
+            JsonValue e = JsonValue::MakeObject();
+            e.Set("game", JsonValue::MakeStr(kind == "game" ? name : "Counter-Strike 2"));
+            e.Set("exe", JsonValue::MakeStr("C:\\Games\\Sample\\game.exe"));
+            e.Set("flag", JsonValue::MakeStr(flag == "fixed" ? "none" : flag));
+            e.Set("fixed", JsonValue::MakeBool(flag == "fixed"));
+            status.Set("exclusive_fullscreen", std::move(e));
+        } else if (!frames.empty()) {
             double v[4] = {};
             if (sscanf_s(frames.c_str(), "frames:%lf,%lf,%lf,%lf", &v[0], &v[1], &v[2], &v[3]) != 4)
                 return Fail("fixture home: frames:SECONDS,FRAMES,REPEATED,DROPPED");

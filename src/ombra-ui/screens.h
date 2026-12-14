@@ -79,6 +79,15 @@ UpdateView ParseUpdateView(const ombra::JsonValue& resp);
 // installs (Scoop). Nothing while the engine checks, downloads or installs, or once a check failed.
 enum class UpdateOffer { None, Install, Download, Scoop };
 UpdateOffer HomeUpdateOffer(const UpdateView& u);
+// get_status.exclusive_fullscreen: a game Ombra can't record in the fullscreen mode it runs in.
+struct ExclusiveView {
+    std::wstring game;      // empty: none, or nothing is being recorded anyway
+    std::string  exe;       // full path
+    std::string  flag;      // who ticked "Disable fullscreen optimizations": user, machine or none
+    bool fixed  = false;    // unticked since it was seen: the game needs a restart
+    bool paused = false;    // recording waits for the game. Recording displays goes on, without the game
+};
+ExclusiveView ParseExclusiveView(const ombra::JsonValue& status);
 // The card's status line, and whether it reports a failure. `now_unix` for "checked 2 hours ago".
 std::wstring UpdateStatusLine(const UpdateView& u, bool auto_install, int64_t now_unix, bool* is_error);
 
@@ -401,6 +410,7 @@ public:
     // --drive and tests: Home as if update_status said `v` (the engine is never asked or told).
     void SeedUpdateForSnapshot(UpdateView v);
     const UpdateView& UpdateForTest() const { return update_; }
+    const ExclusiveView& ExclusiveForTest() const { return exclusive_; }
     void ClickBufferToggleForTest(bool checked) { replay_card_.toggle.on = checked; replay_card_.toggle.on_change(checked); }
     // output.root, expanded: where the Clips screen looks.
     const std::wstring& OutputFolder() const { return output_folder_str_; }
@@ -415,7 +425,7 @@ private:
     float BelowTiles(float s) const;       // the gap, hint and stats lines under the tiles
     float HintPlateWidth(float s) const;   // the wider of the hint and stats lines, plate included
     float ColumnTileHeight(bool with_foot, float s) const;
-    float RowTileMinWidth(float s) const;  // Replay's title, and its foot label beside the switch, untrimmed
+    float RowTileMinWidth(float s) const;  // Replay's title, why it waits, and its foot label beside the switch, untrimmed
 
     // Instant Replay (its foot is the on/off switch), Record (the user's own recording) and Clips.
     // Screenshot was dropped from Home; its hotkey still works.
@@ -448,12 +458,19 @@ private:
     void         RequestUpdateStatus();
     void         OpenWhatsNew();
     std::wstring UpdateHeadline() const;
+    // A game that can't be recorded in its fullscreen mode takes the update's plate, and the frame
+    // notice's: its button opens what's wrong and the fix. `manual`: Ombra couldn't untick the box,
+    // so the steps to do it by hand.
+    void          OpenExclusiveSheet(bool manual = false);
+    ExclusiveView exclusive_;
+    bool HasOffer() const { return !exclusive_.game.empty() || HomeUpdateOffer(update_) != UpdateOffer::None; }
     float        UpdateHeight(float s) const;  // the gap and plate, 0 without an offer
     float        UpdateWidth(float s) const;   // the plate's own width, before matching the hint's
     // The plate's row from `x`, centred on `cy`; returns its width. Measures only without `dc`.
     // Past `max_w` the headline is cut short.
     float        UpdateRow(ID2D1DeviceContext* dc, const Theme& t, float s, float x, float cy, float max_w) const;
-    void         ApplyUpdate(UpdateView v);  // update_, and the buttons' labels to match
+    void         ApplyUpdate(UpdateView v);  // update_, and the buttons to match
+    void         RefreshOfferButtons();      // which of the plate's buttons show, and what they say
     UpdateView   update_;
     bool         update_pending_ = false;
     bool         update_seeded_  = false;  // a snapshot seed: never overwritten, never sent on

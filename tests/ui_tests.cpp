@@ -2763,6 +2763,140 @@ TEST_CASE("ui: Home's update plate opens the notes, which scroll and answer like
     CHECK(sheet->last_result == ModalDialog::Result::Cancel);
 }
 
+TEST_CASE("ui: Home says a game in exclusive fullscreen can't be recorded, and offers the fix") {
+    HeadlessDraw h(1280, 800);
+    REQUIRE(h.ok);
+    struct AnsweringHost : FakeScreenHost {
+        std::vector<JsonValue> unticks;
+        std::optional<JsonValue> answer;
+        void RequestAsync(JsonValue req, DWORD, std::function<void(std::optional<JsonValue>)> done) override {
+            const auto* type = req.Find("type");
+            if (!type || type->str != "untick_fullscreen_flag") return;
+            unticks.push_back(std::move(req));
+            done(answer);
+        }
+    } host;
+    REQUIRE(host.GetTheme().InitFonts(h.theme.dwrite.Get()));
+    HomeScreen screen(&host);
+    const auto status = [&](const char* target, bool enabled, bool armed, const char* flag, bool fixed,
+                            const char* name = "Game") {
+        JsonValue e = JsonValue::MakeObject();
+        e.Set("game", JsonValue::MakeStr(name));
+        e.Set("exe", JsonValue::MakeStr("C:\\Games\\game.exe"));
+        e.Set("flag", JsonValue::MakeStr(flag));
+        e.Set("fixed", JsonValue::MakeBool(fixed));
+        JsonValue s = JsonValue::MakeObject();
+        s.Set("enabled", JsonValue::MakeBool(enabled));
+        s.Set("armed", JsonValue::MakeBool(armed));
+        s.Set("target", JsonValue::MakeStr(target));
+        s.Set("exclusive_fullscreen", std::move(e));
+        screen.UpdateState(&s, nullptr);
+        screen.Layout(D2D1::RectF(0, 0, 1280, 800), 1.0f);
+    };
+    const auto draw = [&] {
+        DrawProbe probe(h.theme.dwrite.Get());
+        g_draw_probe = &probe;
+        h.dc->BeginDraw();
+        screen.Draw(h.dc.Get(), host.GetTheme(), 1.0f);
+        const HRESULT hr = h.dc->EndDraw();
+        g_draw_probe = nullptr;
+        REQUIRE(SUCCEEDED(hr));
+        return probe.texts;
+    };
+    const auto find = [](const std::vector<DrawnText>& texts, const wchar_t* text) -> const DrawnText* {
+        for (const auto& t : texts) {
+            if (t.text == text) return &t;
+        }
+        return nullptr;
+    };
+    const auto open = [&]() -> NotesSheet* {
+        host.sheet.reset();
+        const auto texts = draw();
+        const DrawnText* button = find(texts, L"How to fix");
+        if (!button) return nullptr;
+        const D2D1_POINT_2F at{(button->rect.left + button->rect.right) / 2, (button->rect.top + button->rect.bottom) / 2};
+        screen.OnMouseDown(at);
+        screen.OnMouseUp(at);
+        return dynamic_cast<NotesSheet*>(host.sheet.get());
+    };
+    const wchar_t* const kHeadline = L"Game can't be recorded in this fullscreen mode";
+
+    // The plate goes before an update's.
+    UpdateView v;
+    v.state = "ready";
+    v.kind = "installer";
+    v.latest = "0.2.9";
+    screen.SeedUpdateForSnapshot(v);
+    status("game", true, false, "user", false);
+    CHECK(screen.ReplayDetailForTest() == L"Paused for this game");
+    auto texts = draw();
+    CHECK(find(texts, kHeadline));
+    CHECK_FALSE(find(texts, L"Ombra 0.2.9 is ready"));
+    CHECK_FALSE(find(texts, L"What's new"));
+
+    // A row too narrow for a long name keeps the message and drops the name.
+    status("game", true, false, "user", false, "A Game With A Very Long Name That Goes On And On, Remastered Definitive Anniversary Edition");
+    screen.Layout(D2D1::RectF(0, 0, 900, 800), 1.0f);
+    CHECK(find(draw(), L"This game can't be recorded in this fullscreen mode"));
+    status("game", true, false, "user", false);
+
+    // A box ticked for this user: Ombra unticks it, for that exe, and then asks for a restart.
+    NotesSheet* sheet = open();
+    REQUIRE(sheet);
+    CHECK(sheet->confirm_text == L"Untick it");
+    CHECK(host.unticks.empty());
+    JsonValue ok = JsonValue::MakeObject();
+    ok.Set("ok", JsonValue::MakeBool(true));
+    host.answer = ok;
+    REQUIRE(sheet->on_confirm);
+    sheet->on_confirm();
+    REQUIRE(host.unticks.size() == 1);
+    CHECK(host.unticks[0].Find("exe")->str == "C:\\Games\\game.exe");
+    texts = draw();
+    CHECK(find(texts, L"Restart Game to record it"));
+    CHECK_FALSE(find(texts, L"How to fix"));
+
+    // Refused, or no answer: the steps to do it by hand.
+    status("game", true, false, "user", false);
+    sheet = open();
+    REQUIRE(sheet);
+    host.answer.reset();
+    auto refused = std::move(host.sheet);
+    sheet->on_confirm();
+    sheet = dynamic_cast<NotesSheet*>(host.sheet.get());
+    REQUIRE(sheet);
+    CHECK(sheet->confirm_text == L"Close");
+    CHECK_FALSE(sheet->on_confirm);
+    CHECK(find(draw(), kHeadline));
+
+    // Ticked for every user, or not ticked at all: nothing Ombra can change.
+    for (const char* flag : {"machine", "none"}) {
+        CAPTURE(flag);
+        status("game", true, false, flag, false);
+        sheet = open();
+        REQUIRE(sheet);
+        CHECK(sheet->confirm_text == L"Close");
+        CHECK(sheet->cancel_text.empty());
+        CHECK_FALSE(sheet->on_confirm);
+    }
+
+    // Recording displays goes on: the plate shows, and nothing says it's paused.
+    status("monitor", true, true, "none", false);
+    CHECK_FALSE(screen.ExclusiveForTest().paused);
+    CHECK(screen.ReplayDetailForTest() != L"Paused for this game");
+    sheet = open();
+    REQUIRE(sheet);
+    for (const auto& section : sheet->sections) {
+        for (const auto& block : section.blocks) CHECK(block.text.find(L"paused") == std::wstring::npos);
+    }
+
+    // Switched off: nothing to fix, and the update has its plate back.
+    status("game", false, false, "user", false);
+    texts = draw();
+    CHECK_FALSE(find(texts, kHeadline));
+    CHECK(find(texts, L"Ombra 0.2.9 is ready"));
+}
+
 bool Near(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) {
     return std::abs(a.r - b.r) < 0.02f && std::abs(a.g - b.g) < 0.02f && std::abs(a.b - b.b) < 0.02f;
 }

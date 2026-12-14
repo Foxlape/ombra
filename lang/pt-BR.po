@@ -1089,6 +1089,7 @@ msgid "Apply"
 msgstr "Aplicar"
 
 #: src/ombra-ui/overlay_window.cpp
+#: src/ombra-ui/screens.cpp
 msgid "Not now"
 msgstr "Agora não"
 
@@ -1525,6 +1526,10 @@ msgid "{0}: the {1} sent {2} of {3} fps"
 msgstr "{0}: {1} enviou {2} de {3} fps"
 
 #: src/ombra-ui/screens.cpp
+msgid "Paused for this game"
+msgstr "Pausado para este jogo"
+
+#: src/ombra-ui/screens.cpp
 msgid "Waiting for the window"
 msgstr "Aguardando a janela"
 
@@ -1561,6 +1566,16 @@ msgstr[1] "Pressione {0} para salvar os últimos {1} segundos"
 
 #. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/screens.cpp
+msgid "Restart {0} to record it"
+msgstr "Reinicie {0} para gravar"
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "{0} can't be recorded in this fullscreen mode"
+msgstr "Não dá para gravar {0} neste modo de tela cheia"
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
 msgid "{0} is ready"
 msgstr "A versão {0} está pronta"
 
@@ -1570,12 +1585,112 @@ msgid "{0} is out"
 msgstr "A versão {0} foi lançada"
 
 #: src/ombra-ui/screens.cpp
+msgid "Restart the game to record it"
+msgstr "Reinicie o jogo para gravar"
+
+#: src/ombra-ui/screens.cpp
+msgid "This game can't be recorded in this fullscreen mode"
+msgstr "Não dá para gravar este jogo neste modo de tela cheia"
+
+#: src/ombra-ui/screens.cpp
+msgid "How to fix"
+msgstr "Como resolver"
+
+#: src/ombra-ui/screens.cpp
 msgid "Update now"
 msgstr "Atualizar agora"
 
 #: src/ombra-ui/screens.cpp
 msgid "Download"
 msgstr "Baixar"
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "{0} can't be recorded right now"
+msgstr "Não dá para gravar {0} agora"
+
+#: src/ombra-ui/screens.cpp
+msgid "It runs in exclusive fullscreen."
+msgstr "Está em tela cheia exclusiva."
+
+#: src/ombra-ui/screens.cpp
+msgid "What's wrong"
+msgstr "O que está acontecendo"
+
+#: src/ombra-ui/screens.cpp
+msgid "Exclusive fullscreen is an older mode where the game takes over the display. Windows then gives Ombra your desktop instead of the game, so recording is paused until the game leaves that mode."
+msgstr "A tela cheia exclusiva é um modo antigo em que o jogo assume o controle da tela. O Windows então entrega ao Ombra a área de trabalho em vez do jogo, por isso a gravação fica pausada até o jogo sair desse modo."
+
+#: src/ombra-ui/screens.cpp
+msgid "Exclusive fullscreen is an older mode where the game takes over the display. Windows then gives Ombra your desktop instead of the game, so clips show the desktop until the game leaves that mode."
+msgstr "A tela cheia exclusiva é um modo antigo em que o jogo assume o controle da tela. O Windows então entrega ao Ombra a área de trabalho em vez do jogo, por isso os clipes mostram a área de trabalho até o jogo sair desse modo."
+
+#: src/ombra-ui/screens.cpp
+msgid "Close"
+msgstr "Fechar"
+
+#: src/ombra-ui/screens.cpp
+msgid "The fix"
+msgstr "A solução"
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "“Disable fullscreen optimizations” is ticked for {0} in Windows. Ombra can untick it."
+msgstr "“Desabilitar otimizações de tela inteira” está marcada para {0} no Windows. O Ombra pode desmarcá-la."
+
+#: src/ombra-ui/screens.cpp
+msgid "The game stays fullscreen. Only the way Windows shows it changes."
+msgstr "O jogo continua em tela cheia. Só muda a forma como o Windows o exibe."
+
+#: src/ombra-ui/screens.cpp
+msgid "It takes effect the next time you start the game."
+msgstr "Vale a partir da próxima vez que você abrir o jogo."
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "To tick it again, right-click {0} and choose Properties, then Compatibility."
+msgstr "Para marcar de novo, clique com o botão direito em {0} e escolha Propriedades e depois Compatibilidade."
+
+#: src/ombra-ui/screens.cpp
+msgid "Untick it"
+msgstr "Desmarcar"
+
+#: src/ombra-ui/screens.cpp
+msgid "Changes one Windows setting, for this game only."
+msgstr "Muda uma configuração do Windows, só para este jogo."
+
+#: src/ombra-ui/screens.cpp
+msgid "Ombra couldn't untick “Disable fullscreen optimizations”. After you quit the game:"
+msgstr "O Ombra não conseguiu desmarcar “Desabilitar otimizações de tela inteira”. Depois de sair do jogo:"
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "Right-click {0} and choose Properties, then Compatibility."
+msgstr "Clique com o botão direito em {0} e escolha Propriedades e depois Compatibilidade."
+
+#: src/ombra-ui/screens.cpp
+msgid "Untick “Disable fullscreen optimizations”, then start the game again."
+msgstr "Desmarque “Desabilitar otimizações de tela inteira” e abra o jogo de novo."
+
+#: src/ombra-ui/screens.cpp
+msgid "“Disable fullscreen optimizations” is ticked for every user of this PC, which only an administrator can change. After you quit the game:"
+msgstr "“Desabilitar otimizações de tela inteira” está marcada para todos os usuários deste PC, e só um administrador pode mudar isso. Depois de sair do jogo:"
+
+#: src/ombra-ui/screens.cpp
+msgid "Choose “Change settings for all users”."
+msgstr "Escolha “Alterar configurações para todos os usuários”."
+
+#: src/ombra-ui/screens.cpp
+msgid "What to do"
+msgstr "O que fazer"
+
+#: src/ombra-ui/screens.cpp
+msgid "In the game's video settings, choose Windowed Fullscreen or Borderless instead of Fullscreen. Recording starts again on its own."
+msgstr "Nas configurações de vídeo do jogo, escolha Tela cheia em janela ou Sem bordas em vez de Tela cheia. A gravação volta sozinha."
+
+#: src/ombra-ui/screens.cpp
+msgid "In the game's video settings, choose Windowed Fullscreen or Borderless instead of Fullscreen. Clips then show the game again."
+msgstr "Nas configurações de vídeo do jogo, escolha Tela cheia em janela ou Sem bordas em vez de Tela cheia. Os clipes voltam a mostrar o jogo."
 
 #. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/screens.cpp
@@ -3884,6 +3999,3 @@ msgstr "Ontem {0}"
 msgctxt "date: month, day, time or year"
 msgid "{0} {1} {2}"
 msgstr "{1} {0} {2}"
-
-#~ msgid "Check Windows Security"
-#~ msgstr "Verifique a Segurança do Windows"

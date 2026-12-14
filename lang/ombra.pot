@@ -1081,6 +1081,7 @@ msgid "Apply"
 msgstr ""
 
 #: src/ombra-ui/overlay_window.cpp
+#: src/ombra-ui/screens.cpp
 msgid "Not now"
 msgstr ""
 
@@ -1517,6 +1518,10 @@ msgid "{0}: the {1} sent {2} of {3} fps"
 msgstr ""
 
 #: src/ombra-ui/screens.cpp
+msgid "Paused for this game"
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
 msgid "Waiting for the window"
 msgstr ""
 
@@ -1553,6 +1558,16 @@ msgstr[1] ""
 
 #. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/screens.cpp
+msgid "Restart {0} to record it"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "{0} can't be recorded in this fullscreen mode"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
 msgid "{0} is ready"
 msgstr ""
 
@@ -1562,11 +1577,111 @@ msgid "{0} is out"
 msgstr ""
 
 #: src/ombra-ui/screens.cpp
+msgid "Restart the game to record it"
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "This game can't be recorded in this fullscreen mode"
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "How to fix"
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
 msgid "Update now"
 msgstr ""
 
 #: src/ombra-ui/screens.cpp
 msgid "Download"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "{0} can't be recorded right now"
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "It runs in exclusive fullscreen."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "What's wrong"
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "Exclusive fullscreen is an older mode where the game takes over the display. Windows then gives Ombra your desktop instead of the game, so recording is paused until the game leaves that mode."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "Exclusive fullscreen is an older mode where the game takes over the display. Windows then gives Ombra your desktop instead of the game, so clips show the desktop until the game leaves that mode."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "Close"
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "The fix"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "“Disable fullscreen optimizations” is ticked for {0} in Windows. Ombra can untick it."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "The game stays fullscreen. Only the way Windows shows it changes."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "It takes effect the next time you start the game."
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "To tick it again, right-click {0} and choose Properties, then Compatibility."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "Untick it"
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "Changes one Windows setting, for this game only."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "Ombra couldn't untick “Disable fullscreen optimizations”. After you quit the game:"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "Right-click {0} and choose Properties, then Compatibility."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "Untick “Disable fullscreen optimizations”, then start the game again."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "“Disable fullscreen optimizations” is ticked for every user of this PC, which only an administrator can change. After you quit the game:"
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "Choose “Change settings for all users”."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "What to do"
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "In the game's video settings, choose Windowed Fullscreen or Borderless instead of Fullscreen. Recording starts again on its own."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "In the game's video settings, choose Windowed Fullscreen or Borderless instead of Fullscreen. Clips then show the game again."
 msgstr ""
 
 #. {0}, {1}... are filled in; keep them, in any order
