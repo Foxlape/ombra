@@ -530,6 +530,7 @@ struct PipeRequest {
     JsonValue OnApiAddonDevStatus();
     JsonValue OnApiAddonDevCancel();
     JsonValue OnUpdateInstall();
+    JsonValue OnUntickFullscreenFlag();
 };
 
 }  // namespace
@@ -2430,6 +2431,16 @@ JsonValue PipeRequest::OnUpdateInstall() {
     return resp;
 }
 
+JsonValue PipeRequest::OnUntickFullscreenFlag() {
+    const JsonValue* exe = req.Find("exe");
+    JsonValue resp = JsonValue::MakeObject();
+    const bool named = exe && exe->type == JsonValue::Type::String && !exe->str.empty();
+    const bool ok = named && ClearUserFullscreenFlag(WideFromUtf8(exe->str));
+    resp.Set("ok", JsonValue::MakeBool(ok));
+    if (!ok) resp.Set("error", JsonValue::MakeStr(named ? "registry" : "missing \"exe\""));
+    return resp;
+}
+
 JsonValue PipeRequest::OnUploadSoon() {
     crash_upload::UploadSoon();
     JsonValue resp = JsonValue::MakeObject();
@@ -2470,6 +2481,7 @@ constexpr PipeCommand kPipeCommands[] = {
     {"update_status",             false, &PipeRequest::OnUpdateStatus},
     {"update_check",              false, &PipeRequest::OnUpdateCheck},
     {"update_install",            false, &PipeRequest::OnUpdateInstall},
+    {"untick_fullscreen_flag",    false, &PipeRequest::OnUntickFullscreenFlag},
     {"upload_soon",               false, &PipeRequest::OnUploadSoon},
     {"addon_run",                 false, &PipeRequest::OnAddonRun},  // a launch: hashes the entry
     {"addon_runs",                false, &PipeRequest::OnAddonRuns},

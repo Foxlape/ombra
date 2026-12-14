@@ -15,6 +15,8 @@
 // (replacing foreground arming and its 30 s grace period). Losing the
 // target disarms only after kDisarmSettleMs, because every disarm->arm cycle drops a ring barrier
 // and a save can't reach past one: a game recreating its window must not cost the buffer.
+// Recording "The game" or One window pauses while that program is in exclusive fullscreen, a running
+// recording included: capture would get the desktop. Recording displays goes on.
 //
 // The foreground hook stays for one job: scoring a program the list doesn't know (GPU 3D load +
 // fullscreen coverage). A hit counts as a game for the rest of the run (GameLibrary::
@@ -83,6 +85,7 @@ struct ArmInputs {
     bool target_present = false;  // One window: its program has a window. Otherwise: a game window exists.
     bool display_off    = false;  // Windows reports every display off
     bool recording      = false;  // a recording is running (BufferController::HoldRecording)
+    bool exclusive      = false;  // "The game"/One window: it runs in exclusive fullscreen, where there's no picture of it
 };
 bool WantArmed(const ArmInputs& in);
 // Whether these settings need the screen polled: for the arm decision, or to follow the game "The
@@ -90,8 +93,9 @@ bool WantArmed(const ArmInputs& in);
 bool NeedsWindowPoll(const std::string& mode, const std::string& capture_target);
 
 // Arming is immediate. A disarm because the target went away waits until it has been missing for
-// `settle_ms` (its return cancels it); a disarm because the user switched recording off, with no
-// recording running, is immediate. Returns the armed state to apply.
+// `settle_ms` (its return cancels it). Immediate: the user switched recording off with no recording
+// running, or the target went into exclusive fullscreen, where every further second would record the
+// desktop. Returns the armed state to apply.
 struct ArmState {
     bool    armed         = false;
     bool    leaving       = false;

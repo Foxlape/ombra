@@ -529,6 +529,18 @@ TEST_CASE("arming: When x What x the switch") {
     CHECK_FALSE(WantArmed(recording(Inputs(false, false, true, false))));  // One window, gone
     CHECK_FALSE(WantArmed(recording(Inputs(true, false, false, false), true)));
 
+    // Exclusive fullscreen: no picture of the game, so not even a recording goes on, and at once.
+    for (const bool window : {false, true}) {
+        ArmInputs in = recording(Inputs(true, false, window, true));
+        ArmState st;
+        CHECK(StepArm(st, in, 0, 10'000));
+        in.exclusive = true;
+        CHECK_FALSE(WantArmed(in));
+        CHECK_FALSE(StepArm(st, in, 1'000, 10'000));
+        in.exclusive = false;
+        CHECK(StepArm(st, in, 2'000, 10'000));
+    }
+
     // Switched off, a recording's display blank still settles; its end disarms at once.
     ArmState s;
     ArmInputs blank = recording(Inputs(false, false, false, false), true);
@@ -614,7 +626,7 @@ TEST_CASE("Always + displays still names the game it's recording") {
 }
 
 // Displays and One window find no game to arm for, so each needs its own way to the exclusive check.
-TEST_CASE("a game in exclusive fullscreen is reported for every target, and still while minimized") {
+TEST_CASE("a game in exclusive fullscreen: reported for every target, even minimized; pauses all but Displays") {
     const std::wstring exe = L"C:\\Games\\Renderer\\renderer.exe";
     GameLibrary lib(LauncherRoots{}, L"");
     lib.SetDecisions({Entry(L"Renderer", exe.c_str(), true)});
@@ -624,7 +636,15 @@ TEST_CASE("a game in exclusive fullscreen is reported for every target, and stil
         CAPTURE(target);
         std::atomic<bool> exclusive{true}, minimized{false};
         std::atomic<int>  looks{0};
-        BufferController controller("desktop", target, "renderer.exe", {}, &lib);
+        Ring ring;
+        ring.Init(1024 * 1024, 64 * 1024);
+        PipelineSupervisor sup(60, 10000, 2, &ring);
+        const bool displays = std::string(target) == "monitor";
+        const auto wait_armed = [&](bool want) {
+            for (int i = 0; i < 500 && sup.Armed() != want; ++i) Sleep(10);
+            return sup.Armed() == want;
+        };
+        BufferController controller("desktop", target, "renderer.exe", {&sup}, &lib);
         controller.SetWindowSnapshotForTest([&] {
             ++looks;
             WindowCandidate w;
@@ -644,14 +664,17 @@ TEST_CASE("a game in exclusive fullscreen is reported for every target, and stil
         CHECK(controller.CurrentExclusiveGame()->pid == GetCurrentProcessId());
         CHECK(controller.CurrentExclusiveGame()->exe_path == exe);
         CHECK(controller.CurrentExclusiveGame()->flag == FullscreenFlag::None);
-        minimized = true;  // what opening the overlay does
+        CHECK(wait_armed(displays));
+        minimized = true; // what opening the overlay does
         exclusive = false;
         const int from = looks;  // the 4th look starts after 2 whole passes that saw it minimized
         for (int i = 0; i < 1000 && looks < from + 4; ++i) Sleep(10);
         REQUIRE(looks >= from + 4);
         CHECK(controller.CurrentExclusiveGame().has_value());
+        CHECK(sup.Armed() == displays);
         minimized = false;
         CHECK(wait(false));
+        CHECK(wait_armed(true));
         controller.Stop();
     }
     DestroyWindow(hwnd);

@@ -227,6 +227,11 @@
 //                       "app_recordings":[{"recording", "app" (its name), "exe":string|null,
 //                       "seconds"}, ...]}
 //
+//   untick_fullscreen_flag -> {"exe":string}   (exclusive_fullscreen.exe, when its flag is "user")
+//                   <- {"ok":bool, "error"?:string}
+//                      Unticks "Disable fullscreen optimizations" for this user, and nothing else in
+//                      that compatibility value. Counts from the game's next start. Already unticked: ok.
+//
 //   my_record_start -> {"before"?:number}   (the user's own recording: Home's Record, its hotkey)
 //                   <- {"ok":bool, "recording":number}
 //                      Answered at once; its toasts tell whether footage came. Already recording:

@@ -236,6 +236,17 @@ TEST_CASE("engine pipe: set_armed flips the Instant Replay switch and get_status
     CHECK(IsBool(rig.Request("set_armed").Find("ok"), false));  // no "armed" field
 }
 
+TEST_CASE("engine pipe: unticking the fullscreen flag needs a program, and one never ticked is fine") {
+    HandlerRig rig;
+    CHECK(IsBool(rig.Request("untick_fullscreen_flag").Find("ok"), false));
+    JsonValue fields = JsonValue::MakeObject();
+    fields.Set("exe", JsonValue::MakeStr("C:\\Ombra tests\\no such game.exe"));  // nothing to change
+    CHECK(IsBool(rig.Request("untick_fullscreen_flag", std::move(fields)).Find("ok"), true));
+    const JsonValue status = rig.Request("get_status");
+    const JsonValue* exclusive = status.Find("exclusive_fullscreen");
+    CHECK((exclusive && exclusive->type == JsonValue::Type::Null));
+}
+
 TEST_CASE("engine pipe api: status answers, internal commands don't exist there") {
     HandlerRig rig;
     const JsonValue status = rig.ApiRequest("status");
@@ -246,7 +257,7 @@ TEST_CASE("engine pipe api: status answers, internal commands don't exist there"
     CHECK(status.Find("buffer_seconds"));
     CHECK_FALSE(status.Find("rss_ws_mb"));
 
-    for (const char* internal : {"get_status", "set_config", "shutdown", "update_install"}) {
+    for (const char* internal : {"get_status", "set_config", "shutdown", "update_install", "untick_fullscreen_flag"}) {
         const JsonValue resp = rig.ApiRequest(internal);
         CHECK(IsBool(resp.Find("ok"), false));
         const JsonValue* error = resp.Find("error");

@@ -179,7 +179,7 @@ GameArmDecision DecideGameArm(GameVerdict verdict, double confidence) {
 }
 
 bool WantArmed(const ArmInputs& in) {
-    if (in.display_off) return false;
+    if (in.display_off || in.exclusive) return false;
     // A recording overrides the switch and When, not What: One window still waits for its window.
     if (in.window_target) return (in.user_enabled || in.recording) && in.target_present;
     if (in.recording) return true;
@@ -197,7 +197,7 @@ bool StepArm(ArmState& state, const ArmInputs& in, int64_t now_ms, int64_t settl
         state.leaving = false;
         return true;
     }
-    if (!in.user_enabled && !in.recording) {
+    if ((!in.user_enabled && !in.recording) || in.exclusive) {
         state.armed   = false;
         state.leaving = false;
         return false;
@@ -507,8 +507,9 @@ void BufferController::Evaluate(const Settings& s) {
     }
     UpdateGameGpu(game);  // before arming, so the first build already records on the game's GPU
     UpdateExclusive(subject);
+    in.exclusive = exclusive_.pid != 0 && s.target != "monitor";
 
-    const bool was   = arm_.armed;
+    const bool was  = arm_.armed;
     const bool was_leaving = arm_.leaving;
     const bool armed = StepArm(arm_, in, SteadyMs(), settle_ms_);
     if (arm_.leaving && !was_leaving)
@@ -524,6 +525,7 @@ void BufferController::Evaluate(const Settings& s) {
         rule.recording = false;
         Log::Info("buffer controller  %s  (%s)", armed ? "arming" : "disarming",
                   in.display_off            ? "display off"
+                  : in.exclusive            ? "exclusive fullscreen"
                   : armed && !WantArmed(rule) ? "recording"
                   : !in.user_enabled && !in.recording ? "switched off"
                   : in.window_target       ? (armed ? "target window open" : "target window closed")
