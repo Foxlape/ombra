@@ -274,6 +274,7 @@ add_executable(ombra-tests
     tests/main.cpp
     tests/support/test_env.cpp
     tests/support/watchdog.cpp
+    tests/support/quiet_output.cpp
     tests/support/process.cpp
     tests/support/amf_caps.cpp
     tests/support/av1_fixture.cpp
