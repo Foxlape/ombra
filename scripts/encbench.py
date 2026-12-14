@@ -7,9 +7,10 @@ bitrates (the table kAv1BitrateFactor and kHevcBitrateFactor are read from).
                          [--fps 60] [--height 1080]
   py scripts/encbench.py --clips DIR --height 720     # then: the row matching 1080p's presets
   py scripts/encbench.py --clips DIR --cqp 16,20,24   # what constant quality really costs
+  py scripts/encbench.py --fetch [GTAV,WITCHER3]      # download clips (933 MB each) and exit
 
-DIR holds 1080p .y4m clips, e.g. the first seconds of Xiph's lossless Twitch set
-(media.xiph.org/video/derf/twitch/y4m/). Each clip is converted to raw BGRA once (cached next to
+DIR (default out/bench-clips) holds 1080p .y4m clips; --fetch puts the first 5 s of clips from Xiph's
+lossless Twitch set there (media.xiph.org/video/derf/twitch/y4m/). Each clip is converted to raw BGRA once (cached next to
 the results), as WGC would hand it to the encoder. --fps 30 drops every other frame first;
 --height 720 or 900 area-scales to 16:9 first, as capture.resolution's FrameScaler would.
 Needs ffmpeg with libvmaf on PATH. Results: results-*.json and a printed table.
@@ -26,6 +27,7 @@ import math
 import os
 import subprocess
 import sys
+import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENCBENCH = os.path.join(ROOT, "build", "Release", "ombra-encbench.exe")
@@ -44,6 +46,32 @@ FACTORS = [0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 1.0]
 
 def run(cmd, **kw):
     return subprocess.run(cmd, check=True, **kw)
+
+
+def fetch(names, folder):
+    """The first 300 frames of each clip: 1080p60 4:2:0, so every frame has the same size."""
+    os.makedirs(folder, exist_ok=True)
+    for name in names:
+        path = os.path.join(folder, name + ".y4m")
+        if os.path.exists(path):
+            print(f"{path}: already there")
+            continue
+        url = f"https://media.xiph.org/video/derf/twitch/y4m/{name}.y4m"
+        with urllib.request.urlopen(url, timeout=60) as src:
+            header = src.readline()
+            if b" W1920 H1080 F60:1 " not in header or b" C420jpeg" not in header:
+                sys.exit(f"{url}: unexpected format {header!r}")
+            left = 300 * (len("FRAME") + 1 + 1920 * 1080 * 3 // 2)
+            with open(path + ".tmp", "wb") as dst:
+                dst.write(header)
+                while left:
+                    block = src.read(min(left, 1 << 20))
+                    if not block:
+                        sys.exit(f"{url}: ended {left} bytes early")
+                    dst.write(block)
+                    left -= len(block)
+        os.replace(path + ".tmp", path)
+        print(path, flush=True)
 
 
 def raw_bgra(clip, out_dir, fps):
@@ -149,7 +177,9 @@ def vmaf_at(points, kbps):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--clips", required=True)
+    ap.add_argument("--clips", default=os.path.join(ROOT, "out", "bench-clips"))
+    ap.add_argument("--fetch", nargs="?", const="GTAV,WITCHER3,CSGO,RUST", metavar="NAMES",
+                    help="download the first 5 s of these Xiph clips into --clips and exit")
     ap.add_argument("--out", default=None)
     ap.add_argument("--vendors", default="nvidia,amd")
     ap.add_argument("--codecs", default="h264,hevc,av1", help="h264 is the baseline the others are compared with")
@@ -158,6 +188,11 @@ def main():
     ap.add_argument("--height", type=int, default=1080, choices=[720, 900, 1080])
     ap.add_argument("--cqp", default=None, help="comma-separated encode.cq values: rate-control cqp instead of the ladder")
     args = ap.parse_args()
+    if args.fetch:
+        fetch(args.fetch.split(","), args.clips)
+        return 0
+    if not os.path.isdir(args.clips):
+        sys.exit(f"no clips in {args.clips}: --fetch downloads some")
     global W, H, SOURCE_FPS, SCORE_EVEN_FRAMES
     SOURCE_FPS = args.source_fps
     SCORE_EVEN_FRAMES = args.fps > 60
