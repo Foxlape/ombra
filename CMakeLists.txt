@@ -126,6 +126,7 @@ add_library(ombra_core STATIC
     src/ombra/nvenc11.cpp
     src/ombra/encode_target.cpp
     src/ombra/amf_encoder.cpp
+    src/ombra/nv12_converter.cpp
     src/ombra/x264_encoder.cpp
     src/ombra/amf_probe.cpp
     src/ombra/gputopo.cpp
@@ -298,6 +299,7 @@ add_executable(ombra-tests
     tests/addon_catalog_tests.cpp
     tests/zip_reader_tests.cpp
     tests/gpu_encode_tests.cpp
+    tests/nv12_converter_tests.cpp
     tests/pipeline_gpu_tests.cpp
     tests/av1_mux_tests.cpp
     tests/hevc_mux_tests.cpp

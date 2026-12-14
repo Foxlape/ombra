@@ -3,14 +3,15 @@
 // PipelineSupervisor). It costs far more than NVENC/AMF: ~1-1.6 cores of a Ryzen 7 250 at 1080p
 // veryfast on a synthetic pattern, more on real footage and on a weaker CPU.
 //
-// Per frame: two shader passes convert the BGRA slot to NV12 on the capture device (shaders/nv12.hlsl,
-// BT.709 limited), the planes are copied to staging textures and mapped (~3 MB at 1080p instead of
-// 8 MB of BGRA), and x264 encodes from the mapped memory. Synchronous like the hardware encoders:
+// Per frame: the BGRA slot is converted to BT.709 limited NV12 on the capture device
+// (nv12_converter.h), the planes are copied to staging textures and mapped (~3 MB at 1080p instead
+// of 8 MB of BGRA), and x264 encodes from the mapped memory. Synchronous like the hardware encoders:
 // tune=zerolatency means no lookahead, no B-frames and sliced threads, so every frame in returns its
 // own AU (the pacer's one-in-one-out pairing).
 #pragma once
 
 #include "ombra/encoder.h"
+#include "ombra/nv12_converter.h"
 
 #include <d3d11_4.h>
 
@@ -58,17 +59,14 @@ private:
 
     bool                 nonfatal_open_ = false;
     x264_t*              enc_ = nullptr;
-    uint32_t             width_ = 0, height_ = 0;  // even (ResolveOutputSize)
     std::vector<uint8_t> sequence_params_;
 
     winrt::com_ptr<ID3D11Device>          device_;
     winrt::com_ptr<ID3D11DeviceContext>   context_;
     winrt::com_ptr<ID3D11Multithread>     multithread_;
-    winrt::com_ptr<ID3D11VertexShader>    vs_;
-    winrt::com_ptr<ID3D11PixelShader>     ps_luma_, ps_chroma_;
-    winrt::com_ptr<ID3D11Buffer>          params_;
+    Nv12Converter                         converter_;
     winrt::com_ptr<ID3D11Texture2D>       luma_, chroma_;             // render targets
-    winrt::com_ptr<ID3D11RenderTargetView> luma_rtv_, chroma_rtv_;
+    Nv12Target                            planes_;                    // their views
     winrt::com_ptr<ID3D11Texture2D>       luma_stage_, chroma_stage_;  // CPU-readable copies
     std::vector<winrt::com_ptr<ID3D11ShaderResourceView>> srvs_;     // one per registered slot
 

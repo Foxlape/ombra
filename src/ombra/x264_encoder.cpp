@@ -2,9 +2,6 @@
 
 #include "ombra/die.h"
 #include "ombra/log.h"
-#include "ombra/shaders/nv12_Chroma.h"
-#include "ombra/shaders/nv12_Luma.h"
-#include "ombra/shaders/scale_vs.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -71,29 +68,14 @@ bool X264Encoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fp
                        uint32_t bitrate_kbps, uint32_t keyframe_sec, const EncoderOptions& options) {
     // ResolveOutputSize rounds the encode size down to even; 4:2:0 can't code (or crop) odd sizes.
     if ((w & 1) || (h & 1) || w == 0 || h == 0) return OpenFailed("odd or empty size");
-    width_  = w;
-    height_ = h;
 
     // --- GPU side: NV12 conversion targets and their staging copies ---------------------------
     device_.copy_from(device);
     device->GetImmediateContext(context_.put());
     multithread_ = context_.try_as<ID3D11Multithread>();
 
-    HRESULT hr = device->CreateVertexShader(kScaleVS, sizeof(kScaleVS), nullptr, vs_.put());
-    if (FAILED(hr)) return OpenFailed("CreateVertexShader", hr);
-    hr = device->CreatePixelShader(kNv12LumaPS, sizeof(kNv12LumaPS), nullptr, ps_luma_.put());
-    if (FAILED(hr)) return OpenFailed("CreatePixelShader(luma)", hr);
-    hr = device->CreatePixelShader(kNv12ChromaPS, sizeof(kNv12ChromaPS), nullptr, ps_chroma_.put());
-    if (FAILED(hr)) return OpenFailed("CreatePixelShader(chroma)", hr);
-
-    const int32_t     params[4] = {static_cast<int32_t>(w) - 1, static_cast<int32_t>(h) - 1, 0, 0};
-    D3D11_BUFFER_DESC bd{};
-    bd.ByteWidth = sizeof(params);
-    bd.Usage     = D3D11_USAGE_IMMUTABLE;
-    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    D3D11_SUBRESOURCE_DATA init{params, 0, 0};
-    hr = device->CreateBuffer(&bd, &init, params_.put());
-    if (FAILED(hr)) return OpenFailed("CreateBuffer", hr);
+    HRESULT hr = converter_.Init(device, w, h);
+    if (FAILED(hr)) return OpenFailed("NV12 converter", hr);
 
     auto make_plane = [&](DXGI_FORMAT fmt, uint32_t pw, uint32_t ph, winrt::com_ptr<ID3D11Texture2D>& target,
                           winrt::com_ptr<ID3D11RenderTargetView>& rtv,
@@ -115,10 +97,12 @@ bool X264Encoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fp
         td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         return device->CreateTexture2D(&td, nullptr, stage.put());
     };
-    hr = make_plane(DXGI_FORMAT_R8_UNORM, w, h, luma_, luma_rtv_, luma_stage_);
+    hr = make_plane(DXGI_FORMAT_R8_UNORM, w, h, luma_, planes_.luma, luma_stage_);
     if (FAILED(hr)) return OpenFailed("luma plane textures", hr);
-    hr = make_plane(DXGI_FORMAT_R8G8_UNORM, w / 2, h / 2, chroma_, chroma_rtv_, chroma_stage_);
+    hr = make_plane(DXGI_FORMAT_R8G8_UNORM, w / 2, h / 2, chroma_, planes_.chroma, chroma_stage_);
     if (FAILED(hr)) return OpenFailed("chroma plane textures", hr);
+    planes_.width  = w;
+    planes_.height = h;
 
     // --- x264 ----------------------------------------------------------------------------------
     x264_param_t p;
@@ -217,34 +201,7 @@ X264Encoder::AccessUnit X264Encoder::EncodeSlot(uint32_t slot, uint32_t, uint32_
     // Maps wait for the GPU. The lock is released before x264 runs, so capture isn't held off for
     // the encode.
     if (multithread_) multithread_->Enter();
-    ID3D11ShaderResourceView* srv    = srvs_[slot].get();
-    ID3D11Buffer*             params = params_.get();
-    ctx->IASetInputLayout(nullptr);
-    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ctx->VSSetShader(vs_.get(), nullptr, 0);
-    ctx->PSSetConstantBuffers(0, 1, &params);
-    ctx->PSSetShaderResources(0, 1, &srv);
-    ctx->RSSetState(nullptr);
-    ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-    ctx->OMSetDepthStencilState(nullptr, 0);
-
-    const D3D11_VIEWPORT luma_vp{0.f, 0.f, static_cast<float>(width_), static_cast<float>(height_), 0.f, 1.f};
-    ID3D11RenderTargetView* rtv = luma_rtv_.get();
-    ctx->RSSetViewports(1, &luma_vp);
-    ctx->OMSetRenderTargets(1, &rtv, nullptr);
-    ctx->PSSetShader(ps_luma_.get(), nullptr, 0);
-    ctx->Draw(3, 0);
-
-    const D3D11_VIEWPORT chroma_vp{0.f, 0.f, static_cast<float>(width_ / 2), static_cast<float>(height_ / 2), 0.f, 1.f};
-    rtv = chroma_rtv_.get();
-    ctx->RSSetViewports(1, &chroma_vp);
-    ctx->OMSetRenderTargets(1, &rtv, nullptr);
-    ctx->PSSetShader(ps_chroma_.get(), nullptr, 0);
-    ctx->Draw(3, 0);
-
-    ID3D11ShaderResourceView* no_srv = nullptr;
-    ctx->PSSetShaderResources(0, 1, &no_srv);
-    ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    converter_.Draw(ctx, srvs_[slot].get(), planes_);
     ctx->CopyResource(luma_stage_.get(), luma_.get());
     ctx->CopyResource(chroma_stage_.get(), chroma_.get());
 

@@ -1,7 +1,7 @@
-// X264Encoder's input conversion (x264_encoder.h): BGRA -> NV12, BT.709 limited range, drawn with
-// scale.hlsl's fullscreen-triangle VS. Two passes: Y into an R8 target the size of the encode,
-// interleaved CbCr into an R8G8 target half that size. The encode size is even (ResolveOutputSize);
-// reads still clamp to the last texel.
+// Nv12Converter's shaders (nv12_converter.h): BGRA -> NV12, BT.709 limited range, drawn with
+// scale.hlsl's fullscreen-triangle VS. Two passes: Y into an R8 view the size of the target,
+// interleaved CbCr into an R8G8 view half that size. Reads clamp to the source's last texel, which
+// fills a target larger than the picture.
 //
 // Chroma is the plain 2x2 average (centre-sited), not H.264's default left-siting: a quarter-texel
 // shift in chroma only, invisible at recording bitrates. Built by fxc at build time.
