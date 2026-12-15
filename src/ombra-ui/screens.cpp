@@ -3887,7 +3887,11 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
 
         auto automatic = std::make_shared<TileControl>();
         automatic->title = ombra::Tr(L"Auto");
-        automatic->detail = ombra::Tr(L"Display's GPU; NVIDIA in games");
+        // Auto moves to NVIDIA only for a game rendering there; without an NVIDIA GPU it never does.
+        // Until the engine reports its GPUs, keep the usual wording rather than flip it on arrival.
+        const bool has_nvidia = recording_gpus_.empty() || std::any_of(recording_gpus_.begin(), recording_gpus_.end(),
+                                            [](const RecordingGpu& g) { return g.vendor == "nvidia"; });
+        automatic->detail = has_nvidia ? ombra::Tr(L"Display's GPU; NVIDIA in games") : ombra::Tr(L"The display's GPU");
         {
             const auto caps = RecordingGpuCapsNow();  // same order as recording_gpus_
             if (const ombra::RecordingGpuCaps* picked = ombra::PickRecordingGpu(caps, "auto")) {
@@ -3962,9 +3966,12 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
         } else if (pref == "cpu") {
             card->help = ombra::Tr(L"The CPU encoder works on any PC but takes several cores while recording, which can lower "
                                    L"your game's FPS. Pick a GPU if one works.");
-        } else {
+        } else if (has_nvidia) {
             card->help = ombra::Tr(L"Auto records on the GPU that drives the display, and on NVIDIA while a game runs there: it "
                                    L"encodes better and is awake anyway. Switching rebuilds the pipeline; a clip can't span the switch.");
+        } else {
+            card->help = ombra::Tr(L"Auto records on the GPU that drives the display. Switching rebuilds the pipeline; a clip "
+                                   L"can't span the switch.");
         }
 
         // How the staged GPU handles the codec picked on Replay & Quality (its one home): a row only

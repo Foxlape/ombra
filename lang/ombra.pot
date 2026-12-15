@@ -2291,6 +2291,10 @@ msgid "Display's GPU; NVIDIA in games"
 msgstr ""
 
 #: src/ombra-ui/screens.cpp
+msgid "The display's GPU"
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
 msgid "Picks the CPU"
 msgstr ""
 
@@ -2346,6 +2350,10 @@ msgstr ""
 
 #: src/ombra-ui/screens.cpp
 msgid "Auto records on the GPU that drives the display, and on NVIDIA while a game runs there: it encodes better and is awake anyway. Switching rebuilds the pipeline; a clip can't span the switch."
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
+msgid "Auto records on the GPU that drives the display. Switching rebuilds the pipeline; a clip can't span the switch."
 msgstr ""
 
 #: src/ombra-ui/screens.cpp

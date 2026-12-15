@@ -2309,6 +2309,10 @@ msgid "Display's GPU; NVIDIA in games"
 msgstr "GPU дисплея, в играх NVIDIA"
 
 #: src/ombra-ui/screens.cpp
+msgid "The display's GPU"
+msgstr "GPU дисплея"
+
+#: src/ombra-ui/screens.cpp
 msgid "Picks the CPU"
 msgstr "Выбран процессор"
 
@@ -2365,6 +2369,10 @@ msgstr "Кодировщик на процессоре работает на л�
 #: src/ombra-ui/screens.cpp
 msgid "Auto records on the GPU that drives the display, and on NVIDIA while a game runs there: it encodes better and is awake anyway. Switching rebuilds the pipeline; a clip can't span the switch."
 msgstr "«Авто» пишет на GPU, который выводит дисплей, а пока на NVIDIA идёт игра — на NVIDIA: он кодирует лучше и всё равно не простаивает. Переключение перестраивает конвейер, и клип не может захватить момент переключения."
+
+#: src/ombra-ui/screens.cpp
+msgid "Auto records on the GPU that drives the display. Switching rebuilds the pipeline; a clip can't span the switch."
+msgstr "«Авто» пишет на GPU, который выводит дисплей. Переключение перестраивает конвейер, и клип не может захватить момент переключения."
 
 #: src/ombra-ui/screens.cpp
 msgid "HEVC"

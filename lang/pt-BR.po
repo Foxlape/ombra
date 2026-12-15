@@ -2299,6 +2299,10 @@ msgid "Display's GPU; NVIDIA in games"
 msgstr "GPU da tela; NVIDIA nos jogos"
 
 #: src/ombra-ui/screens.cpp
+msgid "The display's GPU"
+msgstr "GPU da tela"
+
+#: src/ombra-ui/screens.cpp
 msgid "Picks the CPU"
 msgstr "Escolhe a CPU"
 
@@ -2355,6 +2359,10 @@ msgstr "O codificador de CPU funciona em qualquer PC, mas ocupa vários núcleos
 #: src/ombra-ui/screens.cpp
 msgid "Auto records on the GPU that drives the display, and on NVIDIA while a game runs there: it encodes better and is awake anyway. Switching rebuilds the pipeline; a clip can't span the switch."
 msgstr "Auto grava na GPU que controla a tela, e na NVIDIA enquanto um jogo roda nela: ela codifica melhor e já está ativa. Trocar reconstrói o pipeline; um clipe não pode atravessar a troca."
+
+#: src/ombra-ui/screens.cpp
+msgid "Auto records on the GPU that drives the display. Switching rebuilds the pipeline; a clip can't span the switch."
+msgstr "Auto grava na GPU que controla a tela. Trocar reconstrói o pipeline; um clipe não pode atravessar a troca."
 
 #: src/ombra-ui/screens.cpp
 msgid "HEVC"
