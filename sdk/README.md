@@ -1,6 +1,6 @@
 # Ombra add-on SDK (draft)
 
-> **Draft.** Add-ons arrive with Ombra 0.3.0. Until then the API, the manifest and this guide may
+> **Draft.** Add-ons arrive with Ombra 0.4.0. Until then the API, the manifest and this guide may
 > still change, and there is no way yet to install your own add-on (see
 > [Trying your add-on](#trying-your-add-on)).
 
@@ -251,7 +251,7 @@ lines with `"type":"event"` while you wait for a reply.
 
 ```
 -> {"type":"hello","id":1,"api":1}
-<- {"type":"hello","id":1,"ok":true,"api":1,"engine":"0.3.0",
+<- {"type":"hello","id":1,"ok":true,"api":1,"engine":"0.4.0",
     "run":{"trigger":"clip_action","action":"mirror","path":"C:\\...\\clip.mp4"},
     "settings":{"amount":1,"weighting":"equal"},"language":"en"}
 ```
