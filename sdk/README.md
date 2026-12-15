@@ -29,6 +29,13 @@ Ombra reads stored and deflated files only (no ZIP64, encryption or links), up t
 and 256 MB unpacked; the zip itself may be up to 64 MB. The `id` and `version` inside must be the
 ones the catalog lists for it.
 
+To share an add-on without the catalog, attach that zip to a GitHub release of your repo, tagged
+with its version (`v1.2.0` or `1.2.0`). Users paste the repo's address under Add-ons > Browse >
+Add from a link; Ombra installs the latest release's zip (its only `.zip`, or the one named after
+the repo or the add-on's id), marked "not checked by Ombra", after showing what it can reach.
+Drafts and pre-releases are skipped. A new release reaches them when they press Update, never by
+itself.
+
 ```json
 {
   "id": "mirror",

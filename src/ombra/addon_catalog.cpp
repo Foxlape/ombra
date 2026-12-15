@@ -13,9 +13,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 namespace ombra {
@@ -125,6 +127,10 @@ std::optional<AddonCatalogEntry> ParseEntry(const JsonValue& v, std::string& why
     // Browse's run; a group this Ombra doesn't know (or a malformed one) lists under More.
     if (const JsonValue* group = Member(v, "group", JsonValue::Type::String); group && ValidAddonId(group->str))
         e.group = group->str;
+    // Only a hint for the row's tag; one this Ombra doesn't know is left unsaid.
+    if (const JsonValue* access = Member(v, "access", JsonValue::Type::String);
+        access && (access->str == "confined" || access->str == "full"))
+        e.access = access->str;
     if (!ShownText(v, "name", kAppNameMaxBytes, e.name) || !ShownText(v, "author", kAppNameMaxBytes, e.author) ||
         !ShownText(v, "description", kDescriptionMaxBytes, e.description)) {
         why = "has a \"name\", \"author\" or \"description\" that isn't valid text";
@@ -181,40 +187,210 @@ int Report(const std::string& why, bool missing = false) {
     return 1;
 }
 
-int FetchCatalogChild() {
-    const std::wstring source = AddonCatalogSource();
-    const std::wstring cache  = AddonCatalogCachePath();
-    if (cache.empty()) return Report("no data folder");
-    std::string body, error;
-    if (IsLocalSource(source)) {
-        bool missing = false;
-        if (!ReadLocalFile(source, kAddonCatalogMaxBytes, body, &missing))
-            return missing ? Report("no add-ons are published yet", true) : Report("couldn't read the add-on catalog");
-    } else {
-        DWORD status = 0;
-        if (!HttpGet(source, L"application/json", kAddonCatalogMaxBytes,
-                     [&](const char* p, size_t n) { body.append(p, n); return true; }, &error, &status)) {
-            // The catalog's repo answers 404 until it is public.
-            if (status == 404) return Report("no add-ons are published yet", true);
-            return Report("couldn't reach the add-on catalog: " + error);
-        }
-    }
-    if (!ParseAddonCatalog(body, error)) return Report("the add-on catalog: " + error);
-    // Kept only when it parses, so a broken publish leaves the last good copy.
-    const std::wstring tmp = cache + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
-    if (!EnsureParentDir(tmp)) return Report("couldn't save the add-on catalog");
+std::wstring EnvValue(const wchar_t* name) {
+    wchar_t     buf[1024];
+    const DWORD n = GetEnvironmentVariableW(name, buf, ARRAYSIZE(buf));
+    return n > 0 && n < ARRAYSIZE(buf) ? std::wstring(buf, n) : std::wstring();
+}
+
+// OMBRA_ADDON_GITHUB: a local folder standing in for GitHub (tests).
+std::wstring GithubStandIn() {
+    return EnvValue(L"OMBRA_ADDON_GITHUB");
+}
+
+// Whether a local path may stand where a URL would: only while a local catalog or the GitHub
+// stand-in is configured (tests); otherwise every source is https.
+bool LocalSourcesAllowed() {
+    return IsLocalSource(AddonCatalogSource()) || !GithubStandIn().empty();
+}
+
+// Writes `body` to `path` through a temporary file, so a reader sees the old copy or the new one.
+bool SaveWhole(const std::wstring& path, const std::string& body) {
+    const std::wstring tmp = path + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    if (!EnsureParentDir(tmp)) return false;
     {
         std::ofstream out(fs::path(tmp), std::ios::binary | std::ios::trunc);
         out.write(body.data(), static_cast<std::streamsize>(body.size()));
         if (!out) {
             out.close();
             DeleteFileW(tmp.c_str());
-            return Report("couldn't save the add-on catalog");
+            return false;
         }
     }
-    if (!MoveFileExW(tmp.c_str(), cache.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         DeleteFileW(tmp.c_str());
-        return Report("couldn't save the add-on catalog");
+        return false;
+    }
+    return true;
+}
+
+// A catalog-format file from `source` into `dest`, kept only when it parses, so a broken publish
+// leaves the last good copy. `what` names it in errors ("the add-on catalog", "the list").
+int FetchCatalogInto(const std::wstring& source, const std::wstring& dest, const std::string& what,
+                     const std::string& missing_text) {
+    if (dest.empty()) return Report("no data folder");
+    std::string body, error;
+    if (IsLocalSource(source)) {
+        bool missing = false;
+        if (!LocalSourcesAllowed()) return Report(what + " isn't an https address");
+        if (!ReadLocalFile(source, kAddonCatalogMaxBytes, body, &missing))
+            return missing ? Report(missing_text, true) : Report("couldn't read " + what);
+    } else {
+        DWORD status = 0;
+        if (!HttpGet(source, L"application/json", kAddonCatalogMaxBytes,
+                     [&](const char* p, size_t n) { body.append(p, n); return true; }, &error, &status)) {
+            // The catalog's repo answers 404 until it is public.
+            if (status == 404) return Report(missing_text, true);
+            if (status == 0) return Report("couldn't reach " + what + " (offline?): " + error);
+            return Report("couldn't fetch " + what + ": " + error);
+        }
+    }
+    if (!ParseAddonCatalog(body, error)) return Report(what + " isn't an add-on list: " + error);
+    if (!SaveWhole(dest, body)) return Report("couldn't save " + what);
+    std::printf("ok=1\n");
+    std::fflush(stdout);
+    return 0;
+}
+
+int FetchCatalogChild() {
+    return FetchCatalogInto(AddonCatalogSource(), AddonCatalogCachePath(), "the add-on catalog",
+                            "no add-ons are published yet");
+}
+
+int FetchListChild(const std::wstring& url, const std::wstring& file) {
+    if (!fs::path(file).is_absolute()) return Report("usage: addon-fetch list <url> <file>");
+    return FetchCatalogInto(url, file, "the list", "nothing is at that address: check the link");
+}
+
+// The zip in `zip` unpacked into `folder` (created; must not exist).
+bool UnpackInto(const std::string& zip, const std::wstring& folder, std::string& error) {
+    if (!EnsureParentDir(folder) || !CreateDirectoryW(folder.c_str(), nullptr)) {
+        error = "couldn't make room for the add-on";
+        return false;
+    }
+    if (!UnpackZip(zip, folder, ZipLimits{}, &error)) {
+        std::error_code ec;
+        fs::remove_all(folder, ec);
+        return false;
+    }
+    return true;
+}
+
+// `url` (https, or a local path where LocalSourcesAllowed) into `out`, at most `max_bytes`.
+bool Download(const std::string& url, uint64_t max_bytes, std::string& out, std::string& error) {
+    std::wstring wide = WideFromUtf8(url);
+    // The GitHub stand-in serves a release asset from <owner>\<repo>\<file name>.
+    if (const std::wstring stand_in = GithubStandIn(); !stand_in.empty())
+        if (const std::optional<AddonRepo> repo = AddonRepoOfAssetUrl(url))
+            wide = stand_in + L"\\" + WideFromUtf8(repo->owner) + L"\\" + WideFromUtf8(repo->name) + L"\\" +
+                   WideFromUtf8(url.substr(url.rfind('/') + 1));
+    if (IsLocalSource(wide)) {
+        if (LocalSourcesAllowed() && ReadLocalFile(wide, max_bytes, out, nullptr)) return true;
+        error = "couldn't read the add-on's zip";
+        return false;
+    }
+    if (HttpGet(wide, L"application/octet-stream", max_bytes,
+                [&](const char* p, size_t n) { out.append(p, n); return true; }, &error, nullptr))
+        return true;
+    error = "couldn't download the add-on: " + error;
+    return false;
+}
+
+// GitHub's answer for `repo`'s `what` ("" for the repo itself, "/releases/latest"), or the stand-in's
+// <owner>\<repo>.json for the latter. *status: the HTTP status (200, 404, ...), 0 when offline.
+bool GithubGet(const AddonRepo& repo, const char* what, std::string& body, DWORD& status, std::string& error) {
+    status                     = 0;
+    const std::wstring stand_in = GithubStandIn();
+    if (!stand_in.empty()) {
+        const std::wstring dir = stand_in + L"\\" + WideFromUtf8(repo.owner);
+        bool               missing = false;
+        if (*what == 0) {
+            status = fs::is_directory(dir) ? 200 : 404;
+            return status == 200;
+        }
+        const bool ok = ReadLocalFile(dir + L"\\" + WideFromUtf8(repo.name) + L".json", 1u << 20, body, &missing);
+        status        = ok ? 200 : missing ? 404 : 500;
+        if (!ok) error = "HTTP " + std::to_string(status);
+        return ok;
+    }
+    const std::wstring url = L"https://api.github.com/repos/" + WideFromUtf8(repo.owner) + L"/" +
+                             WideFromUtf8(repo.name) + WideFromUtf8(what);
+    return HttpGet(url, L"application/vnd.github+json", 1u << 20,
+                   [&](const char* p, size_t n) { body.append(p, n); return true; }, &error, &status);
+}
+
+// `repo`'s latest release (GitHub's: neither a draft nor a pre-release), or nullopt with an error
+// that names the cause. *missing: GitHub has no such repo, or none it shows.
+std::optional<ReleaseInfo> LatestRelease(const AddonRepo& repo, std::string& error, bool* missing = nullptr) {
+    const std::string where = AddonRepoLinkText(repo);
+    std::string       body, why;
+    DWORD             status = 0;
+    if (!GithubGet(repo, "/releases/latest", body, status, why)) {
+        if (status == 404) {
+            // The same answer for "no such repo", "private" and "no release": ask which.
+            std::string repo_body, ignored;
+            DWORD       repo_status = 0;
+            GithubGet(repo, "", repo_body, repo_status, ignored);
+            if (repo_status == 200) {
+                error = where + " has no release yet (drafts and pre-releases don't count)";
+            } else {
+                error = where + " can't be found: check the link (a private repo can't be read)";
+                if (missing) *missing = true;
+            }
+        } else if (status == 403 || status == 429) {
+            // Unauthenticated: 60 requests an hour per address, shared with Ombra's update check.
+            error = "GitHub allows 60 lookups an hour from one address and they're used up; try again later";
+        } else if (status == 0) {
+            error = "couldn't reach GitHub (offline?): " + why;
+        } else {
+            error = "GitHub didn't answer for " + where + ": " + why;
+        }
+        return std::nullopt;
+    }
+    std::optional<ReleaseInfo> release = ParseReleaseJson(body, &why);
+    if (!release) error = where + "'s latest release can't be read: " + why;
+    return release;
+}
+
+int FetchLinkChild(const std::string& owner, const std::string& name, const std::string& id_arg,
+                   const std::wstring& folder) {
+    const std::optional<AddonRepo> repo = ParseAddonRepoLink("github.com/" + owner + "/" + name);
+    const std::string              id   = id_arg == "-" ? std::string() : id_arg;
+    if (!repo || (!id.empty() && !ValidAddonId(id)) || !fs::path(folder).is_absolute())
+        return Report("usage: addon-fetch link <owner> <repo> <id|-> <folder>");
+    std::string                      error;
+    const std::optional<ReleaseInfo> release = LatestRelease(*repo, error);
+    if (!release) return Report(error);
+    const ReleaseAsset* asset = PickAddonReleaseZip(*release, *repo, id, error);
+    if (!asset) return Report(error);
+    if (asset->size > kAddonPackageMaxBytes)
+        return Report("its zip is over " + std::to_string(kAddonPackageMaxBytes >> 20) + " MB");
+    std::string zip;
+    if (!Download(asset->url, kAddonPackageMaxBytes, zip, error)) return Report(error);
+    // GitHub's digest proves the download is what the release holds. An asset older than GitHub's
+    // digests has none: the zip is hashed here instead, and the install pins its entry either way.
+    const std::string sha256 = Sha256Hex(zip);
+    if ((asset->size && zip.size() != asset->size) || (!asset->sha256.empty() && sha256 != asset->sha256))
+        return Report("the download doesn't match what GitHub lists for it");
+    if (!UnpackInto(zip, folder, error)) return Report(error);
+    std::printf("ok=1\ntag=%s\nurl=%s\nsha256=%s\n", OneLine(release->tag).c_str(), OneLine(asset->url).c_str(),
+                sha256.c_str());
+    std::fflush(stdout);
+    return 0;
+}
+
+int FetchLatestChild(int argc, wchar_t** argv) {
+    for (int i = 3; i < argc; ++i) {
+        const std::string               text = NarrowUtf8(argv[i]);
+        const std::optional<AddonRepo>  repo = ParseAddonRepoLink("github.com/" + text);
+        if (!repo) continue;
+        std::string                      error;
+        const std::optional<ReleaseInfo> release = LatestRelease(*repo, error);
+        if (release) {
+            std::printf("latest=%s/%s %s\n", repo->owner.c_str(), repo->name.c_str(), OneLine(release->tag).c_str());
+        } else if (error.find("60 lookups") != std::string::npos) {
+            break;  // the rest would be refused too
+        }
     }
     std::printf("ok=1\n");
     std::fflush(stdout);
@@ -230,23 +406,10 @@ int FetchPackageChild(const std::wstring& url, const std::string& want_sha256, c
         return Report("usage: addon-fetch package <url> <sha256> <size> <folder>");
     std::string zip, error;
     zip.reserve(static_cast<size_t>(size));
-    // A local catalog (OMBRA_ADDON_CATALOG) may name local zips; the official one names https only.
-    if (IsLocalSource(AddonCatalogSource()) && IsLocalSource(url)) {
-        if (!ReadLocalFile(url, size, zip, nullptr)) return Report("couldn't read the add-on's zip");
-    } else {
-        DWORD status = 0;
-        if (!HttpGet(url, L"application/octet-stream", size,
-                     [&](const char* p, size_t n) { zip.append(p, n); return true; }, &error, &status))
-            return Report("couldn't download the add-on: " + error);
-    }
+    // A local catalog (tests) may name local zips; the official one names https only.
+    if (!Download(NarrowUtf8(url), size, zip, error)) return Report(error);
     if (zip.size() != size || Sha256Hex(zip) != sha256) return Report("the download doesn't match the catalog's checksum");
-    if (!EnsureParentDir(folder) || !CreateDirectoryW(folder.c_str(), nullptr))
-        return Report("couldn't make room for the add-on");
-    if (!UnpackZip(zip, folder, ZipLimits{}, &error)) {
-        std::error_code ec;
-        fs::remove_all(folder, ec);
-        return Report(error);
-    }
+    if (!UnpackInto(zip, folder, error)) return Report(error);
     std::printf("ok=1\n");
     std::fflush(stdout);
     return 0;
@@ -264,15 +427,10 @@ AddonFetchResult ParseFetchOutput(const std::string& out, const std::string& run
         if (key == "ok") r.ok = value == "1";
         else if (key == "missing") r.missing = value == "1";
         else if (key == "error") r.error = value;
+        else r.values.emplace_back(key, value);
     }
     if (!r.ok && r.error.empty()) r.error = run_error.empty() ? "the download ended without an answer" : run_error;
     return r;
-}
-
-std::wstring EnvValue(const wchar_t* name) {
-    wchar_t     buf[1024];
-    const DWORD n = GetEnvironmentVariableW(name, buf, ARRAYSIZE(buf));
-    return n > 0 && n < ARRAYSIZE(buf) ? std::wstring(buf, n) : std::wstring();
 }
 
 std::string RandomHex() {
@@ -338,6 +496,9 @@ std::optional<AddonCatalog> ParseAddonCatalog(const std::string& text, std::stri
         return std::nullopt;
     }
     AddonCatalog catalog;
+    // A shared list's own name and author; bad text is left out, not the list.
+    if (!ShownText(root, "name", kAppNameMaxBytes, catalog.name)) catalog.name.clear();
+    if (!ShownText(root, "author", kAppNameMaxBytes, catalog.author)) catalog.author.clear();
     for (size_t i = 0; i < list->arr.size(); ++i) {
         const JsonValue& v    = list->arr[i];
         const JsonValue* type = v.type == JsonValue::Type::Object ? v.Find("type") : nullptr;
@@ -391,7 +552,77 @@ int RunAddonFetchChild(int argc, wchar_t** argv) {
     const std::wstring what = argc > 2 ? argv[2] : L"";
     if (what == L"catalog" && argc == 3) return FetchCatalogChild();
     if (what == L"package" && argc == 7) return FetchPackageChild(argv[3], NarrowUtf8(argv[4]), argv[5], argv[6]);
-    return Report("usage: addon-fetch catalog | addon-fetch package <url> <sha256> <size> <folder>");
+    if (what == L"list" && argc == 5) return FetchListChild(argv[3], argv[4]);
+    if (what == L"link" && argc == 7) return FetchLinkChild(NarrowUtf8(argv[3]), NarrowUtf8(argv[4]), NarrowUtf8(argv[5]), argv[6]);
+    if (what == L"latest" && argc > 3) return FetchLatestChild(argc, argv);
+    return Report("usage: addon-fetch catalog | list <url> <file> | package <url> <sha256> <size> <folder> | "
+                  "link <owner> <repo> <id|-> <folder> | latest <owner/repo>...");
+}
+
+std::optional<AddonRepo> ParseAddonRepoLink(const std::string& link) {
+    std::string s = link;
+    for (const char* prefix : {"https://", "http://"})
+        if (s.size() >= strlen(prefix) && _strnicmp(s.c_str(), prefix, strlen(prefix)) == 0) s.erase(0, strlen(prefix));
+    if (s.size() >= 4 && _strnicmp(s.c_str(), "www.", 4) == 0) s.erase(0, 4);
+    if (s.size() < 11 || _strnicmp(s.c_str(), "github.com/", 11) != 0) return std::nullopt;
+    s.erase(0, 11);
+    s = s.substr(0, s.find_first_of("?#"));
+    const size_t slash = s.find('/');
+    if (slash == std::string::npos) return std::nullopt;
+    AddonRepo repo{s.substr(0, slash), s.substr(slash + 1)};
+    repo.name = repo.name.substr(0, repo.name.find('/'));
+    if (repo.name.size() > 4 && _stricmp(repo.name.c_str() + repo.name.size() - 4, ".git") == 0)
+        repo.name.resize(repo.name.size() - 4);
+    // GitHub's own limits: owners 39 characters, repos 100.
+    const auto valid = [](const std::string& part, size_t max) {
+        if (part.empty() || part.size() > max || part == "." || part == "..") return false;
+        for (const char c : part)
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                  c == '.'))
+                return false;
+        return true;
+    };
+    if (!valid(repo.owner, 39) || !valid(repo.name, 100)) return std::nullopt;
+    return repo;
+}
+
+std::string AddonRepoLinkText(const AddonRepo& repo) {
+    return "github.com/" + repo.owner + "/" + repo.name;
+}
+
+std::optional<AddonRepo> AddonRepoOfAssetUrl(const std::string& url) {
+    constexpr const char* kPrefix = "https://github.com/";
+    if (url.rfind(kPrefix, 0) != 0) return std::nullopt;
+    const size_t owner_end = url.find('/', strlen(kPrefix));
+    const size_t repo_end  = owner_end == std::string::npos ? owner_end : url.find('/', owner_end + 1);
+    if (repo_end == std::string::npos || url.compare(repo_end, 19, "/releases/download/") != 0) return std::nullopt;
+    return ParseAddonRepoLink(url.substr(0, repo_end));
+}
+
+const ReleaseAsset* PickAddonReleaseZip(const ReleaseInfo& release, const AddonRepo& repo, const std::string& id,
+                                        std::string& error) {
+    const auto lower = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    std::vector<const ReleaseAsset*> zips, named;
+    for (const ReleaseAsset& a : release.assets) {
+        const std::string name = lower(a.name);
+        if (name.size() <= 4 || !name.ends_with(".zip")) continue;
+        zips.push_back(&a);
+        if (name.rfind(lower(repo.name), 0) == 0 || (!id.empty() && name.rfind(id, 0) == 0)) named.push_back(&a);
+    }
+    if (zips.size() == 1) return zips[0];
+    if (named.size() == 1) return named[0];
+    const std::string where = AddonRepoLinkText(repo) + "'s release " + release.tag;
+    error = zips.empty() ? where + " has no add-on zip"
+                         : where + " has several zips, and not just one is named after the repo or the add-on";
+    return nullptr;
+}
+
+bool IsAddonListLink(const std::string& link) {
+    const std::string path = link.substr(0, link.find_first_of("?#"));
+    return path.size() > 5 && _stricmp(path.c_str() + path.size() - 5, ".json") == 0;
 }
 
 std::wstring AddonCatalogSource() {
@@ -400,7 +631,7 @@ std::wstring AddonCatalogSource() {
 }
 
 bool AddonCatalogAllowed() {
-    if (!EnvValue(L"OMBRA_ADDON_CATALOG").empty()) return true;
+    if (!EnvValue(L"OMBRA_ADDON_CATALOG").empty() || !GithubStandIn().empty()) return true;
     return !Instance().isolated && FirstRunDone();
 }
 
@@ -472,35 +703,60 @@ void AddonCatalogService::Stop() {
     for (HANDLE stop : stops_) SetEvent(stop);
 }
 
+AddonCatalogService::~AddonCatalogService() {
+    Stop();
+    std::lock_guard<std::mutex> lock(releases_thread_mutex_);
+    if (releases_thread_.joinable()) releases_thread_.join();
+}
+
 AddonCatalogService::Listing AddonCatalogService::List(bool refresh) {
     Listing out;
     out.fetch.ok = true;
     if (refresh) {
         if (!AddonCatalogAllowed()) {
-            out.fetch = {false, false, "this Ombra doesn't fetch add-ons until its setup is done"};
+            out.fetch = {false, false, "this Ombra doesn't fetch add-ons until its setup is done", {}};
         } else if (HANDLE stop = Begin()) {
-            std::lock_guard<std::mutex> lock(refresh_mutex_);
-            out.fetch = FetchAddonCatalog(stop);
+            {
+                std::lock_guard<std::mutex> lock(refresh_mutex_);
+                out.fetch = FetchAddonCatalog(stop);
+                RefreshLists(stop);
+            }
             End(stop);
+            CheckLinkReleasesInBackground(60 * 60);  // `newer` is for the Add-ons tab, not this reply
         } else {
-            out.fetch = {false, false, "stopped"};
+            out.fetch = {false, false, "stopped", {}};
         }
         if (!out.fetch.ok && !out.fetch.missing) Log::Warn("addons: catalog: %s", out.fetch.error.c_str());
     }
     out.catalog = LoadCachedAddonCatalog(&out.fetched_unix);
+    std::lock_guard<std::mutex> lock(lists_mutex_);
+    out.lists = LoadAddonSharedLists();
     return out;
 }
 
 std::optional<AddonInstallOffer> AddonCatalogService::Offer(const std::string& id, const std::string& version,
-                                                            std::string& error) {
+                                                            const std::string& list, std::string& error) {
     const std::optional<AddonVersion> want = ParseAddonVersion(version);
-    std::optional<AddonCatalog>       catalog = LoadCachedAddonCatalog(nullptr);
-    const AddonCatalogEntry*          entry   = nullptr;
+    std::optional<AddonCatalog>       catalog;
+    std::string                       source;  // kept with the approval
+    if (list.empty()) {
+        catalog = LoadCachedAddonCatalog(nullptr);
+        source  = NarrowUtf8(AddonCatalogSource());
+    } else {
+        std::lock_guard<std::mutex> lock(lists_mutex_);
+        for (AddonSharedList& l : LoadAddonSharedLists())
+            if (l.id == list) {
+                catalog = std::move(l.catalog);
+                source  = l.url;
+            }
+    }
+    const AddonCatalogEntry* entry = nullptr;
     if (catalog && want)
         for (const AddonCatalogEntry& e : catalog->entries)
             if (e.id == id && e.version == *want) entry = &e;
     if (!entry) {
-        error = "the catalog no longer lists that add-on: refresh it";
+        error = list.empty() ? "the catalog no longer lists that add-on: refresh it"
+                             : "that list no longer has that add-on: refresh it";
         return std::nullopt;
     }
     if (entry->api > kApiVersionMax) {
@@ -539,10 +795,13 @@ std::optional<AddonInstallOffer> AddonCatalogService::Offer(const std::string& i
         error = fetched.error;
     } else if (const std::wstring folder = AddonPackageFolder(download, error); !folder.empty()) {
         // The copy OfferInstall stages is what installs; the download goes either way.
-        offer = host_.OfferInstall(folder, error, NarrowUtf8(AddonCatalogSource()));
+        // From a list, the add-on still belongs to its own repo: its
+        // updates come from there, not from whoever keeps the list.
+        const std::optional<AddonRepo> repo = list.empty() ? std::nullopt : AddonRepoOfAssetUrl(entry->url);
+        offer = host_.OfferInstall(folder, error, source, repo ? AddonRepoLinkText(*repo) : std::string());
         if (offer && (offer->manifest.id != entry->id || offer->manifest.version != entry->version)) {
             error = "the download is " + offer->manifest.id + " " + AddonVersionText(offer->manifest.version) +
-                    ", not what the catalog lists";
+                    ", not what the " + (list.empty() ? "catalog" : "list") + " lists";
             host_.DropOffer(offer->token);
             offer.reset();
         }
@@ -551,6 +810,311 @@ std::optional<AddonInstallOffer> AddonCatalogService::Offer(const std::string& i
     fs::remove_all(download, ec);
     if (!offer) Log::Warn("addons: catalog: %s %s: %s", id.c_str(), version.c_str(), error.c_str());
     return offer;
+}
+
+// ---- Links and shared lists ----
+
+namespace {
+
+std::wstring SharedListsIndexPath() {
+    const std::wstring& data = Instance().data_dir;
+    return data.empty() ? std::wstring() : data + L"\\addon-lists.json";
+}
+
+std::wstring SharedListCopyPath(const std::string& id) {
+    const std::wstring& data = Instance().data_dir;
+    return data.empty() ? std::wstring() : data + L"\\addon-lists\\" + WideFromUtf8(id) + L".json";
+}
+
+std::wstring LinkReleasesPath() {
+    const std::wstring& data = Instance().data_dir;
+    return data.empty() ? std::wstring() : data + L"\\addon-link-releases.json";
+}
+
+std::optional<JsonValue> ReadJsonFile(const std::wstring& path) {
+    std::string text;
+    if (path.empty() || !ReadLocalFile(path, kAddonCatalogMaxBytes, text, nullptr)) return std::nullopt;
+    try {
+        return ParseJson(text);
+    } catch (const std::string&) {
+        return std::nullopt;
+    }
+}
+
+// The index: [{id, url}] in the order added.
+std::vector<std::pair<std::string, std::string>> LoadListIndex() {
+    std::vector<std::pair<std::string, std::string>> out;
+    const std::optional<JsonValue> root = ReadJsonFile(SharedListsIndexPath());
+    const JsonValue* lists = root && root->type == JsonValue::Type::Object ? Member(*root, "lists", JsonValue::Type::Array) : nullptr;
+    if (!lists) return out;
+    for (const JsonValue& l : lists->arr) {
+        const JsonValue* id  = l.type == JsonValue::Type::Object ? Member(l, "id", JsonValue::Type::String) : nullptr;
+        const JsonValue* url = id ? Member(l, "url", JsonValue::Type::String) : nullptr;
+        if (url && ValidAddonId(id->str) && ValidUrlText(url->str)) out.emplace_back(id->str, url->str);
+    }
+    return out;
+}
+
+bool SaveListIndex(const std::vector<std::pair<std::string, std::string>>& index) {
+    JsonValue lists = JsonValue::MakeArray();
+    for (const auto& [id, url] : index) {
+        JsonValue l = JsonValue::MakeObject();
+        l.Set("id", JsonValue::MakeStr(id));
+        l.Set("url", JsonValue::MakeStr(url));
+        lists.arr.push_back(std::move(l));
+    }
+    JsonValue root = JsonValue::MakeObject();
+    root.Set("lists", std::move(lists));
+    const std::wstring path = SharedListsIndexPath();
+    return !path.empty() && SaveWhole(path, WriteJsonCompact(root));
+}
+
+// A list's id: the start of its URL's SHA-256, stable across engines and safe as a file name.
+std::string SharedListId(const std::string& url) {
+    return Sha256Hex(url).substr(0, 16);
+}
+
+AddonFetchResult FetchSharedList(const std::string& url, const std::string& id, HANDLE stop) {
+    const std::wstring args = L"addon-fetch list \"" + WideFromUtf8(url) + L"\" \"" + SharedListCopyPath(id) + L"\"";
+    std::string        error;
+    const std::string  out = RunOmbraChild(args, stop, kCatalogTimeoutMs, &error);
+    return ParseFetchOutput(out, error);
+}
+
+std::string Lowered(std::string s) {
+    for (char& c : s) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+}  // namespace
+
+std::vector<AddonSharedList> LoadAddonSharedLists() {
+    std::vector<AddonSharedList> out;
+    for (const auto& [id, url] : LoadListIndex()) {
+        AddonSharedList l{id, url, {}};
+        std::string     text, error;
+        if (ReadLocalFile(SharedListCopyPath(id), kAddonCatalogMaxBytes, text, nullptr)) {
+            if (std::optional<AddonCatalog> c = ParseAddonCatalog(text, error)) l.catalog = std::move(*c);
+            else Log::Warn("addons: list %s: the saved copy is unreadable (%s)", id.c_str(), error.c_str());
+        }
+        out.push_back(std::move(l));
+    }
+    return out;
+}
+
+void AddonCatalogService::RefreshLists(HANDLE stop) {
+    std::vector<std::pair<std::string, std::string>> index;
+    {
+        std::lock_guard<std::mutex> lock(lists_mutex_);
+        index = LoadListIndex();
+    }
+    for (const auto& [id, url] : index) {
+        if (WaitForSingleObject(stop, 0) == WAIT_OBJECT_0) return;
+        const AddonFetchResult r = FetchSharedList(url, id, stop);
+        if (!r.ok) Log::Warn("addons: list %s: %s", id.c_str(), r.error.c_str());
+        // Removed while it was being fetched: the child wrote the copy back.
+        std::lock_guard<std::mutex> lock(lists_mutex_);
+        const auto now = LoadListIndex();
+        if (std::none_of(now.begin(), now.end(), [&](const auto& l) { return l.first == id; }))
+            DeleteFileW(SharedListCopyPath(id).c_str());
+    }
+}
+
+std::optional<AddonCatalogService::LinkResult> AddonCatalogService::Link(const std::string& link, const std::string& update,
+                                                                         std::string& error) {
+    if (!AddonCatalogAllowed()) {
+        error = "this Ombra doesn't fetch add-ons until its setup is done";
+        return std::nullopt;
+    }
+    if (IsAddonListLink(link)) {
+        if (!update.empty()) {
+            error = "an add-on updates from its repo, not a list";
+            return std::nullopt;
+        }
+        // https only, but for the tests' local stand-ins (the child checks again).
+        if (link.rfind("https://", 0) != 0 && !(LocalSourcesAllowed() && IsLocalSource(WideFromUtf8(link)))) {
+            error = "a list's address must start with https://";
+            return std::nullopt;
+        }
+        if (!ValidUrlText(link)) {
+            error = "that isn't a valid address";
+            return std::nullopt;
+        }
+        const std::string id = SharedListId(link);
+        {
+            std::lock_guard<std::mutex> lock(lists_mutex_);
+            const auto index = LoadListIndex();
+            const bool known = std::any_of(index.begin(), index.end(), [&](const auto& l) { return l.first == id; });
+            if (!known && index.size() >= kAddonSharedListsMax) {
+                error = "there are already " + std::to_string(kAddonSharedListsMax) + " lists: remove one first";
+                return std::nullopt;
+            }
+        }
+        HANDLE stop = Begin();
+        if (!stop) {
+            error = "stopped";
+            return std::nullopt;
+        }
+        const AddonFetchResult r = FetchSharedList(link, id, stop);
+        End(stop);
+        if (!r.ok) {
+            error = r.error;
+            Log::Warn("addons: list %s: %s", id.c_str(), error.c_str());
+            return std::nullopt;
+        }
+        std::lock_guard<std::mutex> lock(lists_mutex_);
+        auto index = LoadListIndex();
+        if (std::none_of(index.begin(), index.end(), [&](const auto& l) { return l.first == id; })) {
+            index.emplace_back(id, link);
+            if (!SaveListIndex(index)) {
+                error = "couldn't keep the list";
+                return std::nullopt;
+            }
+        }
+        Log::Info("addons: list %s added", id.c_str());
+        return LinkResult{};
+    }
+
+    const std::optional<AddonRepo> repo = ParseAddonRepoLink(link);
+    if (!repo) {
+        error = "that isn't a link to a GitHub repo or to a list's .json file";
+        return std::nullopt;
+    }
+    const std::string where = AddonRepoLinkText(*repo);
+    if (!update.empty()) {
+        const AddonApproval* from = nullptr;
+        const auto approvals = LoadAddonApprovals();
+        for (const AddonApproval& a : approvals)
+            if (a.id == update && !a.dev) from = &a;
+        if (!from) {
+            error = update + " isn't installed";
+            return std::nullopt;
+        }
+        if (Lowered(from->link) != Lowered(where)) {
+            error = update + " didn't come from " + where;
+            return std::nullopt;
+        }
+    }
+    const std::wstring staging = AddonStagingRoot();
+    const std::string  token   = RandomHex();
+    if (staging.empty() || token.empty()) {
+        error = "couldn't make room for the add-on";
+        return std::nullopt;
+    }
+    const std::wstring download = staging + L"\\download-" + WideFromUtf8(token);
+    HANDLE             stop     = Begin();
+    if (!stop) {
+        error = "stopped";
+        return std::nullopt;
+    }
+    Log::Info("addons: link: looking at %s", where.c_str());
+    // ParseAddonRepoLink kept quotes and spaces out of the names, and ValidAddonId out of the id.
+    const std::wstring args = L"addon-fetch link " + WideFromUtf8(repo->owner) + L" " + WideFromUtf8(repo->name) + L" " +
+                              WideFromUtf8(update.empty() ? std::string("-") : update) + L" \"" + download + L"\"";
+    std::string            run_error;
+    const AddonFetchResult fetched = ParseFetchOutput(RunOmbraChild(args, stop, kPackageTimeoutMs, &run_error), run_error);
+    End(stop);
+    LinkResult out;
+    for (const auto& [key, value] : fetched.values)
+        if (key == "tag") out.release = value;
+    if (!fetched.ok) {
+        error = fetched.error;
+    } else if (const std::wstring folder = AddonPackageFolder(download, error); !folder.empty()) {
+        out.offer = host_.OfferInstall(folder, error, {}, where);
+        if (out.offer && !update.empty() && out.offer->manifest.id != update) {
+            error = where + "'s latest release is " + out.offer->manifest.id + ", not " + update;
+            host_.DropOffer(out.offer->token);
+            out.offer.reset();
+        }
+        RememberReleases({{where, out.release}});
+    }
+    std::error_code ec;
+    fs::remove_all(download, ec);
+    if (!out.offer) {
+        Log::Warn("addons: link: %s: %s", where.c_str(), error.c_str());
+        return std::nullopt;
+    }
+    return out;
+}
+
+bool AddonCatalogService::RemoveList(const std::string& id, std::string& error) {
+    std::lock_guard<std::mutex> lock(lists_mutex_);
+    auto index = LoadListIndex();
+    if (std::erase_if(index, [&](const auto& l) { return l.first == id; }) == 0) {
+        error = "no such list";
+        return false;
+    }
+    if (!SaveListIndex(index)) {
+        error = "couldn't forget the list";
+        return false;
+    }
+    DeleteFileW(SharedListCopyPath(id).c_str());
+    Log::Info("addons: list %s removed", id.c_str());
+    return true;
+}
+
+void AddonCatalogService::CheckLinkReleases(int64_t unless_within_s) {
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    if (unless_within_s > 0 && now - releases_checked_unix_.load() < unless_within_s) return;
+    std::wstring          args = L"addon-fetch latest";
+    bool                  any  = false;
+    std::set<std::string> asked;  // one lookup per repo: they spend GitHub's 60 an hour
+    for (const AddonApproval& a : LoadAddonApprovals()) {
+        const std::optional<AddonRepo> repo = a.dev ? std::nullopt : ParseAddonRepoLink(a.link);
+        if (!repo) continue;
+        const std::string name = repo->owner + "/" + repo->name;
+        if (!asked.insert(Lowered(name)).second) continue;
+        args += L" " + WideFromUtf8(name);
+        any = true;
+    }
+    if (!any || !AddonCatalogAllowed()) return;  // nothing is asked of GitHub without a link add-on
+    HANDLE stop = Begin();
+    if (!stop) return;
+    std::string            run_error;
+    const AddonFetchResult r = ParseFetchOutput(RunOmbraChild(args, stop, kCatalogTimeoutMs, &run_error), run_error);
+    End(stop);
+    if (r.ok) releases_checked_unix_ = now;
+    std::vector<std::pair<std::string, std::string>> found;
+    for (const auto& [key, value] : r.values) {
+        const size_t space = value.find(' ');
+        if (key == "latest" && space != std::string::npos)
+            found.emplace_back("github.com/" + value.substr(0, space), value.substr(space + 1));
+    }
+    RememberReleases(found);
+}
+
+void AddonCatalogService::CheckLinkReleasesInBackground(int64_t unless_within_s) {
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    if (now - releases_checked_unix_.load() < unless_within_s) return;
+    std::lock_guard<std::mutex> lock(releases_thread_mutex_);
+    if (releases_running_.exchange(true)) return;
+    if (releases_thread_.joinable()) releases_thread_.join();  // the last one, already done
+    releases_thread_ = std::thread([this, unless_within_s] {
+        CheckLinkReleases(unless_within_s);
+        releases_running_ = false;
+    });
+}
+
+void AddonCatalogService::RememberReleases(const std::vector<std::pair<std::string, std::string>>& link_tags) {
+    if (link_tags.empty()) return;
+    std::lock_guard<std::mutex> lock(releases_mutex_);
+    std::optional<JsonValue> root = ReadJsonFile(LinkReleasesPath());
+    if (!root || root->type != JsonValue::Type::Object) root = JsonValue::MakeObject();
+    for (const auto& [link, tag] : link_tags)
+        if (!tag.empty()) root->Set(Lowered(link), JsonValue::MakeStr(tag));
+    const std::wstring path = LinkReleasesPath();
+    if (path.empty() || !SaveWhole(path, WriteJsonCompact(*root))) Log::Warn("addons: link: couldn't keep the latest releases");
+}
+
+std::string AddonCatalogService::NewerRelease(const std::string& link, const AddonVersion& installed) {
+    if (link.empty()) return {};
+    std::lock_guard<std::mutex> lock(releases_mutex_);
+    const std::optional<JsonValue> root = ReadJsonFile(LinkReleasesPath());
+    const JsonValue* tag = root && root->type == JsonValue::Type::Object ? Member(*root, Lowered(link).c_str(), JsonValue::Type::String) : nullptr;
+    if (!tag || tag->str.empty()) return {};
+    const std::string text = tag->str[0] == 'v' || tag->str[0] == 'V' ? tag->str.substr(1) : tag->str;
+    const std::optional<AddonVersion> v = ParseAddonVersion(text);
+    return v && installed < *v ? AddonVersionText(*v) : std::string();
 }
 
 }  // namespace ombra

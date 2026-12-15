@@ -121,6 +121,8 @@ void SettingsScreen::ApplyAddonsReply(const JsonValue* resp) {
             a.version = Wide(o, "version");
             a.description = Wide(o, "description");
             a.missing_setting = Wide(o, "missing_setting");
+            a.link = Wide(o, "link");
+            a.newer = Wide(o, "newer");
             a.full_access = Narrow(o, "access") == "full";
             a.clip_actions = Strings(o, "clip_actions");
             a.games = Strings(o, "games");
@@ -384,10 +386,17 @@ void SettingsScreen::DropAddonOffer() {
         host_->RequestAsync(std::move(req), 3000, [](std::optional<JsonValue>) {});
     }
     ++addon_offer_seq_;  // an offer still being copied is no longer wanted
+    OrphanLinkLookup();
     addon_offer_.reset();
     addon_offer_trust_ = false;
     addon_offer_busy_ = false;
     addon_offer_error_.clear();
+}
+
+// A bumped addon_offer_seq_ drops a link lookup's reply, so nothing else would end its "Looking at…".
+void SettingsScreen::OrphanLinkLookup() {
+    if (link_update_busy_) link_update_.clear();
+    link_busy_ = link_update_busy_ = false;
 }
 
 void SettingsScreen::UninstallAddon(const std::string& id) {
@@ -443,6 +452,7 @@ std::shared_ptr<AddonRow> MakeAddonRow(const AddonView& a, const JsonValue& valu
     row->glyph = a.dev ? IconType::Folder : IconType::Puzzle;
     if (a.dev) row->by = Tr(L"From a folder");
     else if (!a.author.empty()) row->by = ombra::TrF(L"by {0}", {a.author});
+    if (!a.link.empty()) row->by = (row->by.empty() ? L"" : row->by + L"  ·  ") + a.link;
     if (a.full_access) row->tag = Tr(L"Full access");
     row->description = a.description;
 
@@ -463,6 +473,8 @@ std::shared_ptr<AddonRow> MakeAddonRow(const AddonView& a, const JsonValue& valu
     } else if (!missing.empty()) {
         row->status = ombra::TrF(L"Needs {0} before it can run", {missing});
         row->tone = Tone::Warning;
+    } else if (!a.newer.empty()) {
+        row->status = ombra::TrF(L"{0} installed  ·  {1} is out", {a.version, a.newer});
     } else if (!on) {
         row->status = Tr(L"Off");
     } else if (!a.clip_actions.empty()) {
@@ -523,8 +535,17 @@ std::shared_ptr<Widget> SettingsScreen::MakeAddonAccessCard() {
     card->title = update ? ombra::TrF(L"Update {0}?", {o.name}) : ombra::TrF(L"Install {0}?", {o.name});
     const std::wstring version = update ? o.replaces + L" → " + o.version : o.version;
     card->by = o.author.empty() ? version : ombra::TrF(L"by {0}", {o.author}) + L"  ·  " + version;
-    card->source = o.catalog_id.empty() ? ombra::TrF(L"From {0}", {o.folder}) + L"  ·  " + Tr(L"not checked by " OMBRA_PRODUCT_NAME)
-                                        : Tr(L"From " OMBRA_PRODUCT_NAME "'s add-on catalog, checked against its checksum");
+    const CatalogSource* list = nullptr;
+    if (!o.catalog_id.empty())
+        if (const auto c = std::find_if(catalog_.begin(), catalog_.end(), [&](const CatalogAddon& x) { return x.id == o.catalog_id; });
+            c != catalog_.end() && !c->source.empty())
+            for (const auto& s : catalog_sources_)
+                if (s.id == c->source) list = &s;
+    card->source = !o.link.empty() ? ombra::TrF(L"From {0}, release {1}", {o.link, o.release}) + L"  ·  " + Tr(L"not checked by " OMBRA_PRODUCT_NAME)
+                   : list          ? ombra::TrF(L"From {0}", {list->name}) + L"  ·  " + Tr(L"not checked by " OMBRA_PRODUCT_NAME)
+                   : o.catalog_id.empty()
+                       ? ombra::TrF(L"From {0}", {o.folder}) + L"  ·  " + Tr(L"not checked by " OMBRA_PRODUCT_NAME)
+                       : Tr(L"From " OMBRA_PRODUCT_NAME "'s add-on catalog, checked against its checksum");
     if (warn) {
         card->warn_title = Tr(L"Full access to your files and network");
         card->warn_body = Tr(L"Like any program you install. Nothing holds it to the list below: that is its author's own description.");
@@ -544,6 +565,10 @@ std::shared_ptr<Widget> SettingsScreen::MakeAddonAccessCard() {
     for (const auto& a : o.clip_actions) runs.lines.push_back({IconType::Play, ombra::TrF(L"When you pick “{0}” on a clip", {a})});
     if (!o.games.empty()) runs.lines.push_back({IconType::Gamepad2, ombra::TrF(L"While you play {0}", {JoinList(o.games)})});
     card->sections.push_back(std::move(runs));
+    // Nothing vouches for the next release of a repo or a shared list: whoever controls it ships it.
+    // So those never update by themselves (the catalog's pinned hashes are what allow that).
+    if (!o.link.empty() || list)
+        card->sections.push_back({Tr(L"UPDATES"), {{IconType::Replay, Tr(L"Its new releases wait for you to press Update: nobody checks them")}}, true});
     if (!o.full_access)
         card->kept = Tr(L"Kept apart: it reaches only what is listed here, not your other files, programs or games.");
     card->error = addon_offer_error_;
@@ -625,7 +650,8 @@ void SettingsScreen::BuildAddonsPage() {
         install->on_click = [this] { PickAddonFolder(); };
         card->actions = {install};
         // A catalog offer's card opens on Browse, under its row.
-        if ((addon_offer_ && addon_offer_->catalog_id.empty()) || (!addon_offer_ && !addon_folder_error_.empty()))
+        if ((addon_offer_ && addon_offer_->catalog_id.empty() && addon_offer_->link.empty()) ||
+            (!addon_offer_ && !addon_folder_error_.empty()))
             card->rows.push_back(MakeAddonAccessCard());
         size_t n = 0;
         for (const auto& a : addons_) {
@@ -640,6 +666,21 @@ void SettingsScreen::BuildAddonsPage() {
                 link->label = Tr(L"Its settings");
                 link->on_click = [this, id = a.id] { OpenAddonPage(id); };
                 row->controls.push_back(link);
+            }
+            if (!a.newer.empty()) {  // from a link: a new release waits for the user
+                auto update = std::make_shared<ButtonControl>();
+                update->id = "addon-update:" + a.id;
+                update->label = Tr(L"Update");
+                update->in_row = true;
+                update->enabled = !link_busy_ && !link_update_busy_;
+                update->on_click = [this, id = a.id, link = a.link] { RequestLinkOffer(link, id); };
+                const bool offered = addon_offer_ && addon_offer_->id == a.id;  // its card answers instead
+                if (!offered) row->controls.push_back(update);
+                if (link_update_ == a.id && link_update_busy_) row->status = ombra::TrF(L"Looking at {0}…", {a.link});
+                if (link_update_ == a.id && !link_update_error_.empty()) {
+                    row->status = link_update_error_;
+                    row->tone = AddonRow::Tone::Danger;
+                }
             }
             switch_for(a, *row);
             // Uninstall: from the row's menu, then a question in place under the row.
@@ -670,6 +711,8 @@ void SettingsScreen::BuildAddonsPage() {
             };
             row->controls.push_back(more);
             card->rows.push_back(row);
+            // An update from its repo: the card opens under the add-on it replaces.
+            if (addon_offer_ && !addon_offer_->link.empty() && addon_offer_->id == a.id) card->rows.push_back(MakeAddonAccessCard());
             if (addon_uninstall_ask_ == a.id) card->rows.push_back(MakeUninstallAsk(a));
         }
         if (n == 0) {
@@ -917,9 +960,20 @@ void SettingsScreen::ApplyCatalogReply(const JsonValue* resp) {
             if (c.name.empty()) c.name = ombra::WideFromUtf8(c.id);
             c.author = Wide(o, "author");
             c.description = Wide(o, "description");
+            c.source = Narrow(o, "source");
+            c.full_access = Narrow(o, "access") == "full";
             catalog_.push_back(std::move(c));
         }
     }
+    // The lists the user added, in the order added; each add-on above names its list in `source`.
+    catalog_sources_.clear();
+    if (const auto* arr = resp->Find("sources"); arr && arr->type == JsonValue::Type::Array)
+        for (const auto& o : arr->arr) {
+            CatalogSource s{Narrow(o, "id"), Wide(o, "name"), Wide(o, "author"), Wide(o, "url")};
+            if (s.id.empty()) continue;
+            if (s.name.empty()) s.name = s.url;
+            catalog_sources_.push_back(std::move(s));
+        }
     // A card or a download shows under its row: with the row gone from the list, nothing could
     // answer or cancel it.
     auto listed = [&](const std::string& id) {
@@ -955,6 +1009,7 @@ void SettingsScreen::InstallFromCatalog(const CatalogAddon& c) {
     req.Set("type", JsonValue::MakeStr("addon_install_offer"));
     req.Set("addon", JsonValue::MakeStr(c.id));
     req.Set("version", JsonValue::MakeStr(c.version));
+    if (!c.source.empty()) req.Set("source", JsonValue::MakeStr(c.source));
     // Downloading and checking the zip may take minutes. A reply after Cancel or leaving the page
     // (both bump the sequence) opens nothing, and its staged copy is dropped.
     host_->RequestAsync(std::move(req), 600000, [this, id = c.id, seq = addon_offer_seq_](std::optional<JsonValue> resp) {
@@ -997,6 +1052,7 @@ void SettingsScreen::CancelCatalogFetch() {
     if (catalog_fetching_.empty()) return;
     catalog_fetching_.clear();
     ++addon_offer_seq_;  // its reply, cancelled or not, opens nothing
+    OrphanLinkLookup();
     if (!host_) return;
     JsonValue req = JsonValue::MakeObject();
     req.Set("type", JsonValue::MakeStr("addon_fetch_cancel"));
@@ -1004,6 +1060,47 @@ void SettingsScreen::CancelCatalogFetch() {
 }
 
 namespace {
+
+// "github.com/owner/repo" from what was pasted (scheme, "www." and a trailing path or ".git"
+// dropped), or a raw list file's https address kept whole; empty when it is neither.
+std::wstring NormalizeAddonLink(std::wstring s) {
+    while (!s.empty() && iswspace(s.back())) s.pop_back();
+    while (!s.empty() && iswspace(s.front())) s.erase(s.begin());
+    std::wstring lower = s;
+    for (wchar_t& ch : lower) ch = static_cast<wchar_t>(towlower(ch));
+    // A list's file: raw.githubusercontent.com/owner/repo/ref/path.json (four parts at least).
+    if (lower.rfind(L"https://raw.githubusercontent.com/", 0) == 0 && lower.ends_with(L".json") &&
+        std::count(lower.begin() + 34, lower.end(), L'/') >= 3)
+        return s;
+    for (const wchar_t* p : {L"https://", L"http://"})
+        if (lower.rfind(p, 0) == 0) {
+            s.erase(0, wcslen(p));
+            lower.erase(0, wcslen(p));
+        }
+    if (lower.rfind(L"www.", 0) == 0) {
+        s.erase(0, 4);
+        lower.erase(0, 4);
+    }
+    if (lower.rfind(L"github.com/", 0) != 0) return {};
+    std::vector<std::wstring> parts;
+    for (size_t i = 0; i <= s.size();) {
+        const size_t j = (std::min)(s.find(L'/', i), s.size());
+        if (j > i) parts.push_back(s.substr(i, j - i));
+        i = j + 1;
+    }
+    if (parts.size() < 3) return {};
+    // A list's file as GitHub shows it (github.com/owner/repo/blob/ref/path.json): its raw address.
+    if (parts.size() >= 6 && (parts[3] == L"blob" || parts[3] == L"raw") && lower.find_first_of(L"?#") == std::wstring::npos &&
+        lower.ends_with(L".json")) {
+        std::wstring raw = L"https://raw.githubusercontent.com/" + parts[1] + L"/" + parts[2];
+        for (size_t i = 4; i < parts.size(); ++i) raw += L"/" + parts[i];
+        return raw;
+    }
+    std::wstring repo = parts[2].substr(0, parts[2].find_first_of(L"?#"));  // "?tab=readme", "#readme"
+    if (repo.empty()) return {};
+    if (repo.size() > 4 && repo.ends_with(L".git")) repo.resize(repo.size() - 4);
+    return L"github.com/" + parts[1] + L"/" + repo;
+}
 
 // Dotted versions, number by number ("1.10.0" > "1.9.2"); a pre-release tag sorts before its
 // release. Only to tell Installed from Update: the engine decides what may install.
@@ -1035,6 +1132,79 @@ bool Contains(const std::wstring& text, const std::wstring& lower_query) {
 
 }  // namespace
 
+void SettingsScreen::AddFromLink() {
+    if (!host_ || link_busy_) return;
+    const std::wstring link = NormalizeAddonLink(link_text_);
+    if (link.empty()) {
+        link_error_ = Tr(L"That isn't a GitHub link. Paste the address of an add-on's GitHub page, or of a list's .json file.");
+    } else {
+        link_text_ = link;
+        link_error_.clear();
+        RequestLinkOffer(link, {});
+    }
+    RebuildGroupRows(current_dpi_scale_);
+    host_->RequestRepaint();
+}
+
+void SettingsScreen::RequestLinkOffer(const std::wstring& link, const std::string& update_id) {
+    if (!host_) return;
+    CancelCatalogFetch();  // one install at a time
+    DropAddonOffer();
+    (update_id.empty() ? link_busy_ : link_update_busy_) = true;
+    link_update_ = update_id;
+    link_update_error_.clear();
+    {
+        JsonValue req = JsonValue::MakeObject();
+        req.Set("type", JsonValue::MakeStr("addon_link"));
+        req.Set("link", JsonValue::MakeStr(ombra::NarrowUtf8(link)));
+        if (!update_id.empty()) req.Set("addon", JsonValue::MakeStr(update_id));  // must be this add-on
+        host_->RequestAsync(std::move(req), 600000, [this, link, update_id, seq = addon_offer_seq_](std::optional<JsonValue> resp) {
+            const bool offer = resp && Flag(*resp, "ok") && !Narrow(*resp, "token").empty();
+            if (seq != addon_offer_seq_) {  // cancelled meanwhile: the engine still holds what it fetched
+                if (offer && host_) {
+                    JsonValue drop = JsonValue::MakeObject();
+                    drop.Set("type", JsonValue::MakeStr("addon_install_drop"));
+                    drop.Set("token", JsonValue::MakeStr(Narrow(*resp, "token")));
+                    host_->RequestAsync(std::move(drop), 3000, [](std::optional<JsonValue>) {});
+                }
+                return;
+            }
+            link_busy_ = link_update_busy_ = false;
+            std::wstring error;
+            if (!ReplyOk(resp, &error)) {
+                (update_id.empty() ? link_error_ : link_update_error_) = error;
+            } else if (!update_id.empty()) {
+                if (offer) {
+                    ApplyAddonOfferReply(&*resp);
+                    if (addon_offer_) {
+                        addon_offer_->link = link;
+                        addon_offer_->release = Wide(*resp, "release");
+                    }
+                }
+                link_update_.clear();
+            } else {
+                // An add-on: its access card opens here. A list (no token): the engine keeps it,
+                // and the catalog's next reply carries its run.
+                if (offer) {
+                    ApplyAddonOfferReply(&*resp);
+                    if (addon_offer_) {
+                        addon_offer_->link = link;
+                        addon_offer_->release = Wide(*resp, "release");
+                    }
+                } else {
+                    FetchCatalogAsync(false);
+                }
+                link_open_ = false;
+                link_text_.clear();
+            }
+            RebuildGroupRows(current_dpi_scale_);
+            if (host_) host_->RequestRepaint();
+        });
+    }
+    RebuildGroupRows(current_dpi_scale_);
+    host_->RequestRepaint();
+}
+
 void SettingsScreen::BuildAddonsBrowsePage() {
     if (!catalog_fetched_ && !catalog_pending_) FetchCatalogAsync(true);
     if (!addons_fetched_ && !addons_pending_) FetchAddonsAsync();  // what is installed already
@@ -1044,6 +1214,96 @@ void SettingsScreen::BuildAddonsBrowsePage() {
     };
     GroupSection sec;
     sec.name = L"Browse";
+
+    // The bar: search across every run, then Add from a link. The link works without the catalog.
+    {
+        auto bar = FlexWidget::MakeRow(8.0f);
+        bar->align = FlexAlign::Center;
+        if (!catalog_.empty()) {
+            auto search = std::make_shared<TextFieldControl>();
+            search->id = "addon-search";
+            search->placeholder = Tr(L"Search add-ons");
+            search->text = catalog_query_;
+            search->width_dip = 360.0f;
+            search->max_length = 64;
+            search->accept_char = [](wchar_t c) { return c >= 0x20 && c != 0x7f; };
+            if (addon_text_edit_ && addon_text_edit_->field_id == search->id) {
+                search->focused = true;
+                search->SetCaret(addon_text_edit_->caret);
+            }
+            addon_text_fields_.push_back(search);
+            search->on_edit = [this, refresh](const std::wstring& q) {
+                catalog_query_ = q;
+                refresh();
+            };
+            bar->Add(search).grow = 1.0f;
+        } else {
+            bar->justify = FlexJustify::End;
+        }
+        auto link = std::make_shared<ButtonControl>();
+        link->id = "addon-link-open";
+        link->label = Tr(L"Add from a link");
+        link->icon = IconType::Plus;
+        link->in_row = true;  // the search field's height
+        link->enabled = !link_open_;
+        link->on_click = [this, refresh] {
+            link_open_ = true;
+            link_error_.clear();
+            addon_text_edit_ = AddonTextEdit{"addon-link", link_text_.size(), true};  // ready to paste
+            refresh();
+        };
+        bar->Add(link);
+        sec.items.push_back({bar, 12.0f});
+    }
+    if (link_open_) {
+        auto panel = std::make_shared<LinkPanel>();
+        panel->title = Tr(L"Add from a link");
+        panel->help = Tr(L"An add-on's GitHub page, or a list of add-ons that someone shares.");
+        panel->note = Tr(L"Not checked by " OMBRA_PRODUCT_NAME ". Before anything installs, you see what it can reach.");
+        panel->error = link_error_;
+        if (link_busy_) panel->busy = ombra::TrF(L"Looking at {0}…", {link_text_});
+        auto field = std::make_shared<TextFieldControl>();
+        field->id = "addon-link";
+        field->placeholder = L"https://github.com/…";
+        field->text = link_text_;
+        field->max_length = 300;
+        field->enabled = !link_busy_;
+        field->accept_char = [](wchar_t c) { return c > 0x20 && c != 0x7f; };
+        if (addon_text_edit_ && addon_text_edit_->field_id == field->id && !link_busy_) {
+            field->focused = true;
+            field->SetCaret(addon_text_edit_->caret);
+        }
+        addon_text_fields_.push_back(field);
+        field->on_edit = [this, refresh](const std::wstring& t) {
+            link_text_ = t;
+            link_error_.clear();
+            refresh();
+        };
+        field->on_commit = [this](const std::wstring&) { AddFromLink(); };
+        panel->field = field;
+        panel->cancel = std::make_shared<ButtonControl>();
+        panel->cancel->label = Tr(L"Cancel");
+        panel->cancel->in_row = true;
+        panel->cancel->on_click = [this, refresh] {
+            if (link_busy_) ++addon_offer_seq_;  // its reply opens nothing, and its offer is dropped
+            link_open_ = link_busy_ = false;
+            link_text_.clear();
+            link_error_.clear();
+            refresh();
+        };
+        panel->add = std::make_shared<ButtonControl>();
+        panel->add->kind = ButtonControl::Kind::Primary;
+        panel->add->in_row = true;
+        panel->add->label = Tr(L"Add");  // the busy line says it's checking; the field keeps its width
+        panel->add->enabled = !link_busy_ && !link_text_.empty();
+        panel->add->on_click = [this] { AddFromLink(); };
+        sec.items.push_back({panel, 12.0f});
+    }
+    // A single add-on's link has no row to open under: its card opens where the link was typed.
+    // (An installed one's update opens under its row on the Add-ons tab instead.)
+    if (addon_offer_ && !addon_offer_->link.empty() &&
+        std::none_of(addons_.begin(), addons_.end(), [&](const AddonView& a) { return !a.dev && a.id == addon_offer_->id; }))
+        sec.items.push_back({MakeAddonAccessCard(), 12.0f});
 
     // Nothing to list: say why, in a card of its own.
     if (catalog_.empty()) {
@@ -1073,25 +1333,6 @@ void SettingsScreen::BuildAddonsBrowsePage() {
         return;
     }
 
-    // Search across every run; a run with nothing matching hides.
-    auto search = std::make_shared<TextFieldControl>();
-    search->id = "addon-search";
-    search->placeholder = Tr(L"Search add-ons");
-    search->text = catalog_query_;
-    search->width_dip = 360.0f;
-    search->max_length = 64;
-    search->accept_char = [](wchar_t c) { return c >= 0x20 && c != 0x7f; };
-    if (addon_text_edit_ && addon_text_edit_->field_id == search->id) {
-        search->focused = true;
-        search->SetCaret(addon_text_edit_->caret);
-    }
-    addon_text_fields_.push_back(search);
-    search->on_edit = [this, refresh](const std::wstring& q) {
-        catalog_query_ = q;
-        refresh();
-    };
-    sec.items.push_back({search, 12.0f});
-
     if (!catalog_error_.empty()) {
         // An older copy lists; say the refresh failed, quietly.
         auto info = std::make_shared<InfoLine>();
@@ -1112,17 +1353,16 @@ void SettingsScreen::BuildAddonsBrowsePage() {
         return std::any_of(std::begin(runs), std::end(runs) - 1, [&](const Run& r) { return g == r.group; });
     };
     bool any = false;
-    for (const Run& run : runs) {
-        auto card = std::make_shared<CardContainer>();
-        card->title = run.title;
-        card->help = run.note;
-        for (const CatalogAddon& c : catalog_) {
-            if (run.group[0] ? c.group != run.group : known(c.group)) continue;
-            if (!q.empty() && !Contains(c.name, q) && !Contains(c.description, q) && !Contains(c.author, q)) continue;
+    auto matches = [&](const CatalogAddon& c) {
+        return q.empty() || Contains(c.name, q) || Contains(c.description, q) || Contains(c.author, q);
+    };
+    auto add_row = [&](CardContainer& card, const CatalogAddon& c) {
             auto row = std::make_shared<AddonRow>();
             row->name = c.name;
             row->tint = AddonTint(c.id);
-            row->official = true;  // the official catalog is the only one so far
+            row->official = c.source.empty();
+            if (!row->official && !c.author.empty()) row->by = ombra::TrF(L"by {0}", {c.author});
+            if (c.full_access) row->tag = Tr(L"Full access");
             row->description = c.description;
             using Tone = AddonRow::Tone;
             const auto installed = std::find_if(addons_.begin(), addons_.end(), [&](const AddonView& a) { return a.id == c.id && !a.dev; });
@@ -1154,11 +1394,67 @@ void SettingsScreen::BuildAddonsBrowsePage() {
             }
             const bool offered = addon_offer_ && addon_offer_->catalog_id == c.id;  // its card answers instead
             if (button && !offered) row->controls.push_back(button);
-            card->rows.push_back(row);
+            card.rows.push_back(row);
             // The access card opens under the add-on it is for.
-            if (addon_offer_ && addon_offer_->catalog_id == c.id) card->rows.push_back(MakeAddonAccessCard());
+            if (offered) card.rows.push_back(MakeAddonAccessCard());
+    };
+    // The official catalog, by purpose.
+    for (const Run& run : runs) {
+        auto card = std::make_shared<CardContainer>();
+        card->title = run.title;
+        card->help = run.note;
+        for (const CatalogAddon& c : catalog_) {
+            if (!c.source.empty() || (run.group[0] ? c.group != run.group : known(c.group)) || !matches(c)) continue;
+            add_row(*card, c);
         }
         if (card->rows.empty()) continue;
+        any = true;
+        sec.AddRow(card);
+    }
+    // Each list the user added, after them, as a run of its own: who shares it, not checked, and ⋯
+    // to remove it. Its add-ons install one by one, each from its own repo.
+    for (const CatalogSource& src : catalog_sources_) {
+        auto card = std::make_shared<CardContainer>();
+        card->title = src.name;
+        card->help = src.author.empty() ? Tr(L"Not checked by " OMBRA_PRODUCT_NAME)
+                                        : ombra::TrF(L"A list shared by {0}  ·  not checked by " OMBRA_PRODUCT_NAME, {src.author});
+        auto more = std::make_shared<IconButtonControl>();
+        more->glyph = IconButtonControl::Glyph::More;
+        more->tooltip = Tr(L"More");
+        IconButtonControl* raw = more.get();
+        more->on_click = [this, raw, id = src.id] {
+            if (!host_) return;
+            D2D1_RECT_F at = raw->bounds;
+            at.top -= scroll_area_.scroll_y;
+            at.bottom -= scroll_area_.scroll_y;
+            MenuItem remove;
+            remove.label = Tr(L"Remove this list");
+            remove.icon = IconType::Trash;
+            remove.danger = true;
+            host_->ShowMenu(
+                at, {remove},
+                [this, id](int row, int) {
+                    if (row != 0 || !host_) return;
+                    JsonValue req = JsonValue::MakeObject();
+                    req.Set("type", JsonValue::MakeStr("addon_list_remove"));
+                    req.Set("list", JsonValue::MakeStr(id));
+                    host_->RequestAsync(std::move(req), 5000, [this](std::optional<JsonValue> resp) {
+                        std::wstring error;
+                        if (!ReplyOk(resp, &error)) {
+                            catalog_error_ = error;
+                            RebuildGroupRows(current_dpi_scale_);
+                            if (host_) host_->RequestRepaint();
+                            return;
+                        }
+                        FetchCatalogAsync(false);  // the engine's list, without it
+                    });
+                },
+                nullptr, true);
+        };
+        card->actions = {more};
+        for (const CatalogAddon& c : catalog_)
+            if (c.source == src.id && matches(c)) add_row(*card, c);
+        if (card->rows.empty() && !q.empty()) continue;
         any = true;
         sec.AddRow(card);
     }
@@ -1295,6 +1591,14 @@ void SettingsScreen::SeedAddonsForSnapshot() {
     lol.Set("games", strs({"League of Legends"}));
     list.arr.push_back(lol);
 
+    JsonValue val = addon("valorant-highlights", "ready", "VALORANT highlights", "kairo-dev",
+                          "Clips aces, clutches and round wins from the game's events.");
+    val.Set("version", JsonValue::MakeStr("0.4.0"));
+    val.Set("games", strs({"VALORANT"}));
+    val.Set("link", JsonValue::MakeStr("github.com/kairo-dev/ombra-valorant"));
+    val.Set("newer", JsonValue::MakeStr("0.5.0"));
+    list.arr.push_back(val);
+
     JsonValue up = addon("clip-uploader", "needs_setting", "Clip uploader", "tidyfox",
                          "Sends each clip you mark to your channel as a draft.");
     up.Set("missing_setting", JsonValue::MakeStr("Channel key"));
@@ -1342,9 +1646,12 @@ void SettingsScreen::SeedAddonsForSnapshot() {
 }
 
 bool SettingsScreen::SeedCatalogForSnapshot(const std::string& state) {
-    static const char* const kStates[] = {"list", "loading", "missing", "offline", "stale", "downloading", "refused", "offer"};
+    static const char* const kStates[] = {"list",    "loading",   "missing",   "offline",   "stale",      "downloading",
+                                          "refused", "offer",     "link",      "linkchecking", "linkbad", "linknone",
+                                          "linkoffer", "listed",  "listedoffer"};
     if (std::find_if(std::begin(kStates), std::end(kStates), [&](const char* k) { return state == k; }) == std::end(kStates)) return false;
     ShowPage(kRailAddons, 1);  // first: changing tabs drops a folder offer
+    DropAddonOffer();          // and one an earlier fixture left on this tab
     ++catalog_generation_;  // a fetch the page started has no say
     catalog_pending_ = false;
     catalog_fetched_ = true;
@@ -1353,6 +1660,23 @@ bool SettingsScreen::SeedCatalogForSnapshot(const std::string& state) {
     catalog_error_.clear();
     catalog_fetching_.clear();
     catalog_refusals_.clear();
+    catalog_sources_.clear();
+    link_open_ = link_busy_ = false;
+    link_text_.clear();
+    link_error_.clear();
+    if (state.rfind("link", 0) == 0 && state != "linkoffer") {
+        link_open_ = true;
+        if (state == "linkchecking") {
+            link_text_ = L"github.com/kairo-dev/ombra-valorant";
+            link_busy_ = true;
+        } else if (state == "linkbad") {
+            link_text_ = L"https://gitlab.com/kairo/valorant-clips";
+            link_error_ = L"That isn't a GitHub link. Paste the address of an add-on's GitHub page, or of a list's .json file.";
+        } else if (state == "linknone") {
+            link_text_ = L"github.com/kairo-dev/ombra-valorant";
+            link_error_ = L"github.com/kairo-dev/ombra-valorant has no add-on in its latest release (v0.4.0): it needs a .zip with an addon.json inside.";
+        }
+    }
     if (state == "loading") {
         catalog_fetched_ = false;
         catalog_pending_ = true;
@@ -1380,9 +1704,46 @@ bool SettingsScreen::SeedCatalogForSnapshot(const std::string& state) {
         entry("callout-captions", "0.3.1", "clips", "Callout captions", "Writes what was said in a clip as captions you can burn in.");
         entry("motion-blur", "1.0.0", "playing", "Motion blur", "Smooths fast pans in saved clips.");
         entry("session-notes", "0.2.0", "", "Session notes", "A note per play session, kept beside its clips.");
+        if (state.rfind("listed", 0) == 0) {
+            entry("valorant-rounds", "1.0.0", "", "VALORANT round markers", "Marks each round's start and result on the clip timeline.");
+            entry("obs-bridge", "1.0.0", "", "OBS bridge", "Starts an OBS recording when Ombra saves a clip.");
+        }
         r.Set("addons", std::move(list));
         if (state == "stale") r.Set("fetch_error", JsonValue::MakeStr("the computer looks offline"));
         ApplyCatalogReply(&r);
+        if (state.rfind("listed", 0) == 0) {  // a list the user added
+            catalog_sources_.push_back({"kairo", L"Kairo's add-ons", L"kairo-dev", L"github.com/kairo-dev/ombra-addons"});
+            for (CatalogAddon& c : catalog_)
+                if (c.id == "valorant-rounds" || c.id == "obs-bridge") {
+                    c.source = "kairo";
+                    c.author = c.id == "obs-bridge" ? L"mirelle" : L"kairo-dev";
+                    c.full_access = c.id == "obs-bridge";
+                }
+        }
+        if (state == "linkoffer" || state == "listedoffer") {
+            const bool repo = state == "linkoffer";
+            JsonValue o = JsonValue::MakeObject();
+            o.Set("ok", JsonValue::MakeBool(true));
+            o.Set("token", JsonValue::MakeStr("sample"));
+            o.Set("addon", JsonValue::MakeStr(repo ? "valorant-highlights" : "obs-bridge"));
+            o.Set("name", JsonValue::MakeStr(repo ? "VALORANT highlights" : "OBS bridge"));
+            o.Set("author", JsonValue::MakeStr(repo ? "kairo-dev" : "mirelle"));
+            o.Set("version", JsonValue::MakeStr(repo ? "0.4.0" : "1.0.0"));
+            o.Set("access", JsonValue::MakeStr(repo ? "confined" : "full"));
+            JsonValue scopes = JsonValue::MakeArray();
+            for (const char* sc : {"observe", "clips"}) scopes.arr.push_back(JsonValue::MakeStr(sc));
+            o.Set("scopes", std::move(scopes));
+            o.Set("clip_actions", JsonValue::MakeArray());
+            JsonValue games = JsonValue::MakeArray();
+            if (repo) games.arr.push_back(JsonValue::MakeStr("VALORANT"));
+            o.Set("games", std::move(games));
+            ApplyAddonOfferReply(&o);
+            if (addon_offer_ && repo) {
+                addon_offer_->link = L"github.com/kairo-dev/ombra-valorant";
+                addon_offer_->release = L"v0.4.0";
+            }
+            if (addon_offer_ && !repo) addon_offer_->catalog_id = "obs-bridge";
+        }
         if (state == "downloading") catalog_fetching_ = "cs2-events";
         if (state == "refused") catalog_refusals_["cs2-events"] = L"The download didn't match the catalog's checksum, so it wasn't installed.";
         if (state == "offer") {

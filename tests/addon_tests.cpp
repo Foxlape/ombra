@@ -1683,15 +1683,15 @@ TEST_CASE("addons install: from the catalog, only the zip its hash names and onl
     CHECK(listing.fetched_unix > 0);
 
     std::string error, id;
-    CHECK_FALSE(catalogs.Offer("stub-cat", "0.2.0", error));
+    CHECK_FALSE(catalogs.Offer("stub-cat", "0.2.0", {}, error));
     CHECK(error == "the download doesn't match the catalog's checksum");
-    CHECK_FALSE(catalogs.Offer("other-id", "1.0.0", error));
+    CHECK_FALSE(catalogs.Offer("other-id", "1.0.0", {}, error));
     CHECK(error == "the download is stub-cat 0.1.0, not what the catalog lists");
-    CHECK_FALSE(catalogs.Offer("stub-cat", "9.0.0", error));
+    CHECK_FALSE(catalogs.Offer("stub-cat", "9.0.0", {}, error));
     CHECK(error == "the catalog no longer lists that add-on: refresh it");
     CHECK((!fs::exists(AddonStagingRoot()) || fs::is_empty(AddonStagingRoot())));  // no download left
 
-    std::optional<AddonInstallOffer> offer = catalogs.Offer("stub-cat", "0.1.0", error);
+    std::optional<AddonInstallOffer> offer = catalogs.Offer("stub-cat", "0.1.0", {}, error);
     INFO(error);
     REQUIRE(offer);
     CHECK(offer->manifest.id == "stub-cat");
@@ -1700,7 +1700,7 @@ TEST_CASE("addons install: from the catalog, only the zip its hash names and onl
     std::vector<AddonApproval> approvals = LoadAddonApprovals();
     REQUIRE(approvals.size() == 1);
     CHECK(approvals[0].source == NarrowUtf8(source));
-    CHECK_FALSE(catalogs.Offer("stub-cat", "0.1.0", error));  // refused before downloading
+    CHECK_FALSE(catalogs.Offer("stub-cat", "0.1.0", {}, error));  // refused before downloading
     CHECK(error == "version 0.1.0 is already installed");
     for (const fs::directory_entry& e : fs::directory_iterator(AddonStagingRoot()))
         CHECK_MESSAGE(false, "left in staging: " << e.path().string());
@@ -1718,6 +1718,172 @@ TEST_CASE("addons install: from the catalog, only the zip its hash names and onl
     REQUIRE_MESSAGE(rig.host.Uninstall("stub-cat", error), error);
     fs::remove_all(src);
     fs::remove(AddonCatalogCachePath());
+}
+
+TEST_CASE("addons links: repo links, release zips and list links") {
+    const auto repo = [](const std::string& link) {
+        const std::optional<AddonRepo> r = ParseAddonRepoLink(link);
+        return r ? r->owner + "/" + r->name : std::string("-");
+    };
+    CHECK(repo("github.com/alice/clip-tools") == "alice/clip-tools");
+    CHECK(repo("https://www.github.com/alice/clip-tools/releases?x=1") == "alice/clip-tools");
+    CHECK(repo("http://github.com/alice/clip-tools.git") == "alice/clip-tools");
+    CHECK(repo("github.com/alice/clip-tools#readme") == "alice/clip-tools");
+    CHECK(repo("github.com/alice") == "-");
+    CHECK(repo("gitlab.com/alice/clip-tools") == "-");
+    CHECK(repo("github.com/alice/..") == "-");
+    CHECK(repo("github.com/al ice/x") == "-");
+    CHECK(repo("github.com/alice/x\"y") == "-");
+    CHECK(AddonRepoLinkText({"alice", "clip-tools"}) == "github.com/alice/clip-tools");
+
+    const std::optional<AddonRepo> of =
+        AddonRepoOfAssetUrl("https://github.com/alice/clip-tools/releases/download/v1.0.0/clip-tools.zip");
+    REQUIRE(of);
+    CHECK((*of == AddonRepo{"alice", "clip-tools"}));
+    CHECK_FALSE(AddonRepoOfAssetUrl("https://example.com/alice/clip-tools/releases/download/v1/x.zip"));
+
+    ReleaseInfo release;
+    const auto  asset = [](const std::string& name) { return ReleaseAsset{name, "https://github.com/a/b/" + name, "", 1}; };
+    const AddonRepo r{"alice", "clip-tools"};
+    std::string     error;
+    release.assets = {asset("notes.txt"), asset("anything.zip")};
+    const ReleaseAsset* picked = PickAddonReleaseZip(release, r, {}, error);
+    REQUIRE(picked);
+    CHECK(picked->name == "anything.zip");  // the only zip
+    release.assets = {asset("source.zip"), asset("clip-tools-1.0.0.zip")};
+    picked = PickAddonReleaseZip(release, r, {}, error);
+    REQUIRE(picked);
+    CHECK(picked->name == "clip-tools-1.0.0.zip");  // named after the repo
+    release.assets = {asset("source.zip"), asset("tools.zip")};
+    CHECK_FALSE(PickAddonReleaseZip(release, r, {}, error));
+    CHECK_FALSE(error.empty());
+    picked = PickAddonReleaseZip(release, r, "tools", error);  // named after the add-on
+    REQUIRE(picked);
+    CHECK(picked->name == "tools.zip");
+    release.assets = {asset("notes.txt")};
+    CHECK_FALSE(PickAddonReleaseZip(release, r, {}, error));
+
+    CHECK(IsAddonListLink("https://raw.githubusercontent.com/alice/lists/main/addons.json"));
+    CHECK(IsAddonListLink("https://example.com/addons.json?x=1"));
+    CHECK_FALSE(IsAddonListLink("github.com/alice/clip-tools"));
+
+    // A list's own name and author; "access" is a hint only it may give, kept when it's a known one.
+    const std::string list = R"({"catalog":1,"name":"Alice's picks","author":"Alice","addons":[)"
+                             R"({"id":"a-one","version":"1.0.0","api":1,"type":"addon","url":"https://x/a.zip","size":1,)"
+                             R"("sha256":")" + std::string(64, 'a') + R"(","access":"full"},)"
+                             R"({"id":"a-two","version":"1.0.0","api":1,"type":"addon","url":"https://x/b.zip","size":1,)"
+                             R"("sha256":")" + std::string(64, 'b') + R"(","access":"root"}]})";
+    const std::optional<AddonCatalog> parsed = ParseAddonCatalog(list, error);
+    INFO(error);
+    REQUIRE(parsed);
+    CHECK(parsed->name == "Alice's picks");
+    CHECK(parsed->author == "Alice");
+    REQUIRE(parsed->entries.size() == 2);
+    CHECK(parsed->entries[0].access == "full");
+    CHECK(parsed->entries[1].access.empty());
+}
+
+// GitHub is a local folder here (OMBRA_ADDON_GITHUB); the lookups and the download run in a child.
+TEST_CASE("addons links: a repo's latest release installs, remembers its repo, and lists keep") {
+    const DevCleanup       dev;
+    const ContainerCleanup cleanup{"stub-link"};
+    const fs::path         folder = DevFolder("stub-link", "hello\n");
+    const fs::path         id_dir = fs::path(AddonsRoot()) / "stub-link";
+    const fs::path         data   = Instance().data_dir;
+    const fs::path         gh     = data / "github-stand-in";
+    const auto             clean  = [&] {
+        fs::remove_all(id_dir);
+        fs::remove_all(gh);
+        fs::remove_all(data / "addon-lists");
+        fs::remove(data / "addon-lists.json");
+        fs::remove(data / "addon-link-releases.json");
+    };
+    clean();
+    fs::create_directories(gh / "alice" / "stub-link");
+    fs::create_directories(gh / "bob");
+
+    ZipWriter zip;
+    for (const fs::directory_entry& e : fs::recursive_directory_iterator(folder)) {
+        if (!e.is_regular_file()) continue;
+        std::ifstream in(e.path(), std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        zip.Add("stub-link/" + fs::relative(e.path(), folder).generic_string(), bytes);
+    }
+    zip.Finish();
+    REQUIRE(zip.Write((gh / "alice" / "stub-link" / "stub-link.zip").wstring()));
+    const auto release = [&](const std::string& tag) {
+        WriteText(gh / "alice" / "stub-link.json",
+                  R"({"tag_name":")" + tag + R"(","assets":[{"name":"stub-link.zip","size":)" +
+                      std::to_string(zip.Bytes().size()) + R"(,"digest":"sha256:)" + Sha256Hex(zip.Bytes()) +
+                      R"(","browser_download_url":"https://github.com/alice/stub-link/releases/download/)" + tag +
+                      R"(/stub-link.zip"}]})");
+    };
+    release("v0.1.0");
+    SetEnvironmentVariableW(L"OMBRA_ADDON_GITHUB", gh.wstring().c_str());
+    struct EnvReset {
+        ~EnvReset() { SetEnvironmentVariableW(L"OMBRA_ADDON_GITHUB", nullptr); }
+    } env_reset;
+
+    DevRig rig;
+    rig.host.Scan();
+    AddonCatalogService catalogs(rig.host);
+    std::string         error, id;
+    CHECK_FALSE(catalogs.Link("github.com/nobody/thing", {}, error));
+    CHECK(error == "github.com/nobody/thing can't be found: check the link (a private repo can't be read)");
+    CHECK_FALSE(catalogs.Link("github.com/bob/thing", {}, error));
+    CHECK(error == "github.com/bob/thing has no release yet (drafts and pre-releases don't count)");
+    CHECK_FALSE(catalogs.Link("example.com/alice/stub-link", {}, error));
+    CHECK_FALSE(catalogs.Link("github.com/alice/stub-link", "stub-link", error));  // not installed: no update
+    CHECK(error == "stub-link isn't installed");
+
+    std::optional<AddonCatalogService::LinkResult> linked = catalogs.Link("https://github.com/Alice/stub-link/", {}, error);
+    INFO(error);
+    REQUIRE(linked);
+    REQUIRE(linked->offer);
+    CHECK(linked->release == "v0.1.0");
+    CHECK(linked->offer->manifest.id == "stub-link");
+    REQUIRE_MESSAGE(rig.host.Install(linked->offer->token, id, error), error);
+    std::vector<AddonApproval> approvals = LoadAddonApprovals();
+    REQUIRE(approvals.size() == 1);
+    CHECK(approvals[0].link == "github.com/Alice/stub-link");
+    CHECK(approvals[0].source.empty());
+    bool listed = false;
+    for (const AddonListing& a : rig.host.List())
+        if (a.manifest.id == "stub-link") listed = a.link == "github.com/Alice/stub-link";
+    CHECK(listed);
+    CHECK(catalogs.NewerRelease("github.com/Alice/stub-link", *ParseAddonVersion("0.1.0")).empty());
+
+    // A newer release is noticed by the release check, and offered only for the add-on it updates.
+    release("v0.2.0");
+    catalogs.CheckLinkReleases();
+    CHECK(catalogs.NewerRelease("github.com/Alice/stub-link", *ParseAddonVersion("0.1.0")) == "0.2.0");
+    CHECK(catalogs.NewerRelease("github.com/alice/STUB-link", *ParseAddonVersion("0.2.0")).empty());
+    CHECK_FALSE(catalogs.Link("github.com/bob/stub-link", "stub-link", error));
+    CHECK(error == "stub-link didn't come from github.com/bob/stub-link");
+    CHECK_FALSE(catalogs.Link("github.com/alice/stub-link", "stub-link", error));  // the zip is still 0.1.0
+    CHECK_FALSE(error.empty());
+    CHECK((!fs::exists(AddonStagingRoot()) || fs::is_empty(AddonStagingRoot())));
+
+    // A list link keeps the list; removing it forgets it.
+    WriteText(gh / "list.json",
+              R"({"catalog":1,"name":"Picks","addons":[{"id":"a-one","version":"1.0.0","api":1,"type":"addon",)"
+              R"("url":"https://github.com/alice/a-one/releases/download/v1.0.0/a-one.zip","size":1,"sha256":")" +
+                  std::string(64, 'a') + R"("}]})");
+    linked = catalogs.Link((gh / "list.json").string(), {}, error);
+    INFO(error);
+    REQUIRE(linked);
+    CHECK_FALSE(linked->offer);
+    AddonCatalogService::Listing listing = catalogs.List(false);
+    REQUIRE(listing.lists.size() == 1);
+    CHECK(listing.lists[0].catalog.name == "Picks");
+    CHECK(listing.lists[0].catalog.entries.size() == 1);
+    CHECK_FALSE(catalogs.Link((gh / "list.json").string(), "a-one", error));  // lists don't update add-ons
+    REQUIRE_MESSAGE(catalogs.RemoveList(listing.lists[0].id, error), error);
+    CHECK(catalogs.List(false).lists.empty());
+    CHECK_FALSE(catalogs.RemoveList(listing.lists[0].id, error));
+
+    REQUIRE_MESSAGE(rig.host.Uninstall("stub-link", error), error);
+    clean();
 }
 
 TEST_CASE("addons install: a folder installs as shown, updates, and uninstalls leaving nothing behind") {

@@ -88,6 +88,7 @@ std::vector<AddonApproval> LoadLocked() {
         const JsonValue* dev = entry.Find("dev");
         a.dev                = dev && dev->type == JsonValue::Type::Bool && dev->b;
         a.source             = StringOf(entry, "source");
+        a.link               = StringOf(entry, "link");
         if (!ValidAddonId(a.id) || (a.dev ? !a.entry_sha256.empty() : a.entry_sha256.size() != 64)) continue;
         a.scopes = ScopesFrom(entry.Find("scopes"));
         const std::string access = StringOf(entry, "access");
@@ -116,6 +117,7 @@ bool SaveLocked(const std::vector<AddonApproval>& approvals) {
         if (a.off) entry.Set("off", JsonValue::MakeBool(true));
         if (a.dev) entry.Set("dev", JsonValue::MakeBool(true));
         if (!a.source.empty()) entry.Set("source", JsonValue::MakeStr(a.source));
+        if (!a.link.empty()) entry.Set("link", JsonValue::MakeStr(a.link));
         list.arr.push_back(std::move(entry));
     }
     JsonValue root = JsonValue::MakeObject();
@@ -604,6 +606,7 @@ std::vector<AddonListing> AddonHost::List() const {
         const AddonManifest  shown   = LocalizedAddonManifest(m, language);
         const AddonSetting*  missing = MissingRequiredSetting(m, AddonSettingValues(m, stored.Find(m.id)));
         // AddonApprovalProblem's order, so the row says what a start would.
+        if (approval && !approval->dev) entry.link = approval->link;
         if (!approval || approval->dev != entry.dev)
             entry.state = AddonListState::kNotAllowed;
         else if (approval->disabled)
@@ -675,7 +678,7 @@ bool AddonHost::BusyLocked(const std::string& id) const {
 }
 
 std::optional<AddonInstallOffer> AddonHost::OfferInstall(const std::wstring& folder, std::string& error,
-                                                         const std::string& source) {
+                                                         const std::string& source, const std::string& link) {
     std::error_code ec;
     if (!fs::path(folder).is_absolute() || !fs::is_directory(folder, ec)) {
         error = "that folder can't be found";
@@ -690,6 +693,7 @@ std::optional<AddonInstallOffer> AddonHost::OfferInstall(const std::wstring& fol
     Offer              offer;
     offer.token = RandomToken();
     offer.source = source;
+    offer.link   = link;
     if (staging.empty() || offer.token.empty()) {
         error = "couldn't make room for the add-on";
         return std::nullopt;
@@ -831,6 +835,7 @@ bool AddonHost::Install(const std::string& token, std::string& id, std::string& 
             a.id           = m.id;
             a.entry_sha256 = offer.entry_sha256;
             a.source       = offer.source;
+            a.link         = offer.link;
             a.scopes       = m.scopes;
             a.access       = m.access;
             for (const AddonApproval& old : LoadAddonApprovals())

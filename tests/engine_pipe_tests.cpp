@@ -508,6 +508,11 @@ TEST_CASE("engine pipe: addon_run goes to the add-on host, internal only") {
     CHECK(rig.Request("addon_install_offer", offer).Find("error")->str == "this engine has no add-on catalog");
     CHECK(rig.Request("addon_catalog").Find("error")->str == "this engine has no add-on catalog");
     CHECK(IsBool(rig.ApiRequest("addon_catalog").Find("ok"), false));
+    for (const char* type : {"addon_link", "addon_list_remove"}) {
+        CAPTURE(type);
+        CHECK(rig.Request(type).Find("error")->str == "this engine has no add-on catalog");
+        CHECK(IsBool(rig.ApiRequest(type).Find("ok"), false));
+    }
     CHECK(IsBool(rig.Request("addon_fetch_cancel").Find("ok"), true));
     CHECK(IsBool(rig.ApiRequest("addon_fetch_cancel").Find("ok"), false));
     offer = JsonValue::MakeObject();

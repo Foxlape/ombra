@@ -159,6 +159,7 @@ public:
         std::function<ApplyGate()> gate;
         std::function<void()>      request_exit;   // the engine's normal exit path
         std::function<void(const std::string& version)> on_ready;  // optional: tray balloon etc.
+        std::function<void()> after_check;  // optional: runs on the worker after each scheduled check
     };
     struct Status {
         std::string state = "idle";  // idle|checking|up_to_date|available|downloading|ready|installing|failed

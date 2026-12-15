@@ -1452,7 +1452,12 @@ void SettingsScreen::ShowPage(int rail, int subtab) {
         addon_page_.clear();
         // An access card left open isn't an answer. Between Add-ons' own tabs a catalog download
         // and the card it opens stay: they wait on Browse, under their row.
-        if (left_rail || (addon_offer_ && addon_offer_->catalog_id.empty())) DropAddonOffer();
+        // A link being looked at goes too (its reply would open a card on a tab no longer shown).
+        if (left_rail || (addon_offer_ && addon_offer_->catalog_id.empty()) || link_busy_ || link_update_busy_) {
+            DropAddonOffer();
+            link_busy_ = link_update_busy_ = false;
+            link_update_.clear();
+        }
         if (left_rail) CancelCatalogFetch();
         addon_folder_error_.clear();
         addon_uninstall_ask_.clear();
@@ -2014,6 +2019,7 @@ void SettingsScreen::RebuildGroupRows(float dpi_scale) {
     }
     template_field_.reset();  // BuildOutputPage sets it again
     if (auto f = FocusedAddonTextField()) addon_text_edit_ = AddonTextEdit{f->id, f->Caret()};
+    else if (addon_text_edit_ && addon_text_edit_->opening) addon_text_edit_->opening = false;
     else addon_text_edit_.reset();
     addon_text_fields_.clear();  // BuildAddonSettingsPage fills it again
     max_rebuild_body_depth_for_test_ = (std::max)(max_rebuild_body_depth_for_test_, rebuild_body_depth_for_test_);

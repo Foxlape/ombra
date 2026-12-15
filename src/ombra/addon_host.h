@@ -66,8 +66,11 @@ struct AddonApproval {
     // A developer's add-on (addon_dev.h): bound to scopes and access only. Never allows an
     // installed add-on of the same id, nor the reverse.
     bool        dev = false;
-    // The catalog it was installed from (its URL); empty for a folder install, which never updates.
+    // The catalog or shared list it was installed from (its URL); empty for a folder or a link.
     std::string source;
+    // The GitHub repo its releases come from ("github.com/owner/repo"), installed from a link or a
+    // list naming a release asset; empty otherwise. Updates by hand from there (addon_catalog.h).
+    std::string link;
 };
 
 // <add-ons root>\approvals.json.
@@ -157,6 +160,7 @@ struct AddonListing {
     AddonListState state = AddonListState::kReady;
     std::string    missing_setting;  // kNeedsSetting: that setting's title
     std::string    error;            // kBroken: why (one sentence)
+    std::string    link;             // AddonApproval::link
 };
 
 // An add-on's clip actions as the clip menu lists them, its text in Ombra's language.
@@ -224,9 +228,10 @@ public:
     // (absolute; no links in it) aside and reads the copy: its manifest, its entry's hash. Refused
     // with `error` (one sentence) when it isn't an add-on this Ombra runs, a developer's linked
     // add-on has its id, or it isn't newer than the installed version.
-    // `source` is the catalog it was downloaded from, kept with its approval; empty for a folder.
+    // `source` (the catalog or list it was downloaded from) and `link` (the repo its releases come
+    // from) are kept with its approval; both empty for a folder.
     std::optional<AddonInstallOffer> OfferInstall(const std::wstring& folder, std::string& error,
-                                                  const std::string& source = {});
+                                                  const std::string& source = {}, const std::string& link = {});
     // Ombra's language, as SetLanguage gives it ("en" without one).
     std::string Language() const { return language_ ? language_() : std::string("en"); }
     // The user said yes to offer `token`: its copy becomes `<root>\<id>\<version>`, allowed with
@@ -337,6 +342,7 @@ private:
         AddonManifest manifest;      // as the copy says, in its own text
         std::string   entry_sha256;  // its entry's, at the offer
         std::string   source;        // AddonApproval::source
+        std::string   link;          // AddonApproval::link
     };
     std::shared_ptr<RunState> StateOf(uint64_t run_id) const;
     // Ends a run's requests: deletes an unfinished clip, lets go of its source.

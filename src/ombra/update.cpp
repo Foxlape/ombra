@@ -823,6 +823,7 @@ void Updater::WorkerLoop() {
             // Downloads only where an apply can follow; "Install now" waits for this to finish.
             last_attempt_unix_ = now;
             RunCheck(installs);
+            if (due && hooks_.after_check) hooks_.after_check();
         }
 
         lock.lock();

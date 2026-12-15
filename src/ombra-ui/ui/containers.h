@@ -241,6 +241,29 @@ private:
     float Lay(float left, float top, float w, const LayoutContext& ctx, bool place);
 };
 
+// "Add from a link", opened in place under Browse's bar: a title and what a link can be, the field
+// across with Cancel and Add, then one line: amber "not checked" while idle, the address being
+// looked at while busy, or in red why the link didn't work. The caller owns the controls' actions.
+class LinkPanel : public Widget {
+public:
+    std::wstring title, help, note, busy, error;  // busy/error replace the note when set
+    std::shared_ptr<TextFieldControl> field;
+    std::shared_ptr<ButtonControl> cancel, add;
+
+    D2D1_SIZE_F Measure(const LayoutConstraints& c, const LayoutContext& ctx) override;
+    void Arrange(const D2D1_RECT_F& rect, const LayoutContext& ctx) override;
+    void Draw(ID2D1DeviceContext* dc, const Theme& theme, float s) override;
+    CursorKind CursorAt(D2D1_POINT_2F pt) const override;
+    bool OnMouseMove(D2D1_POINT_2F pt) override;
+    bool OnMouseDown(D2D1_POINT_2F pt) override;
+    bool OnMouseUp(D2D1_POINT_2F pt) override;
+    bool OnKeyDown(UINT vk) override;
+
+private:
+    std::vector<Control*> Kids() const;
+    float LineH(const LayoutContext& ctx, float w) const;  // the bottom line, wrapped to `w`
+};
+
 // A card's rows in a box of their own that scrolls, under a header that doesn't. On Games only the
 // list moves; the card's title and the Save bar stay put. Put it in a CardContainer
 // as its one row. The caller sizes the box (`viewport_h_dip`) and keeps the

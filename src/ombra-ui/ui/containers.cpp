@@ -2804,4 +2804,83 @@ bool AccessCard::OnMouseDown(D2D1_POINT_2F pt) { return RouteDown(Kids(), pt); }
 bool AccessCard::OnMouseUp(D2D1_POINT_2F pt) { return RouteUp(Kids(), pt); }
 bool AccessCard::OnKeyDown(UINT vk) { return RouteKey(Kids(), vk); }
 
+// --- Link panel ---------------------------------------------------------------------------------
+
+std::vector<Control*> LinkPanel::Kids() const {
+    std::vector<Control*> k;
+    for (Control* c : {static_cast<Control*>(field.get()), static_cast<Control*>(cancel.get()), static_cast<Control*>(add.get())})
+        if (c && c->visible) k.push_back(c);
+    return k;
+}
+
+float LinkPanel::LineH(const LayoutContext& ctx, float w) const {
+    const std::wstring& text = !error.empty() ? error : !busy.empty() ? busy : note;
+    if (text.empty()) return 0.0f;
+    const Theme& t = *ctx.theme;
+    const float s = ctx.dpi_scale, ic = t.size.icon() * s, gap = t.size.space_sm() * s;
+    const float h = std::ceil(t.MeasureText(t.Font(TypeRole::Body, {TextAlign::Leading, true, false, false}), text, w - ic - gap).height);
+    return (std::max)(ic, h);
+}
+
+D2D1_SIZE_F LinkPanel::Measure(const LayoutConstraints& c, const LayoutContext& ctx) {
+    const Sizes& z = ctx.theme->size;
+    const float s = ctx.dpi_scale, pad = z.card_padding() * s;
+    const float w = c.BoundedWidth() ? c.max_w : 600 * s;
+    const float bw = w - 2 * pad;
+    float h = pad + LineHeight(TypeRole::Label) * s + z.space_xxs() * s + HelpHeight(help, bw, ctx) + z.space_md() * s +
+              z.control_sm() * s;
+    if (const float lh = LineH(ctx, bw); lh > 0) h += z.space_md() * s + lh;
+    return D2D1::SizeF(w, h + pad);
+}
+
+void LinkPanel::Arrange(const D2D1_RECT_F& r, const LayoutContext& ctx) {
+    bounds = r;
+    const Sizes& z = ctx.theme->size;
+    const float s = ctx.dpi_scale, pad = z.card_padding() * s, gap = z.space_sm() * s;
+    const float top = r.top + pad + LineHeight(TypeRole::Label) * s + z.space_xxs() * s +
+                      HelpHeight(help, r.right - r.left - 2 * pad, ctx) + z.space_md() * s;
+    const float h = z.control_sm() * s, cy = top + h * 0.5f;
+    float x = r.right - pad;
+    for (Control* b : {static_cast<Control*>(add.get()), static_cast<Control*>(cancel.get())}) {
+        if (!b || !b->visible) continue;
+        const D2D1_SIZE_F m = b->Measure(LayoutConstraints{}, ctx);
+        b->Arrange(D2D1::RectF(x - m.width, cy - m.height * 0.5f, x, cy + m.height * 0.5f), ctx);
+        x -= m.width + gap;
+    }
+    if (field) field->Arrange(D2D1::RectF(r.left + pad, top, x, top + h), ctx);
+}
+
+void LinkPanel::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
+    if (!visible) return;
+    const Paint p{dc, t, s};
+    const ColorRoles& c = t.color;
+    const Sizes& z = t.size;
+    const float rad = z.radius_card() * s, pad = z.card_padding() * s;
+    p.Fill(bounds, rad, c.card);
+    p.Stroke(bounds, rad, Faded(c.accent_text, 0.55f));  // like the access card: opened by a click
+    const float x = bounds.left + pad, x1 = bounds.right - pad;
+    float y = bounds.top + pad;
+    const float lh = LineHeight(TypeRole::Label) * s;
+    p.Text(title, TypeRole::Label, D2D1::RectF(x, y, x1, y + lh), c.text);
+    y += lh + z.space_xxs() * s;
+    p.Text(help, TypeRole::Caption, D2D1::RectF(x, y, x1, bounds.bottom), c.text2, {TextAlign::Leading, true, false, false});
+    for (Control* k : Kids()) k->Draw(dc, t, s);
+
+    const std::wstring& text = !error.empty() ? error : !busy.empty() ? busy : note;
+    if (text.empty() || !field) return;
+    const float ic = z.icon() * s, gap = z.space_sm() * s;
+    const float ly = field->bounds.bottom + z.space_md() * s, blh = LineHeight(TypeRole::Body) * s;
+    const D2D1_COLOR_F ink = !error.empty() ? c.danger : !busy.empty() ? c.text2 : c.warning;
+    const IconType icon = !error.empty() || busy.empty() ? IconType::Alert : IconType::Replay;
+    DrawIcon(dc, t, icon, x + ic * 0.5f, ly + blh * 0.5f, ic, p.B(ink).Get());
+    p.Text(text, TypeRole::Body, D2D1::RectF(x + ic + gap, ly, x1, bounds.bottom - pad), busy.empty() || !error.empty() ? ink : c.text2,
+           {TextAlign::Leading, true, false, false});
+}
+
+CursorKind LinkPanel::CursorAt(D2D1_POINT_2F pt) const { return RouteCursor(Kids(), pt); }
+bool LinkPanel::OnMouseMove(D2D1_POINT_2F pt) { return RouteMove(Kids(), pt); }
+bool LinkPanel::OnMouseDown(D2D1_POINT_2F pt) { return RouteDown(Kids(), pt); }
+bool LinkPanel::OnMouseUp(D2D1_POINT_2F pt) { return RouteUp(Kids(), pt); }
+bool LinkPanel::OnKeyDown(UINT vk) { return RouteKey(Kids(), vk); }
+
 }  // namespace ombra_ui

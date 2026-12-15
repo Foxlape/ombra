@@ -346,6 +346,11 @@ msgstr ""
 msgid "Needs {0} before it can run"
 msgstr ""
 
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/addons_page.cpp
+msgid "{0} installed  ·  {1} is out"
+msgstr ""
+
 #: src/ombra-ui/addons_page.cpp
 #: src/ombra-ui/screens.cpp
 msgid "Off"
@@ -416,11 +421,16 @@ msgstr ""
 
 #. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/addons_page.cpp
-msgid "From {0}"
+msgid "From {0}, release {1}"
 msgstr ""
 
 #: src/ombra-ui/addons_page.cpp
 msgid "not checked by Ombra"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/addons_page.cpp
+msgid "From {0}"
 msgstr ""
 
 #: src/ombra-ui/addons_page.cpp
@@ -464,6 +474,14 @@ msgstr ""
 #. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/addons_page.cpp
 msgid "While you play {0}"
+msgstr ""
+
+#: src/ombra-ui/addons_page.cpp
+msgid "UPDATES"
+msgstr ""
+
+#: src/ombra-ui/addons_page.cpp
+msgid "Its new releases wait for you to press Update: nobody checks them"
 msgstr ""
 
 #: src/ombra-ui/addons_page.cpp
@@ -521,6 +539,11 @@ msgstr ""
 
 #: src/ombra-ui/addons_page.cpp
 msgid "Its settings"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/addons_page.cpp
+msgid "Looking at {0}…"
 msgstr ""
 
 #: src/ombra-ui/addons_page.cpp
@@ -601,6 +624,30 @@ msgid "It couldn't be installed."
 msgstr ""
 
 #: src/ombra-ui/addons_page.cpp
+msgid "That isn't a GitHub link. Paste the address of an add-on's GitHub page, or of a list's .json file."
+msgstr ""
+
+#: src/ombra-ui/addons_page.cpp
+msgid "Search add-ons"
+msgstr ""
+
+#: src/ombra-ui/addons_page.cpp
+msgid "Add from a link"
+msgstr ""
+
+#: src/ombra-ui/addons_page.cpp
+msgid "An add-on's GitHub page, or a list of add-ons that someone shares."
+msgstr ""
+
+#: src/ombra-ui/addons_page.cpp
+msgid "Not checked by Ombra. Before anything installs, you see what it can reach."
+msgstr ""
+
+#: src/ombra-ui/addons_page.cpp
+msgid "Add"
+msgstr ""
+
+#: src/ombra-ui/addons_page.cpp
 msgid "No add-ons yet"
 msgstr ""
 
@@ -614,10 +661,6 @@ msgstr ""
 
 #: src/ombra-ui/addons_page.cpp
 msgid "Try again"
-msgstr ""
-
-#: src/ombra-ui/addons_page.cpp
-msgid "Search add-ons"
 msgstr ""
 
 #. {0}, {1}... are filled in; keep them, in any order
@@ -661,9 +704,17 @@ msgstr ""
 msgid "Installed"
 msgstr ""
 
+#: src/ombra-ui/addons_page.cpp
+msgid "Not checked by Ombra"
+msgstr ""
+
 #. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/addons_page.cpp
-msgid "{0} installed  ·  {1} is out"
+msgid "A list shared by {0}  ·  not checked by Ombra"
+msgstr ""
+
+#: src/ombra-ui/addons_page.cpp
+msgid "Remove this list"
 msgstr ""
 
 #. {0}, {1}... are filled in; keep them, in any order

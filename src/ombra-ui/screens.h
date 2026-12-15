@@ -515,6 +515,7 @@ struct AddonView {
     bool         dev = false;
     std::wstring folder, error;  // a developer's link; error: a broken one's reason
     std::wstring name, author, version, description, missing_setting;
+    std::wstring link, newer;  // installed from a link: its repo, and a newer release waiting there
     bool         full_access = false;
     std::vector<std::wstring> clip_actions, games;
     std::vector<Setting> settings;
@@ -964,6 +965,7 @@ private:
     void PickAddonFolder();
     void InstallAddonOffer();
     void DropAddonOffer();
+    void OrphanLinkLookup();
     std::shared_ptr<Widget> MakeAddonAccessCard();
     // Uninstall asks first, in place; then addon_uninstall.
     void UninstallAddon(const std::string& id);
@@ -975,11 +977,29 @@ private:
     struct CatalogAddon {
         std::string  id, version, group;  // group: games | clips | playing; anything else shows under More
         std::wstring name, author, description;
+        std::string  source;              // "" the official catalog, else the list it came from
+        bool         full_access = false; // what the list says; the downloaded manifest decides
+    };
+    // A list of add-ons someone shares, added from a link: its add-ons browse as a run of their own.
+    struct CatalogSource {
+        std::string  id;
+        std::wstring name, author, url;
     };
     void BuildAddonsBrowsePage();
     void FetchCatalogAsync(bool refresh);
     void InstallFromCatalog(const CatalogAddon& c);
     void CancelCatalogFetch();
+    // Add from a link: an add-on's GitHub page opens its access card; a list becomes a run.
+    void AddFromLink();
+    // Asks the engine about a link; update_id: an installed add-on's Update, whose card opens under its row.
+    void RequestLinkOffer(const std::wstring& link, const std::string& update_id);
+    std::vector<CatalogSource> catalog_sources_;
+    bool         link_open_ = false;
+    bool         link_busy_ = false;
+    std::wstring link_text_, link_error_;
+    std::string  link_update_;        // the installed add-on whose Update is looking at its repo, or failed
+    bool         link_update_busy_ = false;
+    std::wstring link_update_error_;  // why, under that row
     std::vector<CatalogAddon> catalog_;
     bool         catalog_fetched_ = false;
     bool         catalog_pending_ = false;
@@ -993,6 +1013,7 @@ private:
         std::string token, id;
         std::string catalog_id;  // from Browse: the card opens under that add-on's row there
         std::wstring name, author, version, folder, replaces;
+        std::wstring link, release;  // from a link: the repo and the release it was taken from
         bool full_access = false, new_full_access = false;
         std::vector<std::string> scopes, new_scopes;
         std::vector<std::wstring> clip_actions, games;
@@ -1020,7 +1041,8 @@ private:
     // Declared text settings: keys reach whichever is focused. Every key restages and rebuilds the
     // page, so the focused field (by id) and its caret carry over to its successor.
     std::vector<std::weak_ptr<TextFieldControl>> addon_text_fields_;
-    struct AddonTextEdit { std::string field_id; size_t caret = 0; };
+    // `opening`: set by whatever opens a field focused; the rebuild drawing it keeps it once.
+    struct AddonTextEdit { std::string field_id; size_t caret = 0; bool opening = false; };
     std::optional<AddonTextEdit> addon_text_edit_;
     std::shared_ptr<TextFieldControl> FocusedAddonTextField() const;
     // Games: one card whose rows -- led by any apps that only looked like a game -- scroll in a

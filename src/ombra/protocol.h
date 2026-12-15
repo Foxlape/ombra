@@ -301,7 +301,9 @@
 //   addon_list      -> {}   (the Add-ons page)
 //                   <- {"ok":true, "addons":[{"addon", "state", "dev":bool, "folder" (dev),
 //                       "name", "author", "version", "description", "access":"confined"|"full",
-//                       "missing_setting" (needs_setting: its title), "clip_actions":[title],
+//                       "missing_setting" (needs_setting: its title), "link"? (the GitHub repo
+//                       it updates from, "github.com/owner/repo"), "newer"? (that repo's latest
+//                       release, when newer than the installed version), "clip_actions":[title],
 //                       "games":[string], "settings":[{"id", "type", "title", "description"?,
 //                       "default", "min"/"max"/"step" | "options":[{"value", "title"}] |
 //                       "max_length"/"required"}]}]}
@@ -320,15 +322,28 @@
 //                      last run's log and copy; its sandbox and settings stay. Refused while it runs.
 //   addon_catalog   -> {"refresh"?:bool}
 //                   <- {"ok":true, "addons":[{"addon", "version", "name", "author", "description",
-//                       "group"?, "size", "published"?}], "fetched"?:number, "fetch_error"?:string,
-//                       "missing"?:true} | {"ok":false, "error":string}
-//                      The cached catalog's newest runnable version of each add-on, text in
-//                      ui.language; "refresh" fetches it first (a child; seconds). "missing": the
-//                      catalog's address answers 404 (nothing published there).
+//                       "group"?, "size", "published"?, "source"?, "access"?}],
+//                       "sources":[{"id", "name", "author", "url"}], "fetched"?:number,
+//                       "fetch_error"?:string, "missing"?:true} | {"ok":false, "error":string}
+//                      The cached catalog's and the kept lists' newest runnable version of each
+//                      add-on, text in ui.language; "refresh" fetches them first (a child; seconds)
+//                      and looks up link add-ons' latest releases. "missing": the catalog's address
+//                      answers 404 (nothing published there). "source": the kept list it is from
+//                      (none: the catalog); "access": what the list says, the download decides.
+//   addon_link      -> {"link":string, "addon"?:string}
+//                   <- addon_install_offer's reply plus "release" (the tag) | {"ok":true} (a list
+//                      kept) | {"ok":false, "error":string}
+//                      A GitHub repo's latest release: its one .zip, or the zip named after the
+//                      repo or the add-on, downloaded and offered (seconds; addon_fetch_cancel ends
+//                      it). With "addon", only an update of that add-on from the repo it came from.
+//                      A link to a .json file keeps it as a list (at most 32).
+//   addon_list_remove -> {"list":string}   <- {"ok":true} | {"ok":false, "error":string}
+//                      Forgets a kept list (its "sources" id); its add-ons stay installed.
 //   addon_fetch_cancel -> {}   <- {"ok":true}   Ends every catalog fetch and download in flight.
 //   addon_install_offer -> {"folder":string}   (absolute; install from a folder)
-//                       or {"addon":string, "version":string}   (from addon_catalog's list: the
-//                          zip is downloaded and checked first, which may take minutes)
+//                       or {"addon":string, "version":string, "source"?:string}   (from
+//                          addon_catalog's list: the zip is downloaded and checked first, which
+//                          may take minutes)
 //                   <- {"ok":true, "token", "addon", "name", "author", "version", "description",
 //                       "access":"confined"|"full", "scopes":[string], "clip_actions":[title],
 //                       "games":[string], "settings":number, "replaces"?, "new_scopes"?:[string],

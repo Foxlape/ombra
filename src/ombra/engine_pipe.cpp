@@ -516,6 +516,8 @@ struct PipeRequest {
     JsonValue OnAddonInstallDrop();
     JsonValue OnAddonCatalog();
     JsonValue OnAddonFetchCancel();
+    JsonValue OnAddonLink();
+    JsonValue OnAddonListRemove();
     JsonValue OnAddonUninstall();
     JsonValue OnAddonCancel();
     JsonValue OnApiClipRead();
@@ -1809,6 +1811,11 @@ JsonValue PipeRequest::OnAddonList() {
             entry.Set("description", JsonValue::MakeStr(m.description));
             entry.Set("access", JsonValue::MakeStr(m.access == AddonAccess::kFull ? "full" : "confined"));
             if (!a.missing_setting.empty()) entry.Set("missing_setting", JsonValue::MakeStr(a.missing_setting));
+            if (!a.link.empty()) {
+                entry.Set("link", JsonValue::MakeStr(a.link));
+                const std::string newer = api->addon_catalog ? api->addon_catalog->NewerRelease(a.link, m.version) : "";
+                if (!newer.empty()) entry.Set("newer", JsonValue::MakeStr(newer));
+            }
             JsonValue actions = JsonValue::MakeArray();
             for (const AddonClipAction& c : m.clip_actions) actions.arr.push_back(JsonValue::MakeStr(c.title));
             entry.Set("clip_actions", std::move(actions));
@@ -1859,6 +1866,7 @@ JsonValue ScopeNames(AddonScopes set) {
 // Install from a folder, or from the catalog ({"addon", "version"} as addon_catalog listed it:
 // downloaded first, so it may take minutes; addon_fetch_cancel ends it). The add-on as its access
 // card shows it, copied aside under "token".
+JsonValue AddonOfferJson(const AddonInstallOffer& offer);
 JsonValue PipeRequest::OnAddonInstallOffer() {
     if (!api || !api->addons) return InternalResult(false, "this engine runs no add-ons");
     const JsonValue*                 folder  = req.Find("folder");
@@ -1870,14 +1878,23 @@ JsonValue PipeRequest::OnAddonInstallOffer() {
         offer = api->addons->OfferInstall(WideFromUtf8(folder->str), error);
     } else if (addon && addon->type == JsonValue::Type::String && version && version->type == JsonValue::Type::String) {
         if (!api->addon_catalog) return InternalResult(false, "this engine has no add-on catalog");
-        offer = api->addon_catalog->Offer(addon->str, version->str, error);
+        // "source": the kept list addon_catalog listed it under; none for the catalog's own.
+        const JsonValue* source = req.Find("source");
+        offer = api->addon_catalog->Offer(addon->str, version->str,
+                                          source && source->type == JsonValue::Type::String ? source->str : std::string(),
+                                          error);
     } else {
         return InternalResult(false, "expected {\"folder\"}, an absolute path, or {\"addon\", \"version\"}");
     }
     if (!offer) return InternalResult(false, error.c_str());
-    const AddonManifest& m    = offer->manifest;
+    return AddonOfferJson(*offer);
+}
+
+// An install offer as the access card reads it.
+JsonValue AddonOfferJson(const AddonInstallOffer& offer) {
+    const AddonManifest& m    = offer.manifest;
     JsonValue            resp = InternalResult(true);
-    resp.Set("token", JsonValue::MakeStr(offer->token));
+    resp.Set("token", JsonValue::MakeStr(offer.token));
     resp.Set("addon", JsonValue::MakeStr(m.id));
     resp.Set("name", JsonValue::MakeStr(m.name));
     resp.Set("author", JsonValue::MakeStr(m.author));
@@ -1885,10 +1902,10 @@ JsonValue PipeRequest::OnAddonInstallOffer() {
     resp.Set("description", JsonValue::MakeStr(m.description));
     resp.Set("access", JsonValue::MakeStr(m.access == AddonAccess::kFull ? "full" : "confined"));
     resp.Set("scopes", ScopeNames(m.scopes));
-    if (offer->replaces) {
-        resp.Set("replaces", JsonValue::MakeStr(AddonVersionText(*offer->replaces)));
-        resp.Set("new_scopes", ScopeNames(offer->new_scopes));
-        resp.Set("new_full_access", JsonValue::MakeBool(offer->new_full_access));
+    if (offer.replaces) {
+        resp.Set("replaces", JsonValue::MakeStr(AddonVersionText(*offer.replaces)));
+        resp.Set("new_scopes", ScopeNames(offer.new_scopes));
+        resp.Set("new_full_access", JsonValue::MakeBool(offer.new_full_access));
     }
     JsonValue actions = JsonValue::MakeArray();
     for (const AddonClipAction& c : m.clip_actions) actions.arr.push_back(JsonValue::MakeStr(c.title));
@@ -1921,18 +1938,21 @@ JsonValue PipeRequest::OnAddonCatalog() {
     JsonValue resp = InternalResult(true);
     if (!listing.fetch.ok) resp.Set("fetch_error", JsonValue::MakeStr(listing.fetch.error));
     if (listing.fetch.missing) resp.Set("missing", JsonValue::MakeBool(true));
-    JsonValue list = JsonValue::MakeArray();
-    if (listing.catalog) {
-        resp.Set("fetched", JsonValue::MakeNum(static_cast<double>(listing.fetched_unix)));
-        const std::string        language = api->addons->Language();
+    JsonValue         list     = JsonValue::MakeArray();
+    const std::string language = api->addons->Language();
+    // Each add-on once per source ("source": the kept list's id; none for the catalog's own), so a
+    // list may carry an id the catalog has too.
+    const auto add = [&](const AddonCatalog& catalog, const std::string& source) {
         std::vector<std::string> seen;
-        for (const AddonCatalogEntry& e : listing.catalog->entries) {
+        for (const AddonCatalogEntry& e : catalog.entries) {
             if (std::find(seen.begin(), seen.end(), e.id) != seen.end()) continue;
             seen.push_back(e.id);
-            const AddonCatalogEntry* newest = NewestAddonEntry(*listing.catalog, e.id, kApiVersionMax);
+            const AddonCatalogEntry* newest = NewestAddonEntry(catalog, e.id, kApiVersionMax);
             if (!newest) continue;
             const AddonCatalogText text = LocalizedCatalogText(*newest, language);
             JsonValue              item = JsonValue::MakeObject();
+            if (!source.empty()) item.Set("source", JsonValue::MakeStr(source));
+            if (!newest->access.empty()) item.Set("access", JsonValue::MakeStr(newest->access));
             item.Set("addon", JsonValue::MakeStr(newest->id));
             item.Set("version", JsonValue::MakeStr(AddonVersionText(newest->version)));
             item.Set("name", JsonValue::MakeStr(text.name.empty() ? newest->id : text.name));
@@ -1944,9 +1964,66 @@ JsonValue PipeRequest::OnAddonCatalog() {
                 item.Set("published", JsonValue::MakeNum(static_cast<double>(newest->published_unix)));
             list.arr.push_back(std::move(item));
         }
+    };
+    if (listing.catalog) {
+        resp.Set("fetched", JsonValue::MakeNum(static_cast<double>(listing.fetched_unix)));
+        add(*listing.catalog, {});
     }
+    // The kept lists: "url" as people know it, a list in a GitHub repo by its repo.
+    JsonValue sources = JsonValue::MakeArray();
+    for (const AddonSharedList& l : listing.lists) {
+        add(l.catalog, l.id);
+        std::string     shown = l.url;
+        constexpr char  kRaw[] = "https://raw.githubusercontent.com/";
+        if (shown.starts_with(kRaw)) {
+            const std::string rest  = shown.substr(sizeof(kRaw) - 1);
+            const size_t      slash = rest.find('/');
+            const size_t      end   = slash == std::string::npos ? slash : rest.find('/', slash + 1);
+            if (end != std::string::npos) shown = "github.com/" + rest.substr(0, end);
+        }
+        JsonValue s = JsonValue::MakeObject();
+        s.Set("id", JsonValue::MakeStr(l.id));
+        s.Set("name", JsonValue::MakeStr(l.catalog.name));
+        s.Set("author", JsonValue::MakeStr(l.catalog.author));
+        s.Set("url", JsonValue::MakeStr(shown));
+        sources.arr.push_back(std::move(s));
+    }
+    resp.Set("sources", std::move(sources));
     resp.Set("addons", std::move(list));
     return resp;
+}
+
+// {"link"}: a GitHub repo ("github.com/owner/repo") offers its latest release's add-on, the reply
+// an install offer as addon_install_offer's plus "release" (its tag); {"addon"} with it asks only
+// for a newer release of that installed add-on. A link to a list (.json) keeps the list: ok, no
+// token; addon_catalog lists it. Seconds; addon_fetch_cancel stops it.
+JsonValue PipeRequest::OnAddonLink() {
+    if (!api || !api->addons || !api->addon_catalog) return InternalResult(false, "this engine has no add-on catalog");
+    const JsonValue* link  = req.Find("link");
+    const JsonValue* addon = req.Find("addon");
+    if (!link || link->type != JsonValue::Type::String) return InternalResult(false, "expected {\"link\"}");
+    std::string update;
+    if (addon) {
+        if (addon->type != JsonValue::Type::String) return InternalResult(false, "\"addon\" must be a string");
+        update = addon->str;
+    }
+    std::string error;
+    const auto  r = api->addon_catalog->Link(link->str, update, error);
+    if (!r) return InternalResult(false, error.c_str());
+    if (!r->offer) return InternalResult(true);
+    JsonValue resp = AddonOfferJson(*r->offer);
+    resp.Set("release", JsonValue::MakeStr(r->release));
+    return resp;
+}
+
+// {"list"}: forgets a kept list (its id from addon_catalog's "sources"); its add-ons stay installed.
+JsonValue PipeRequest::OnAddonListRemove() {
+    if (!api || !api->addon_catalog) return InternalResult(false, "this engine has no add-on catalog");
+    const JsonValue* id = req.Find("list");
+    if (!id || id->type != JsonValue::Type::String) return InternalResult(false, "expected {\"list\"}");
+    std::string error;
+    if (!api->addon_catalog->RemoveList(id->str, error)) return InternalResult(false, error.c_str());
+    return InternalResult(true);
 }
 
 JsonValue PipeRequest::OnAddonFetchCancel() {
@@ -2494,7 +2571,9 @@ constexpr PipeCommand kPipeCommands[] = {
     {"addon_install_drop",        false, &PipeRequest::OnAddonInstallDrop},
     {"addon_catalog",             false, &PipeRequest::OnAddonCatalog},  // a refresh runs a child
     {"addon_fetch_cancel",        false, &PipeRequest::OnAddonFetchCancel},
-    {"addon_uninstall",           true,  &PipeRequest::OnAddonUninstall},  // drops its stored settings
+    {"addon_link",                false, &PipeRequest::OnAddonLink},  // runs a child
+    {"addon_list_remove",         false, &PipeRequest::OnAddonListRemove},
+    {"addon_uninstall",          true,  &PipeRequest::OnAddonUninstall},  // drops its stored settings
     {"addon_cancel",              false, &PipeRequest::OnAddonCancel},
 };
 
