@@ -87,8 +87,15 @@ TEST_CASE("encode.amf_av1_unaligned: PredictPaddedSize matches what a 780M coded
     };
     for (const Case& c : cases) {
         CAPTURE(c.w); CAPTURE(c.h);
-        CHECK(PredictPaddedSize({c.w, c.h}, 64, 16) == VideoSize{c.cw, c.ch});
+        CHECK(PredictPaddedSize({c.w, c.h}, 64, 16, Av1PadRule::kAmf) == VideoSize{c.cw, c.ch});
     }
+}
+
+TEST_CASE("PredictPaddedSize: Quick Sync's frame rounds both sides up to 16, 1080 to 1088") {
+    CHECK(PredictPaddedSize({1920, 1080}, 16, 16, Av1PadRule::kAlignUp) == VideoSize{1920, 1088});
+    CHECK(PredictPaddedSize({320, 184}, 16, 16, Av1PadRule::kAlignUp) == VideoSize{320, 192});
+    CHECK(PredictPaddedSize({1366, 768}, 16, 16, Av1PadRule::kAlignUp) == VideoSize{1376, 768});
+    CHECK(PredictPaddedSize({2560, 1440}, 16, 16, Av1PadRule::kAlignUp) == VideoSize{2560, 1440});
 }
 
 TEST_CASE("FitIntoLimits scales a size into an encoder's range, keeping the aspect and even sides") {

@@ -569,8 +569,12 @@ public:
     // the CPU), or stops below the API with AV1 (records H.264 through the 11.1 copy). NoEncoder: an
     // NVIDIA GPU without an encoder (the probe leaves it out) on a desktop, recording on the CPU.
     enum class SnapshotNvidiaDriver { Current, TooOld, NoAv1, NoEncoder };
+    // `igpu`: the laptop's AMD 780M; an Intel Iris Xe (HEVC, no AV1) beside the RTX; or a Core Ultra's
+    // Intel Arc iGPU alone (AV1 padded to 16x16), which drives the display and records.
+    enum class SnapshotIgpu { Amd, Intel, IntelOnly };
     void SeedRecordingGpusForSnapshot(bool cpu_fallback = false, bool panel = false, bool game_on_rtx = false,
-                                      SnapshotNvidiaDriver driver = SnapshotNvidiaDriver::Current);
+                                      SnapshotNvidiaDriver driver = SnapshotNvidiaDriver::Current,
+                                      SnapshotIgpu igpu = SnapshotIgpu::Amd);
     // --snapshots only: a list_games reply like this laptop's (17 entries, some not games, two
     // added by hand including a javaw.exe) plus two "looked like a game" apps.
     void SeedGamesForSnapshot();

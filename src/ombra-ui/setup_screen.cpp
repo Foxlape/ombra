@@ -97,7 +97,10 @@ bool BoolOf(const JsonValue* obj, const char* key, bool fallback) {
 
 // "NVIDIA GeForce RTX 5060 Laptop GPU" -> "RTX 5060 Laptop": the name a person calls it.
 std::wstring ShortGpuName(std::wstring name) {
-    for (const wchar_t* prefix : {L"NVIDIA GeForce ", L"NVIDIA ", L"AMD ", L"Advanced Micro Devices "})
+    // Intel's names carry trademark marks: "Intel(R) Iris(R) Xe Graphics", "Intel(R) Arc(TM) A770 Graphics".
+    for (const wchar_t* mark : {L"(R)", L"(TM)"})
+        for (size_t at; (at = name.find(mark)) != std::wstring::npos;) name.erase(at, wcslen(mark));
+    for (const wchar_t* prefix : {L"NVIDIA GeForce ", L"NVIDIA ", L"AMD ", L"Advanced Micro Devices ", L"Intel "})
         if (name.rfind(prefix, 0) == 0) { name.erase(0, wcslen(prefix)); break; }
     for (const wchar_t* suffix : {L" GPU", L" Graphics"}) {
         const size_t n = wcslen(suffix);

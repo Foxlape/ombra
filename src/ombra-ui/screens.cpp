@@ -1596,12 +1596,24 @@ const SettingsScreen::RecordingGpu* SettingsScreen::StagedRecordingGpu() const {
 }
 
 void SettingsScreen::SeedRecordingGpusForSnapshot(bool cpu_fallback, bool panel, bool game_on_rtx,
-                                                  SnapshotNvidiaDriver driver) {
+                                                  SnapshotNvidiaDriver driver, SnapshotIgpu igpu) {
     const bool driver_too_old = driver == SnapshotNvidiaDriver::TooOld;
+    if (igpu == SnapshotIgpu::IntelOnly) {
+        recording_gpus_    = {{"intel", "Quick Sync", "Intel(R) Arc(TM) Graphics", true, true, 16, 16, true},
+                              {"cpu", "x264", "CPU (x264)", false, false}};
+        recording_gpu_now_ = display_owner_gpu_ = recording_gpus_[0].name;
+        codec_now_         = "av1";
+        recording_on_cpu_  = false;
+        encoder_fallback_.clear();
+        return;
+    }
+    const bool  intel = igpu == SnapshotIgpu::Intel;
+    const char* igpu_name = intel ? "Intel(R) Iris(R) Xe Graphics" : "AMD Radeon 780M Graphics";
     recording_gpus_ = {{"nvidia", "NVENC", "NVIDIA GeForce RTX 5060 Laptop GPU", true, true, 1, 1, !panel},
-                       {"amd", "AMF", "AMD Radeon 780M Graphics", true, true, 64, 16, panel},
+                       intel ? RecordingGpu{"intel", "Quick Sync", igpu_name, true, false, 1, 1, panel}
+                             : RecordingGpu{"amd", "AMF", igpu_name, true, true, 64, 16, panel},
                        {"cpu", "x264", "CPU (x264)", false, false}};
-    const char* owner  = panel ? "AMD Radeon 780M Graphics" : "NVIDIA GeForce RTX 5060 Laptop GPU";
+    const char* owner  = panel ? igpu_name : "NVIDIA GeForce RTX 5060 Laptop GPU";
     recording_gpu_now_ = game_on_rtx ? "NVIDIA GeForce RTX 5060 Laptop GPU" : owner;
     display_owner_gpu_ = owner;
     codec_now_         = "av1";
@@ -1631,7 +1643,7 @@ void SettingsScreen::SeedRecordingGpusForSnapshot(bool cpu_fallback, bool panel,
         // The adapter capture runs on.
         recording_gpu_now_ = driver_too_old                              ? recording_gpus_[0].name
                              : driver == SnapshotNvidiaDriver::NoEncoder ? display_owner_gpu_
-                                                                         : "AMD Radeon 780M Graphics";
+                                                                         : igpu_name;
         codec_now_         = "h264";
     }
 }
@@ -2913,7 +2925,10 @@ const FieldSpec* FindSpecIn(const std::vector<FieldSpec>& specs, const std::stri
 // "Radeon 780M": the vendor is already on the tile's encoder line.
 std::wstring ShortGpuName(const std::string& name) {
     std::wstring w = Utf8ToWide(name);
-    for (const wchar_t* prefix : {L"NVIDIA ", L"GeForce ", L"AMD "}) {
+    // Intel's names carry trademark marks: "Intel(R) Iris(R) Xe Graphics", "Intel(R) Arc(TM) A770 Graphics".
+    for (const wchar_t* mark : {L"(R)", L"(TM)"})
+        for (size_t at; (at = w.find(mark)) != std::wstring::npos;) w.erase(at, wcslen(mark));
+    for (const wchar_t* prefix : {L"NVIDIA ", L"GeForce ", L"AMD ", L"Intel "}) {
         const size_t n = wcslen(prefix);
         if (w.compare(0, n, prefix) == 0) w.erase(0, n);
     }
@@ -3987,8 +4002,8 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
             row->help_tone = SettingRow::Tone::Warning;
             card->rows.push_back(row);
         }
-        // A Radeon RX 7000 / 780M codes AV1 only at multiples of 64x16; at any other recorded size
-        // the user picks what happens (encode.amf_av1_unaligned), and the help names the result.
+        // A Radeon RX 7000 / 780M codes AV1 only at multiples of 64x16, an Intel GPU that pads at 16x16;
+        // at any other recorded size the user picks what happens (encode.amf_av1_unaligned), and the help names the result.
         const ombra::VideoSize wanted = preview_source_w_ > 0 && preview_source_h_ > 0
                                             ? ombra::ResolveOutputSize(preview_source_w_, preview_source_h_,
                                                                        str_of("capture.resolution", "native"))
@@ -4019,16 +4034,24 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
             if (plan.codec == ombra::VideoCodec::H264) {
                 help += ombra::TrF(L"At {0} it records H.264.", {size_text(wanted)});
             } else if (mode == "pad") {
-                const ombra::VideoSize padded = ombra::PredictPaddedSize(wanted, staged_gpu->av1_align_w, staged_gpu->av1_align_h);
-                // The padding decodes black (gpu_encode_tests, 780M).
+                // AMF's padding decodes black (gpu_encode_tests, 780M); Quick Sync's repeats the
+                // picture's edge (Nv12Converter fills QsvEncoder's whole frame, nv12_converter_tests).
+                const bool qsv = staged_gpu->vendor == "intel";
+                const ombra::VideoSize padded = ombra::PredictPaddedSize(
+                    wanted, staged_gpu->av1_align_w, staged_gpu->av1_align_h,
+                    qsv ? ombra::Av1PadRule::kAlignUp : ombra::Av1PadRule::kAmf);
                 const std::wstring lines = std::to_wstring(padded.height - wanted.height);
                 const std::wstring cols = std::to_wstring(padded.width - wanted.width);
                 const bool bottom = padded.height > wanted.height, right = padded.width > wanted.width;
                 const std::wstring edges =
-                    bottom && right ? ombra::TrF(L"{0} black lines along the bottom and {1} black columns on the right", {lines, cols})
-                    : bottom        ? ombra::TrF(L"{0} black lines along the bottom", {lines})
-                    : right         ? ombra::TrF(L"{0} black columns on the right", {cols})
-                                    : std::wstring();
+                    qsv ? (bottom && right ? ombra::TrF(L"{0} lines along the bottom and {1} columns on the right that repeat the picture's edge", {lines, cols})
+                           : bottom        ? ombra::TrF(L"{0} lines along the bottom that repeat the picture's last line", {lines})
+                           : right         ? ombra::TrF(L"{0} columns on the right that repeat the picture's last column", {cols})
+                                           : std::wstring())
+                    : bottom && right ? ombra::TrF(L"{0} black lines along the bottom and {1} black columns on the right", {lines, cols})
+                    : bottom          ? ombra::TrF(L"{0} black lines along the bottom", {lines})
+                    : right           ? ombra::TrF(L"{0} black columns on the right", {cols})
+                                      : std::wstring();
                 help += ombra::TrF(L"Pad records AV1 at {0}, with {1}.", {size_text(padded), edges});
             } else {
                 help += ombra::TrF(L"Scale records AV1 at {0}, squeezed slightly from {1}.", {size_text(plan.size), size_text(wanted)});

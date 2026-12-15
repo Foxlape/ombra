@@ -31,8 +31,11 @@
 //   set KEY JSON | commit KEY JSON (set, as if saved; no engine)
 //     (set/commit fail on a key Settings doesn't know or before Settings loaded: `fixture settings`
 //     first. A quoted JSON arg is unescaped once before parsing, so a path needs "C:\\\\x\\\\y".)
-//   fixture settings [panel [game]]: seeds illustrative devices/memory, two displays and 60 fps, no engine
-//     (panel: the AMD iGPU drives the display and records, not the RTX)
+//   fixture settings [panel] [game] [intel|intel-only] [1080p]: seeds illustrative devices/memory, two
+//     displays and 60 fps, no engine (panel: the iGPU drives the display and records, not the RTX;
+//     intel: an Iris Xe instead of the AMD iGPU; intel-only: an Intel Arc iGPU alone, so panel and
+//     game change nothing; 1080p: the
+//     recorded display is 1920x1080, not 2560x1440)
 //   fixture windows [SAVED]: eight fake windows and One window, SAVED the saved one (chrome.exe)
 //   fixture audio [perapp]: Desktop, Mic (off), three app tracks (two mixed), three apps playing
 //   fixture setup: the setup screen with fixed sample facts (a dGPU and an iGPU, 1080p 120 Hz, 15.3 GB)
@@ -610,9 +613,24 @@ private:
                 return Settle();
             }
             // Reuse the snapshot seeds. Memory is illustrative, not an encode recommendation.
+            // The words combine in any order; a typo fails instead of seeding the default state.
+            for (size_t i = 2; !arg(i).empty(); ++i) {
+                const std::string word = arg(i);
+                if (word != "panel" && word != "game" && word != "intel" && word != "intel-only" && word != "1080p")
+                    return Fail(("fixture settings: panel | game | intel | intel-only | 1080p, got " + word).c_str());
+            }
             s->SeedMemoryForSnapshot(true);
-            s->SeedRecordingGpusForSnapshot(false, /*panel=*/arg(2) == "panel", /*game_on_rtx=*/arg(3) == "game");
-            s->SeedSourceSizeForSnapshot(2560, 1440);
+            auto has = [&](const char* word) {
+                for (size_t i = 2; !arg(i).empty(); ++i)
+                    if (arg(i) == word) return true;
+                return false;
+            };
+            using Igpu = SettingsScreen::SnapshotIgpu;
+            const Igpu igpu = has("intel-only") ? Igpu::IntelOnly : has("intel") ? Igpu::Intel : Igpu::Amd;
+            s->SeedRecordingGpusForSnapshot(false, has("panel"), has("game"),
+                                            SettingsScreen::SnapshotNvidiaDriver::Current, igpu);
+            if (has("1080p")) s->SeedSourceSizeForSnapshot(1920, 1080);
+            else s->SeedSourceSizeForSnapshot(2560, 1440);
             s->SeedDisplayFpsForSnapshot(144);
             s->SeedMonitorsForSnapshot(2);
             s->ApplySettingChangeForTest("capture.framerate", ombra::JsonValue::MakeNum(60));

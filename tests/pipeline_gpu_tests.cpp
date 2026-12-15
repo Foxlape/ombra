@@ -288,7 +288,8 @@ TEST_CASE("gpu: AMF AV1 through the real pipeline, per encode.amf_av1_unaligned 
     SUBCASE("h264") { SaveAv1Through("amd", L"av1-amf-h264", "h264", VideoCodec::H264, {320, 180}); }
     SUBCASE("pad") {
         SaveAv1Through("amd", L"av1-amf-pad", "pad", VideoCodec::AV1,
-                       PredictPaddedSize({320, 180}, amd->av1_align_w, amd->av1_align_h), {320, 180});
+                       PredictPaddedSize({320, 180}, amd->av1_align_w, amd->av1_align_h, Av1PadRule::kAmf),
+                       {320, 180});
     }
     SUBCASE("scale") {
         SaveAv1Through("amd", L"av1-amf-scale", "scale", VideoCodec::AV1,

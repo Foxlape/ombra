@@ -144,11 +144,12 @@ EncodePlan PlanEncode(VideoSize out, VideoCodec requested, uint32_t align_w, uin
     return plan;
 }
 
-VideoSize PredictPaddedSize(VideoSize size, uint32_t align_w, uint32_t align_h) {
+VideoSize PredictPaddedSize(VideoSize size, uint32_t align_w, uint32_t align_h, Av1PadRule rule) {
     align_w = (std::max)(align_w, 1u);
     align_h = (std::max)(align_h, 1u);
     auto up = [](uint32_t v, uint32_t a) { return (v + a - 1) / a * a; };
-    const uint32_t h = align_h == 16 && size.height % 16 == 8 ? size.height + 2 : up(size.height, align_h);
+    const bool     amf_quirk = rule == Av1PadRule::kAmf && align_h == 16 && size.height % 16 == 8;
+    const uint32_t h         = amf_quirk ? size.height + 2 : up(size.height, align_h);
     return {up(size.width, align_w), h};
 }
 

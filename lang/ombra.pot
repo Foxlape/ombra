@@ -2396,6 +2396,21 @@ msgstr ""
 
 #. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/screens.cpp
+msgid "{0} lines along the bottom and {1} columns on the right that repeat the picture's edge"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "{0} lines along the bottom that repeat the picture's last line"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
+msgid "{0} columns on the right that repeat the picture's last column"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/screens.cpp
 msgid "{0} black lines along the bottom and {1} black columns on the right"
 msgstr ""
 

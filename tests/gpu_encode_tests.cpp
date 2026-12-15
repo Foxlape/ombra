@@ -327,8 +327,9 @@ TEST_CASE("gpu: AMF AV1 off its alignment grid pads, and the sequence header say
     REQUIRE(AmfAv1AlignmentInProcess(*amd, aw, ah));
     MESSAGE("AV1 alignment " << aw << "x" << ah);
     RoundTripColours(*amd, L"colours-amf-1080p.obu", VideoCodec::AV1, 1920, 1080,
-                     PredictPaddedSize({1920, 1080}, aw, ah));
-    RoundTripColours(*amd, L"colours-amf-180.obu", VideoCodec::AV1, 320, 180, PredictPaddedSize({320, 180}, aw, ah));
+                     PredictPaddedSize({1920, 1080}, aw, ah, Av1PadRule::kAmf));
+    RoundTripColours(*amd, L"colours-amf-180.obu", VideoCodec::AV1, 320, 180,
+                     PredictPaddedSize({320, 180}, aw, ah, Av1PadRule::kAmf));
 }
 
 TEST_CASE("gpu: Quick Sync round-trips solid colours in every codec it has, tags BT.709 limited, flags key frames" *
