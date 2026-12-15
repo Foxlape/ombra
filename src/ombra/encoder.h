@@ -22,7 +22,7 @@ struct EncoderOptions {
     std::string rate_control = "vbr";
     uint32_t    cq = 20;
     uint32_t    max_bitrate_kbps = 0;
-    // encode.adapter: "auto" | "nvidia" | "amd". Resolved to an adapter and backend on every
+    // encode.adapter: "auto" | "nvidia" | "amd" | "intel" | "cpu". Resolved to an adapter and backend on every
     // pipeline build (encode_target.h), not by the encoder itself.
     std::string adapter = "auto";
     // encode.codec. AV1 falls back to H.264 inside Open() when the GPU can't encode it; Codec()

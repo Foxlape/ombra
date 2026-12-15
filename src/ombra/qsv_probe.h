@@ -33,6 +33,9 @@ struct QsvAdapterCaps {
     LUID         luid{};
     std::string  runtime;  // its API version, "1.35" (Media SDK) or "2.9" (VPL)
     QsvCodecCaps h264, hevc, av1;
+    // AV1 codes exactly only at multiples of this (PlanEncode): 16x16 when the probe saw 1920x1080 come
+    // out padded (QsvEncoder aligns its frames to 16), else 1x1.
+    uint32_t     av1_align_w = 1, av1_align_h = 1;
 
     const QsvCodecCaps& For(VideoCodec codec) const {
         return codec == VideoCodec::AV1 ? av1 : codec == VideoCodec::HEVC ? hevc : h264;

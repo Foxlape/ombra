@@ -308,9 +308,9 @@ struct SettingMeta {
       "Lower makes the buffer and files smaller at the same quality preset. Never scales up.") \
     /* Capture always runs on the encode adapter (encode_target.h), so there is no separate
        capture.adapter. Stored as a vendor, never a LUID: LUIDs change on reboot. */ \
-    X(encode_adapter, "encode.adapter", "auto", "auto|nvidia|amd|cpu", Tier::Advanced, "Encoder", \
-      "auto|nvidia|amd|cpu", "", ApplyTier::Rebuild, true, \
-      "Recording GPU", "Which GPU captures and encodes. Auto uses the NVIDIA GPU while the recorded game renders on it, else the GPU that drives the recorded display, else NVIDIA, then AMD, then the CPU.", \
+    X(encode_adapter, "encode.adapter", "auto", "auto|nvidia|amd|intel|cpu", Tier::Advanced, "Encoder", \
+      "auto|nvidia|amd|intel|cpu", "", ApplyTier::Rebuild, true, \
+      "Recording GPU", "Which GPU captures and encodes. Auto uses the NVIDIA GPU while the recorded game renders on it, else the GPU that drives the recorded display, else NVIDIA, then AMD, then Intel, then the CPU.", \
       "The CPU encoder (x264) works on any PC but uses much more CPU, which can lower game FPS.") \
     /* Replaces encode.codec, which never did anything: the old default config wrote "h264" into\
        every file, so MigrateLegacyConfig drops it rather than let it pin users to H.264. */ \
@@ -552,7 +552,7 @@ VideoSize FitIntoLimits(VideoSize size, uint32_t min_w, uint32_t min_h, uint32_t
 // One GPU that can record, as the engine's startup probe reports it (get_status "recording_gpus",
 // StartupGpuSummary::RecordingGpu). Plain data so config.cpp and the UI share the choice below.
 struct RecordingGpuCaps {
-    std::string vendor;  // encode.adapter value: "nvidia" | "amd" | "cpu"
+    std::string vendor;  // encode.adapter value: "nvidia" | "amd" | "intel" | "cpu"
     bool        av1 = false;
     uint32_t    av1_align_w = 1, av1_align_h = 1;
     bool        drives_display = false;  // owns the recorded monitor
@@ -560,7 +560,7 @@ struct RecordingGpuCaps {
     bool        hevc = false;
 };
 // The GPU encode.adapter resolves to among `gpus`, as PickEncodeAdapter orders it: the named
-// vendor if present, else the GPU that drives the display, else NVIDIA, AMD, the CPU. Null when
+// vendor if present, else the GPU that drives the display, else NVIDIA, AMD, Intel, the CPU. Null when
 // the list is empty. Auto's pick with no game running: one on the NVIDIA GPU moves it there.
 // An unusable GPU is passed over (auto records on the next one); named, it gives the CPU, as the
 // supervisor's fallback does.

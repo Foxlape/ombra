@@ -2,7 +2,7 @@
 // on the same adapter (WGC copies into textures the encoder reads directly), so this one choice
 // places both.
 //
-// `encode.adapter` is persisted as a vendor ("auto" | "nvidia" | "amd"), never a LUID: LUIDs change
+// `encode.adapter` is persisted as a vendor ("auto" | "nvidia" | "amd" | "intel" | "cpu"), never a LUID: LUIDs change
 // on reboot. It is re-resolved on every pipeline build, so an adapter that vanished (MUX switch,
 // driver reset) falls back to auto on the next rebuild instead of refusing to start.
 #pragma once
@@ -26,7 +26,6 @@
 namespace ombra {
 
 // X264 is the CPU encoder (x264_encoder.h): its "adapter" is only where capture runs.
-// PickEncodeAdapter doesn't answer Qsv yet (qsv_encoder.h).
 enum class EncoderBackend { Nvenc, Amf, X264, Qsv };
 
 inline constexpr UINT kVendorNvidia = 0x10DE;
@@ -73,7 +72,8 @@ struct EncoderProbeCaps {
 // the most dedicated memory (the discrete GPU). "auto" takes NVIDIA when `game_gpu` (nullable: the
 // adapter the recorded game renders on) is an NVIDIA adapter in the list, as that GPU is awake
 // anyway; else the adapter that owns the captured monitor (AdapterFacts::owns_target_monitor) when
-// it encodes (NVIDIA, or AMD with the probe passed), else NVIDIA, then AMD, then the CPU. An
+// it encodes (NVIDIA, or AMD or Intel with its probe passed), else NVIDIA, then AMD, then Intel, then
+// the CPU. Intel follows the AMD rules with `probed.qsv`: H.264 must have passed. An
 // explicit vendor that isn't available falls back to auto and says so in `note`. nullopt only when
 // there is no adapter at all to capture on (not even WARP).
 // The CPU target captures on the adapter that owns the captured monitor (AdapterFacts::

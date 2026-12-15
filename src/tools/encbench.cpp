@@ -58,12 +58,15 @@ int main(int argc, char** argv) {
         c.h264 = true;
         amf.push_back(c);
     }
-    auto adapter = PickEncodeAdapter(adapters, vendor, {amf});
-    if (vendor == "intel") {  // PickEncodeAdapter doesn't know it yet
-        adapter.reset();
-        for (const auto& a : adapters)
-            if (a.vendor_id == kVendorIntel && !a.software) adapter = EncodeAdapter{EncoderBackend::Qsv, a.luid, a.description};
+    std::vector<QsvAdapterCaps> qsv;
+    for (const auto& a : adapters) {
+        if (a.vendor_id != kVendorIntel || a.software) continue;
+        QsvAdapterCaps c;
+        c.luid       = a.luid;
+        c.h264.state = QsvCodecState::kOk;
+        qsv.push_back(c);
     }
+    auto adapter = PickEncodeAdapter(adapters, vendor, {amf, qsv});
     const EncoderBackend want = vendor == "nvidia"  ? EncoderBackend::Nvenc
                               : vendor == "amd"     ? EncoderBackend::Amf
                               : vendor == "intel"   ? EncoderBackend::Qsv

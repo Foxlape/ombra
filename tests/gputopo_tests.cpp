@@ -35,6 +35,15 @@ AmfAdapterCaps Amf(DWORD luid_low, bool av1 = false) {
     return c;
 }
 
+// What a passed Quick Sync probe reports for one adapter: H.264 always, AV1 when asked.
+QsvAdapterCaps Qsv(DWORD luid_low, bool av1 = false) {
+    QsvAdapterCaps c;
+    c.luid.LowPart = luid_low;
+    c.h264.state   = QsvCodecState::kOk;
+    if (av1) c.av1.state = QsvCodecState::kOk;
+    return c;
+}
+
 }  // namespace
 
 TEST_CASE("PickEncodeAdapter: auto with no recorded monitor prefers NVIDIA, then AMD once AMF passed its probe") {
@@ -184,6 +193,22 @@ TEST_CASE("PickRecordingGpu mirrors auto: the GPU that drives the display, else 
     CHECK(PickRecordingGpu(gpus, "auto")->vendor == "amd");
 }
 
+TEST_CASE("PickRecordingGpu: Intel after AMD, by name, and its HEVC only when the probe passed it") {
+    std::vector<RecordingGpuCaps> gpus = {{"nvidia", true}, {"intel", false, 1, 1, true}, {"cpu"}};
+    CHECK(PickRecordingGpu(gpus, "auto")->vendor == "intel");
+    CHECK(PickRecordingGpu(gpus, "intel")->vendor == "intel");
+    CHECK(RecordedCodec(gpus, "auto", "hevc", "pad", {1920, 1080}) == VideoCodec::H264);
+    gpus[1].hevc = true;
+    CHECK(RecordedCodec(gpus, "auto", "hevc", "pad", {1920, 1080}) == VideoCodec::HEVC);
+    gpus[1].drives_display = false;
+    CHECK(PickRecordingGpu(gpus, "auto")->vendor == "nvidia");
+    gpus = {{"amd", true}, {"intel", true}, {"cpu"}};
+    CHECK(PickRecordingGpu(gpus, "auto")->vendor == "amd");
+    // Named but not listed (no Intel GPU, or its probe failed): auto, as PickEncodeAdapter.
+    gpus = {{"nvidia", true}, {"cpu"}};
+    CHECK(PickRecordingGpu(gpus, "intel")->vendor == "nvidia");
+}
+
 TEST_CASE("PickRecordingGpu passes over a GPU whose driver is too old, as the supervisor does") {
     // HDMI on the RTX, its driver below every NVENC API: auto records on the AMD GPU.
     std::vector<RecordingGpuCaps> gpus = {{"nvidia", false, 1, 1, true, false}, {"amd", true, 64, 16}, {"cpu"}};
@@ -311,6 +336,75 @@ TEST_CASE("PickEncodeAdapter: AMF records on an adapter its probe passed, prefer
     picked = PickEncodeAdapter(both, "auto", {{no_h264}});
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::X264);
+}
+
+TEST_CASE("PickEncodeAdapter: an Intel GPU is treated like AMD once Quick Sync passed its probe") {
+    std::vector<AdapterFacts> laptop = {Adapter(kVendorNvidia, 1, L"RTX"),
+                                        Adapter(kVendorIntel, 2, L"Iris Xe", false, /*has_output=*/true)};
+    laptop[1].owns_target_monitor = true;
+    const LUID rtx = laptop[0].luid;
+
+    // The panel's Intel GPU records the desktop; a game on the RTX records there.
+    auto picked = PickEncodeAdapter(laptop, "auto", {{}, {Qsv(2)}});
+    REQUIRE(picked);
+    CHECK(picked->backend == EncoderBackend::Qsv);
+    CHECK(picked->luid.LowPart == 2);
+    picked = PickEncodeAdapter(laptop, "auto", {{}, {Qsv(2)}}, nullptr, &rtx);
+    REQUIRE(picked);
+    CHECK(picked->backend == EncoderBackend::Nvenc);
+    // No probe answer, or H.264 failed while HEVC passed: never Quick Sync.
+    picked = PickEncodeAdapter(laptop, "auto", {});
+    REQUIRE(picked);
+    CHECK(picked->backend == EncoderBackend::Nvenc);
+    QsvAdapterCaps hevc_only = Qsv(2);
+    hevc_only.h264.state = QsvCodecState::kFailed;
+    hevc_only.hevc.state = QsvCodecState::kOk;
+    picked = PickEncodeAdapter({laptop[1]}, "auto", {{}, {hevc_only}});
+    REQUIRE(picked);
+    CHECK(picked->backend == EncoderBackend::X264);
+    // An encode that couldn't be checked still counts.
+    QsvAdapterCaps unverified = Qsv(2);
+    unverified.h264.state = QsvCodecState::kUnverified;
+    picked = PickEncodeAdapter(laptop, "auto", {{}, {unverified}});
+    REQUIRE(picked);
+    CHECK(picked->backend == EncoderBackend::Qsv);
+
+    // Named.
+    picked = PickEncodeAdapter(laptop, "intel", {{}, {Qsv(2)}}, nullptr, &rtx);
+    REQUIRE(picked);
+    CHECK(picked->backend == EncoderBackend::Qsv);
+    std::string note;
+    picked = PickEncodeAdapter(laptop, "intel", {}, &note);
+    REQUIRE(picked);
+    CHECK(picked->backend == EncoderBackend::Nvenc);
+    CHECK(note.find("Quick Sync probe failed") != std::string::npos);
+    note.clear();
+    picked = PickEncodeAdapter({laptop[0]}, "intel", {}, &note);
+    CHECK(note.find("no such adapter") != std::string::npos);
+
+    // Fallback order when no encoder drives the display: NVIDIA, AMD, Intel, CPU.
+    std::vector<AdapterFacts> three = {Adapter(kVendorIntel, 2, L"Iris Xe"), Adapter(kVendorAmd, 3, L"RX")};
+    picked = PickEncodeAdapter(three, "auto", {{Amf(3)}, {Qsv(2)}});
+    REQUIRE(picked);
+    CHECK(picked->backend == EncoderBackend::Amf);
+    picked = PickEncodeAdapter(three, "auto", {{}, {Qsv(2)}});
+    REQUIRE(picked);
+    CHECK(picked->backend == EncoderBackend::Qsv);
+
+    // An Arc card beside the iGPU: the AV1 one, then the one with more memory; alignment travels along.
+    AdapterFacts igpu = Adapter(kVendorIntel, 2, L"Iris Xe");
+    AdapterFacts arc  = Adapter(kVendorIntel, 4, L"Arc A770");
+    igpu.dedicated_mb = 128;
+    arc.dedicated_mb  = 16384;
+    QsvAdapterCaps arc_caps = Qsv(4, true);
+    arc_caps.av1_align_w = arc_caps.av1_align_h = 16;
+    picked = PickEncodeAdapter({igpu, arc}, "intel", {{}, {Qsv(2), arc_caps}});
+    REQUIRE(picked);
+    CHECK(picked->luid.LowPart == 4);
+    CHECK(picked->av1_align_h == 16);
+    picked = PickEncodeAdapter({igpu, arc}, "intel", {{}, {Qsv(2, true), Qsv(4)}});
+    REQUIRE(picked);
+    CHECK(picked->luid.LowPart == 2);
 }
 
 TEST_CASE("ClassifyForEncoder: topology follows the recording adapter, not the vendor") {

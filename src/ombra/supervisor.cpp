@@ -180,13 +180,15 @@ bool PipelineSupervisor::ShouldReturnToPickedAdapter() {
         current = encode_adapter_;
     }
     // Auto's pick follows the recorded monitor's GPU, so any adapter can be the wrong one. An explicit
-    // nvidia on NVENC is where it should be, as is amd on AMF; off it, the GPU was missing when the
-    // pipeline was built (a driver reset) and may be back. The CPU is always available. After a
-    // hardware encoder wouldn't open, retrying here would cut the ring every check.
-    const bool can_improve = !on_cpu_fallback_ &&
-                             (encoder_opts_.adapter == "auto" ||
-                              (encoder_opts_.adapter == "nvidia" && current.backend != EncoderBackend::Nvenc) ||
-                              (encoder_opts_.adapter == "amd" && current.backend != EncoderBackend::Amf));
+    // nvidia on NVENC is where it should be, as are amd on AMF and intel on Quick Sync; off it, the
+    // GPU was missing when the pipeline was built (a driver reset) and may be back. The CPU is always
+    // available. After a hardware encoder wouldn't open, retrying here would cut the ring every check.
+    const std::string&                  pref  = encoder_opts_.adapter;
+    const std::optional<EncoderBackend> named = pref == "nvidia" ? std::optional(EncoderBackend::Nvenc)
+                                              : pref == "amd"    ? std::optional(EncoderBackend::Amf)
+                                              : pref == "intel"  ? std::optional(EncoderBackend::Qsv)
+                                                                 : std::nullopt;
+    const bool can_improve = !on_cpu_fallback_ && (pref == "auto" || (named && current.backend != *named));
     if (!can_improve) {
         adapter_differed_ = false;
         return false;

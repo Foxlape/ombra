@@ -60,6 +60,36 @@ const AdapterFacts* PickAmd(const std::vector<AdapterFacts>& adapters, const std
     return best;
 }
 
+const QsvAdapterCaps* QsvCapsFor(const std::vector<QsvAdapterCaps>& qsv, const LUID& luid) {
+    for (const auto& c : qsv)
+        if (SameLuid(c.luid, luid)) return &c;
+    return nullptr;
+}
+
+// An Intel adapter whose Quick Sync H.264 passed the probe. HEVC or AV1 failing only means H.264
+// (QsvEncoder::Open); H.264 failing means none of it can be trusted.
+const QsvAdapterCaps* UsableQsv(const std::vector<QsvAdapterCaps>& qsv, const AdapterFacts& a) {
+    if (a.vendor_id != kVendorIntel || a.software) return nullptr;
+    const QsvAdapterCaps* c = QsvCapsFor(qsv, a.luid);
+    return c && c->h264.Usable() ? c : nullptr;
+}
+
+// The Intel adapter Quick Sync records on, as PickAmd chooses (an Arc card beside the iGPU).
+const AdapterFacts* PickIntel(const std::vector<AdapterFacts>& adapters, const std::vector<QsvAdapterCaps>& qsv) {
+    const AdapterFacts*   best      = nullptr;
+    const QsvAdapterCaps* best_caps = nullptr;
+    for (const auto& a : adapters) {
+        const QsvAdapterCaps* c = UsableQsv(qsv, a);
+        if (!c) continue;
+        const bool av1 = c->av1.Usable(), best_av1 = best_caps && best_caps->av1.Usable();
+        if (!best || (av1 && !best_av1) || (av1 == best_av1 && a.dedicated_mb > best->dedicated_mb)) {
+            best      = &a;
+            best_caps = c;
+        }
+    }
+    return best;
+}
+
 }  // namespace
 
 std::optional<EncodeAdapter> PickCpuEncodeAdapter(const std::vector<AdapterFacts>& adapters) {
@@ -82,9 +112,17 @@ std::optional<EncodeAdapter> PickEncodeAdapter(const std::vector<AdapterFacts>& 
     const std::vector<AmfAdapterCaps>& amf = probed.amf;
     const AdapterFacts* nvidia = FindVendor(adapters, kVendorNvidia);
     const AdapterFacts* amd    = PickAmd(adapters, amf);
+    const AdapterFacts* intel  = PickIntel(adapters, probed.qsv);
     auto amf_target = [&](const AdapterFacts& a) {
         EncodeAdapter t = MakeTarget(a, EncoderBackend::Amf);
         const AmfAdapterCaps* c = CapsFor(amf, a.luid);
+        t.av1_align_w = c->av1_align_w;
+        t.av1_align_h = c->av1_align_h;
+        return t;
+    };
+    auto qsv_target = [&](const AdapterFacts& a) {
+        EncodeAdapter t = MakeTarget(a, EncoderBackend::Qsv);
+        const QsvAdapterCaps* c = QsvCapsFor(probed.qsv, a.luid);
         t.av1_align_w = c->av1_align_w;
         t.av1_align_h = c->av1_align_h;
         return t;
@@ -93,12 +131,12 @@ std::optional<EncodeAdapter> PickEncodeAdapter(const std::vector<AdapterFacts>& 
     if (preference == "cpu") return PickCpuEncodeAdapter(adapters);
     if (preference == "nvidia" && nvidia) return MakeTarget(*nvidia, EncoderBackend::Nvenc);
     if (preference == "amd" && amd) return amf_target(*amd);
-    if (note && (preference == "nvidia" || preference == "amd")) {
-        *note = std::string("encode.adapter=") + std::string(preference) +
-                " is not available (" +
-                (preference == "amd" && FindVendor(adapters, kVendorAmd) ? "AMF probe failed"
-                                                                          : "no such adapter") +
-                "); using auto";
+    if (preference == "intel" && intel) return qsv_target(*intel);
+    if (note && (preference == "nvidia" || preference == "amd" || preference == "intel")) {
+        const char* why = "no such adapter";
+        if (preference == "amd" && FindVendor(adapters, kVendorAmd)) why = "AMF probe failed";
+        if (preference == "intel" && FindVendor(adapters, kVendorIntel)) why = "Quick Sync probe failed";
+        *note = std::string("encode.adapter=") + std::string(preference) + " is not available (" + why + "); using auto";
     }
     // Auto. NVENC looks clearly better than AMF on game footage (VMAF, 60 fps, a 780M against an
     // RTX 5060): GTA V H.264 at 15 Mbps 95.8 vs 90.2, and AMF needs 15.4 Mbps where NVENC needs 10
@@ -111,15 +149,18 @@ std::optional<EncodeAdapter> PickEncodeAdapter(const std::vector<AdapterFacts>& 
     // Otherwise the GPU that drives the recorded monitor, when it can encode: frames never cross
     // adapters, and a sleeping NVIDIA GPU isn't woken just to record. On the panel (780M owns it,
     // 1080p30 H.264), AMF against NVENC: encode p99 9.5 vs 14.8 ms on the desktop, 10.0 vs 14.3 with
-    // a game on the 780M (its 1% low 170 vs 149 fps); 3-6 W less in every case.
+    // a game on the 780M (its 1% low 170 vs 149 fps); 3-6 W less in every case. An Intel GPU that
+    // drives the display is treated the same way.
     for (const auto& a : adapters) {
         if (a.software || !a.owns_target_monitor) continue;
         if (a.vendor_id == kVendorNvidia) return MakeTarget(a, EncoderBackend::Nvenc);
         const AmfAdapterCaps* c = a.vendor_id == kVendorAmd ? CapsFor(amf, a.luid) : nullptr;
         if (c && c->h264) return amf_target(a);
+        if (UsableQsv(probed.qsv, a)) return qsv_target(a);
     }
     if (nvidia) return MakeTarget(*nvidia, EncoderBackend::Nvenc);
     if (amd) return amf_target(*amd);
+    if (intel) return qsv_target(*intel);
     return PickCpuEncodeAdapter(adapters);
 }
 

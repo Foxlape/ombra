@@ -192,7 +192,7 @@ const RecordingGpuCaps* PickRecordingGpu(const std::vector<RecordingGpuCaps>& gp
             if (g.vendor == vendor && g.usable) return &g;
         return nullptr;
     };
-    if (adapter == "nvidia" || adapter == "amd" || adapter == "cpu") {
+    if (adapter == "nvidia" || adapter == "amd" || adapter == "intel" || adapter == "cpu") {
         if (const auto* g = find(adapter.c_str())) return g;
         for (const auto& g : gpus)
             if (g.vendor == adapter) return find("cpu");
@@ -201,6 +201,7 @@ const RecordingGpuCaps* PickRecordingGpu(const std::vector<RecordingGpuCaps>& gp
         if (g.drives_display && g.usable && g.vendor != "cpu") return &g;
     if (const auto* g = find("nvidia")) return g;
     if (const auto* g = find("amd")) return g;
+    if (const auto* g = find("intel")) return g;
     return find("cpu");
 }
 
