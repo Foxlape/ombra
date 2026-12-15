@@ -91,7 +91,7 @@
   document.addEventListener('click', e => {
     const k = e.target.closest('[data-save]'); if (k) save(k.closest('[data-keys]'));
     if (e.target.closest('[data-record]')) record();
-    if (e.target.closest('[data-top]')) { e.preventDefault(); scrollTo({ top: 0, behavior: reduceMotion() ? 'auto' : 'smooth' }); }
+    if (e.target.closest('[data-top]')) { e.preventDefault(); scrollTo({ top: 0, behavior: 'smooth' }); }
   });
   addEventListener('keydown', e => {
     if (!e.altKey) return;
@@ -123,7 +123,8 @@
     } catch (_) {}
   });
 
-  // Backdrop pause, in both tool pills. Under reduced motion it starts paused; the pick is remembered.
+  // Backdrop pause, in both tool pills. Reduced motion only starts the backdrop paused; every other
+  // animation runs regardless. The pick is remembered.
   const icon = paused => paused ? '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.2v9.6L12.8 8z" fill="currentColor"/></svg>'
     : '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3" width="2.6" height="10" rx="0.8" fill="currentColor"/><rect x="9.4" y="3" width="2.6" height="10" rx="0.8" fill="currentColor"/></svg>';
   const sync = () => { const p = d.classList.contains('bg-paused');
@@ -175,7 +176,7 @@
     slides.forEach((s, j) => { const r = s.getBoundingClientRect(), dd = Math.abs(r.left + r.width / 2 - mid); if (dd < bd) { bd = dd; best = j; } });
     return best; };
   const go = (i, instant) => { i = Math.max(0, Math.min(slides.length - 1, i)); show(i);
-    const s = slides[i]; track.scrollTo({ left: s.offsetLeft - (track.clientWidth - s.offsetWidth) / 2, behavior: instant || reduceMotion() ? 'auto' : 'smooth' }); };
+    const s = slides[i]; track.scrollTo({ left: s.offsetLeft - (track.clientWidth - s.offsetWidth) / 2, behavior: instant ? 'auto' : 'smooth' }); };
   let gq = false;
   track.addEventListener('scroll', () => { if (!gq) { gq = true; requestAnimationFrame(() => { gq = false; show(nearest()); }); } }, { passive: true });
   prev.addEventListener('click', () => go(cur - 1));

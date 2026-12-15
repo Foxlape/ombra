@@ -284,13 +284,6 @@ footer a:hover { color: var(--text); }
 .tools > :focus-visible, .key:focus-visible, .alt :is(button, a):focus-visible { outline-offset: 2px; }
 #app .track:focus-visible { outline-offset: -4px; border-radius: var(--r); }
 
-/* Reduced motion: no entrances or blinking. The backdrop starts paused (script) but plays when the
-   visitor presses play, and the theme wipe, a reveal in place, always runs. */
-@media (prefers-reduced-motion: reduce) {
-  *:not(.strip), ::before, ::after { animation-duration: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0s !important; }
-  #record.live .rdot { animation: none; }
-}
-
 /* ---- Phone: the hero becomes a sheet on the bottom edge, the toast drops from the top ---- */
 @media (max-width: 900px) {
   :root { --ft: 6px; }
