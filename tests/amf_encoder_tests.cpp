@@ -113,4 +113,76 @@ TEST_CASE("ParseAmfProbeOutput: a child that hung, died or found nothing is not 
     CHECK(r.error == "no AMD adapter can encode H.264");
 }
 
+TEST_CASE("AmfApplyProps: a refused optional property is noted, a refused required one stops the open") {
+    const std::vector<AmfProp> props = {
+        {L"Size", amf::AMFVariant(amf_int64(1)), false},
+        {L"EnablePreAnalysis", amf::AMFVariant(false), true},
+        {L"HighMotionQualityBoostEnable", amf::AMFVariant(false), true},
+        {L"Profile", amf::AMFVariant(amf_int64(2)), false},
+        {L"After", amf::AMFVariant(amf_int64(3)), false},
+    };
+    std::vector<std::wstring> set;
+    auto driver = [&](std::initializer_list<const wchar_t*> refuses) {
+        return [&set, refuses](const wchar_t* name, const amf::AMFVariant&) {
+            set.emplace_back(name);
+            for (const wchar_t* r : refuses)
+                if (std::wstring(r) == name) return AMF_INVALID_ARG;
+            return AMF_OK;
+        };
+    };
+
+    // What the RX 560 did: optional refusals don't stop the rest.
+    AmfPropsResult r = AmfApplyProps(props, driver({L"EnablePreAnalysis", L"HighMotionQualityBoostEnable"}));
+    CHECK(r.failed == nullptr);
+    REQUIRE(r.refused.size() == 2);
+    CHECK(r.refused[0].first == &props[1]);
+    CHECK(r.refused[0].second == AMF_INVALID_ARG);
+    CHECK(r.refused[1].first == &props[2]);
+    CHECK(set.size() == 5);
+
+    set.clear();
+    r = AmfApplyProps(props, driver({L"Profile"}));
+    CHECK(r.failed == &props[3]);
+    CHECK(r.failed_res == AMF_INVALID_ARG);
+    CHECK(r.refused.empty());
+    CHECK(set.size() == 4);  // nothing after the failed one
+}
+
+TEST_CASE("AmfFeatureOn: a true bool or a non-zero enum is on") {
+    CHECK(AmfFeatureOn(amf::AMFVariant(true)));
+    CHECK_FALSE(AmfFeatureOn(amf::AMFVariant(false)));
+    CHECK(AmfFeatureOn(amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_PREENCODE_ENABLED))));
+    CHECK_FALSE(AmfFeatureOn(amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_PREENCODE_DISABLED))));
+    CHECK_FALSE(AmfFeatureOn(amf::AMFVariant()));
+}
+
+TEST_CASE("AmfLookaheadOn: reads each codec's own pre-analysis and pre-encode properties") {
+    // A driver that has every property and reports exactly `on` as enabled.
+    auto driver = [](const wchar_t* on) {
+        return [on](const wchar_t* name, amf::AMFVariant* value) {
+            *value = amf::AMFVariant(std::wstring(name) == on);
+            return AMF_OK;
+        };
+    };
+    const struct {
+        VideoCodec     codec;
+        const wchar_t* pre_analysis;
+        const wchar_t* pre_encode;
+    } cases[] = {
+        {VideoCodec::H264, AMF_VIDEO_ENCODER_PRE_ANALYSIS_ENABLE, AMF_VIDEO_ENCODER_PREENCODE_ENABLE},
+        {VideoCodec::HEVC, AMF_VIDEO_ENCODER_HEVC_PRE_ANALYSIS_ENABLE, AMF_VIDEO_ENCODER_HEVC_PREENCODE_ENABLE},
+        {VideoCodec::AV1, AMF_VIDEO_ENCODER_AV1_PRE_ANALYSIS_ENABLE, AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_PREENCODE},
+    };
+    // By content: the same literal in two translation units needn't share an address.
+    auto text = [](const wchar_t* p) { return std::wstring(p ? p : L"(none)"); };
+    for (const auto& c : cases) {
+        CAPTURE(VideoCodecName(c.codec));
+        CHECK(text(AmfLookaheadOn(c.codec, driver(c.pre_analysis))) == c.pre_analysis);
+        CHECK(text(AmfLookaheadOn(c.codec, driver(c.pre_encode))) == c.pre_encode);
+        CHECK(AmfLookaheadOn(c.codec, driver(L"Unrelated")) == nullptr);
+    }
+    // A GPU without the features: nothing reads back, nothing is on.
+    CHECK(AmfLookaheadOn(VideoCodec::H264, [](const wchar_t*, amf::AMFVariant*) { return AMF_NOT_FOUND; }) == nullptr);
+}
+
 }  // namespace ombra::test

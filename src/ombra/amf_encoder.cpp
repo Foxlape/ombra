@@ -150,6 +150,46 @@ int64_t AmfHeaderSpacing(uint32_t fps, uint32_t keyframe_sec) {
     return fps <= 1000 ? int64_t(fps) : 1000;
 }
 
+AmfPropsResult AmfApplyProps(const std::vector<AmfProp>& props,
+                             const std::function<AMF_RESULT(const wchar_t*, const amf::AMFVariant&)>& set) {
+    AmfPropsResult result;
+    for (const auto& p : props) {
+        const AMF_RESULT res = set(p.name, p.value);
+        if (res == AMF_OK) continue;
+        if (p.optional) {
+            result.refused.emplace_back(&p, res);
+            continue;
+        }
+        result.failed     = &p;
+        result.failed_res = res;
+        break;
+    }
+    return result;
+}
+
+bool AmfFeatureOn(const amf::AMFVariant& value) {
+    if (value.type == amf::AMF_VARIANT_BOOL) return value.boolValue != 0;
+    if (value.type == amf::AMF_VARIANT_INT64) return value.int64Value != 0;
+    return false;
+}
+
+const wchar_t* AmfLookaheadOn(VideoCodec codec,
+                              const std::function<AMF_RESULT(const wchar_t*, amf::AMFVariant*)>& get) {
+    const wchar_t* const names[2] = {
+        codec == VideoCodec::AV1    ? AMF_VIDEO_ENCODER_AV1_PRE_ANALYSIS_ENABLE
+        : codec == VideoCodec::HEVC ? AMF_VIDEO_ENCODER_HEVC_PRE_ANALYSIS_ENABLE
+                                    : AMF_VIDEO_ENCODER_PRE_ANALYSIS_ENABLE,
+        codec == VideoCodec::AV1    ? AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_PREENCODE
+        : codec == VideoCodec::HEVC ? AMF_VIDEO_ENCODER_HEVC_PREENCODE_ENABLE
+                                    : AMF_VIDEO_ENCODER_PREENCODE_ENABLE,
+    };
+    for (const wchar_t* name : names) {
+        amf::AMFVariant value;
+        if (get(name, &value) == AMF_OK && AmfFeatureOn(value)) return name;
+    }
+    return nullptr;
+}
+
 std::string AmfEncoder::ResultText(AMF_RESULT res) const {
     if (runtime_ && runtime_->trace) return Narrow(runtime_->trace->GetResultText(res));
     return "AMF_RESULT " + std::to_string(static_cast<int>(res));
@@ -184,10 +224,7 @@ bool AmfEncoder::TryOpen(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t 
 
 namespace {
 
-struct Prop {
-    const wchar_t*  name;
-    amf::AMFVariant value;
-};
+constexpr bool kOptional = true;  // AmfProp::optional
 
 struct RateControl {
     bool    cqp = false, cbr = false;
@@ -208,10 +245,10 @@ RateControl RateControlFor(const EncoderOptions& options, uint32_t bitrate_kbps,
 }
 
 // H.264 (AMFVideoEncoderVCE_AVC). USAGE first: it resets every other property to that usage's defaults.
-std::vector<Prop> AvcProps(uint32_t w, uint32_t h, uint32_t fps, uint32_t keyframe_sec,
-                           const EncoderOptions& options, uint32_t bitrate_kbps, bool bframes_supported) {
+std::vector<AmfProp> AvcProps(uint32_t w, uint32_t h, uint32_t fps, uint32_t keyframe_sec,
+                              const EncoderOptions& options, uint32_t bitrate_kbps, bool bframes_supported) {
     const int64_t gop = static_cast<int64_t>(fps) * keyframe_sec;
-    std::vector<Prop> props = {
+    std::vector<AmfProp> props = {
         {AMF_VIDEO_ENCODER_USAGE, amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_USAGE_TRANSCODING))},
         {AMF_VIDEO_ENCODER_FRAMESIZE, amf::AMFVariant(AMFConstructSize(amf_int32(w), amf_int32(h)))},
         {AMF_VIDEO_ENCODER_FRAMERATE, amf::AMFVariant(AMFConstructRate(fps, 1))},
@@ -220,15 +257,15 @@ std::vector<Prop> AvcProps(uint32_t w, uint32_t h, uint32_t fps, uint32_t keyfra
         {AMF_VIDEO_ENCODER_QUALITY_PRESET, amf::AMFVariant(amf_int64(AmfQualityPresetFor(options.preset)))},
         // One frame in, one frame out: the pacer pairs each AU with the tick that submitted it.
         // Pre-analysis looks ahead (frame delay); pre-encode has never been verified not to.
-        {AMF_VIDEO_ENCODER_LOWLATENCY_MODE, amf::AMFVariant(false)},
-        {AMF_VIDEO_ENCODER_PRE_ANALYSIS_ENABLE, amf::AMFVariant(false)},
-        {AMF_VIDEO_ENCODER_PREENCODE_ENABLE, amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_PREENCODE_DISABLED))},
+        {AMF_VIDEO_ENCODER_LOWLATENCY_MODE, amf::AMFVariant(false), kOptional},
+        {AMF_VIDEO_ENCODER_PRE_ANALYSIS_ENABLE, amf::AMFVariant(false), kOptional},
+        {AMF_VIDEO_ENCODER_PREENCODE_ENABLE, amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_PREENCODE_DISABLED)), kOptional},
         {AMF_VIDEO_ENCODER_IDR_PERIOD, amf::AMFVariant(gop)},
         // SPS/PPS in-band on every IDR, like NVENC's repeatSPSPPS.
         {AMF_VIDEO_ENCODER_HEADER_INSERTION_SPACING, amf::AMFVariant(AmfHeaderSpacing(fps, keyframe_sec))},
         {AMF_VIDEO_ENCODER_DE_BLOCKING_FILTER, amf::AMFVariant(true)},
         {AMF_VIDEO_ENCODER_ENFORCE_HRD, amf::AMFVariant(true)},
-        {AMF_VIDEO_ENCODER_HIGH_MOTION_QUALITY_BOOST_ENABLE, amf::AMFVariant(false)},
+        {AMF_VIDEO_ENCODER_HIGH_MOTION_QUALITY_BOOST_ENABLE, amf::AMFVariant(false), kOptional},
         // BGRA in, BT.709 limited out, and say so in the VUI (same as NvencEncoder).
         {AMF_VIDEO_ENCODER_OUTPUT_COLOR_PROFILE, amf::AMFVariant(amf_int64(AMF_VIDEO_CONVERTER_COLOR_PROFILE_709))},
         {AMF_VIDEO_ENCODER_OUTPUT_TRANSFER_CHARACTERISTIC, amf::AMFVariant(amf_int64(AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709))},
@@ -263,10 +300,10 @@ std::vector<Prop> AvcProps(uint32_t w, uint32_t h, uint32_t fps, uint32_t keyfra
 
 // AV1 (AMFVideoEncoderHW_AV1), following OBS's amf_av1_create_internal. Same one-in-one-out rules
 // as H.264: no pre-analysis, no pre-encode, no B-frames.
-std::vector<Prop> Av1Props(uint32_t w, uint32_t h, uint32_t fps, uint32_t keyframe_sec,
-                           const EncoderOptions& options, uint32_t bitrate_kbps, bool bframes_supported) {
+std::vector<AmfProp> Av1Props(uint32_t w, uint32_t h, uint32_t fps, uint32_t keyframe_sec,
+                              const EncoderOptions& options, uint32_t bitrate_kbps, bool bframes_supported) {
     const int64_t gop = static_cast<int64_t>(fps) * keyframe_sec;
-    std::vector<Prop> props = {
+    std::vector<AmfProp> props = {
         {AMF_VIDEO_ENCODER_AV1_USAGE, amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_AV1_USAGE_TRANSCODING))},
         {AMF_VIDEO_ENCODER_AV1_FRAMESIZE, amf::AMFVariant(AMFConstructSize(amf_int32(w), amf_int32(h)))},
         {AMF_VIDEO_ENCODER_AV1_FRAMERATE, amf::AMFVariant(AMFConstructRate(fps, 1))},
@@ -275,8 +312,8 @@ std::vector<Prop> Av1Props(uint32_t w, uint32_t h, uint32_t fps, uint32_t keyfra
         {AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET, amf::AMFVariant(amf_int64(AmfAv1QualityPresetFor(options.preset)))},
         {AMF_VIDEO_ENCODER_AV1_ENCODING_LATENCY_MODE,
          amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_AV1_ENCODING_LATENCY_MODE_NONE))},
-        {AMF_VIDEO_ENCODER_AV1_PRE_ANALYSIS_ENABLE, amf::AMFVariant(false)},
-        {AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_PREENCODE, amf::AMFVariant(false)},
+        {AMF_VIDEO_ENCODER_AV1_PRE_ANALYSIS_ENABLE, amf::AMFVariant(false), kOptional},
+        {AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_PREENCODE, amf::AMFVariant(false), kOptional},
         {AMF_VIDEO_ENCODER_AV1_GOP_SIZE, amf::AMFVariant(gop)},
         // Sequence header on every key frame, like NVENC's repeatSeqHdr.
         {AMF_VIDEO_ENCODER_AV1_HEADER_INSERTION_MODE,
@@ -310,19 +347,19 @@ std::vector<Prop> Av1Props(uint32_t w, uint32_t h, uint32_t fps, uint32_t keyfra
 
 // HEVC (AMFVideoEncoderHW_HEVC), 8-bit Main, following OBS's amf_hevc_create_internal. Same
 // one-in-one-out rules as H.264; this header version has no HEVC B-frames.
-std::vector<Prop> HevcProps(uint32_t w, uint32_t h, uint32_t fps, uint32_t keyframe_sec,
-                            const EncoderOptions& options, uint32_t bitrate_kbps) {
+std::vector<AmfProp> HevcProps(uint32_t w, uint32_t h, uint32_t fps, uint32_t keyframe_sec,
+                               const EncoderOptions& options, uint32_t bitrate_kbps) {
     const int64_t gop = static_cast<int64_t>(fps) * keyframe_sec;
-    std::vector<Prop> props = {
+    std::vector<AmfProp> props = {
         {AMF_VIDEO_ENCODER_HEVC_USAGE, amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_HEVC_USAGE_TRANSCODING))},
         {AMF_VIDEO_ENCODER_HEVC_FRAMESIZE, amf::AMFVariant(AMFConstructSize(amf_int32(w), amf_int32(h)))},
         {AMF_VIDEO_ENCODER_HEVC_FRAMERATE, amf::AMFVariant(AMFConstructRate(fps, 1))},
         {AMF_VIDEO_ENCODER_HEVC_PROFILE, amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN))},
         {AMF_VIDEO_ENCODER_HEVC_COLOR_BIT_DEPTH, amf::AMFVariant(amf_int64(AMF_COLOR_BIT_DEPTH_8))},
         {AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET, amf::AMFVariant(amf_int64(AmfHevcQualityPresetFor(options.preset)))},
-        {AMF_VIDEO_ENCODER_HEVC_LOWLATENCY_MODE, amf::AMFVariant(false)},
-        {AMF_VIDEO_ENCODER_HEVC_PRE_ANALYSIS_ENABLE, amf::AMFVariant(false)},
-        {AMF_VIDEO_ENCODER_HEVC_PREENCODE_ENABLE, amf::AMFVariant(false)},
+        {AMF_VIDEO_ENCODER_HEVC_LOWLATENCY_MODE, amf::AMFVariant(false), kOptional},
+        {AMF_VIDEO_ENCODER_HEVC_PRE_ANALYSIS_ENABLE, amf::AMFVariant(false), kOptional},
+        {AMF_VIDEO_ENCODER_HEVC_PREENCODE_ENABLE, amf::AMFVariant(false), kOptional},
         {AMF_VIDEO_ENCODER_HEVC_GOP_SIZE, amf::AMFVariant(gop)},
         {AMF_VIDEO_ENCODER_HEVC_NUM_GOPS_PER_IDR, amf::AMFVariant(amf_int64(1))},
         // VPS/SPS/PPS on every IDR, like NVENC's repeatSPSPPS.
@@ -330,7 +367,7 @@ std::vector<Prop> HevcProps(uint32_t w, uint32_t h, uint32_t fps, uint32_t keyfr
          amf::AMFVariant(amf_int64(AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE_IDR_ALIGNED))},
         {AMF_VIDEO_ENCODER_HEVC_DE_BLOCKING_FILTER_DISABLE, amf::AMFVariant(false)},
         {AMF_VIDEO_ENCODER_HEVC_ENFORCE_HRD, amf::AMFVariant(true)},
-        {AMF_VIDEO_ENCODER_HEVC_HIGH_MOTION_QUALITY_BOOST_ENABLE, amf::AMFVariant(false)},
+        {AMF_VIDEO_ENCODER_HEVC_HIGH_MOTION_QUALITY_BOOST_ENABLE, amf::AMFVariant(false), kOptional},
         {AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PROFILE, amf::AMFVariant(amf_int64(AMF_VIDEO_CONVERTER_COLOR_PROFILE_709))},
         {AMF_VIDEO_ENCODER_HEVC_OUTPUT_TRANSFER_CHARACTERISTIC, amf::AMFVariant(amf_int64(AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709))},
         {AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PRIMARIES, amf::AMFVariant(amf_int64(AMF_COLOR_PRIMARIES_BT709))},
@@ -445,13 +482,19 @@ bool AmfEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fps
     // pacer's tick path. Every current driver supports it; refuse rather than poll.
     if (!query_timeout_ok) return OpenFailed("AMF driver lacks QueryOutput timeout support", AMF_OK);
 
-    const std::vector<Prop> props = av1  ? Av1Props(w, h, fps, keyframe_sec, options, bitrate_kbps, bframes_supported)
-                                  : hevc ? HevcProps(w, h, fps, keyframe_sec, options, bitrate_kbps)
-                                         : AvcProps(w, h, fps, keyframe_sec, options, bitrate_kbps, bframes_supported);
-    for (const auto& p : props) {
-        res = encoder_->SetProperty(p.name, p.value);
-        if (res != AMF_OK) return OpenFailed("SetProperty(" + Narrow(p.name) + ")", res);
+    const std::vector<AmfProp> props = av1  ? Av1Props(w, h, fps, keyframe_sec, options, bitrate_kbps, bframes_supported)
+                                     : hevc ? HevcProps(w, h, fps, keyframe_sec, options, bitrate_kbps)
+                                            : AvcProps(w, h, fps, keyframe_sec, options, bitrate_kbps, bframes_supported);
+    const AmfPropsResult applied = AmfApplyProps(props, [&](const wchar_t* name, const amf::AMFVariant& value) {
+        return encoder_->SetProperty(name, value);
+    });
+    if (!applied.refused.empty()) {
+        std::string refused;
+        for (const auto& [p, r] : applied.refused)
+            refused += (refused.empty() ? "" : ", ") + Narrow(p->name) + " (" + ResultText(r) + ")";
+        Log::Info("amf               left at the driver's default: %s", refused.c_str());
     }
+    if (applied.failed) return OpenFailed("SetProperty(" + Narrow(applied.failed->name) + ")", applied.failed_res);
     if (av1) {
         // Asks for exact sizes. The 780M (driver of 2026-10) accepts it and pads anyway (1080 lines
         // code as 1082), so the supervisor's PlanEncode decides by the probe's alignment caps, and
@@ -463,6 +506,11 @@ bool AmfEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fps
 
     res = encoder_->Init(amf::AMF_SURFACE_BGRA, amf_int32(w), amf_int32(h));
     if (res != AMF_OK) return OpenFailed("AMFComponent::Init(BGRA)", res);
+    // The lookahead properties are optional above: make sure a refusal didn't leave one on.
+    if (const wchar_t* on = AmfLookaheadOn(codec_, [&](const wchar_t* name, amf::AMFVariant* value) {
+            return encoder_->GetProperty(name, value);
+        }))
+        return OpenFailed(Narrow(on) + " is on and the driver refused to turn it off", AMF_OK);
     if (av1) {
         amf_int64 mode = -1, wa = -1, ha = -1;
         encoder_->GetProperty(AMF_VIDEO_ENCODER_AV1_ALIGNMENT_MODE, &mode);

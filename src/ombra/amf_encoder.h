@@ -14,7 +14,9 @@
 #pragma warning(pop)
 
 #include <atomic>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ombra {
@@ -46,6 +48,31 @@ bool AmfAv1Alignment(const AmfRuntime& rt, amf::AMFContext* context, uint32_t& a
 // HeaderInsertionSpacing for a GOP of fps * keyframe_sec: the GOP, or one second of frames when the
 // GOP exceeds AMF's 1000-frame cap (still a divisor of the GOP, so every IDR carries SPS/PPS).
 int64_t AmfHeaderSpacing(uint32_t fps, uint32_t keyframe_sec);
+
+// One encoder property Open sets. `optional` marks one that only keeps a feature off: a GPU without
+// the feature may refuse even that (a Polaris RX 560 refuses EnablePreAnalysis=false with
+// AMF_INVALID_ARG), so a refusal leaves the driver's default instead of failing the open, and Open
+// reads the ones that would add latency back after Init. Every other refusal fails the open.
+struct AmfProp {
+    const wchar_t*  name;
+    amf::AMFVariant value;
+    bool            optional = false;
+};
+struct AmfPropsResult {
+    const AmfProp* failed     = nullptr;  // the first required property refused; nothing after it is set
+    AMF_RESULT     failed_res = AMF_OK;
+    std::vector<std::pair<const AmfProp*, AMF_RESULT>> refused;  // optional ones refused, in order
+};
+AmfPropsResult AmfApplyProps(const std::vector<AmfProp>& props,
+                             const std::function<AMF_RESULT(const wchar_t*, const amf::AMFVariant&)>& set);
+// Whether a property read back from the encoder turns its feature on: a true bool or a non-zero
+// int64 (H.264's pre-encode is an enum). Any other type reads as off.
+bool AmfFeatureOn(const amf::AMFVariant& value);
+// The first of `codec`'s pre-analysis and pre-encode properties that reads back on, or nullptr. Both
+// hold frames back, which breaks one frame in, one frame out. One that can't be read back is a
+// feature the encoder doesn't have.
+const wchar_t* AmfLookaheadOn(VideoCodec codec,
+                              const std::function<AMF_RESULT(const wchar_t*, amf::AMFVariant*)>& get);
 
 class AmfEncoder : public IVideoEncoder {
 public:
