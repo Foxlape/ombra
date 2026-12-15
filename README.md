@@ -17,13 +17,14 @@
 
 https://github.com/user-attachments/assets/8e14c6ab-7047-4224-b035-7f010acbc301
 
-Ombra keeps the last minutes of your screen and sound in a rolling buffer, encoded on your NVIDIA or
-AMD GPU or on the CPU. One key turns the buffer into a clip, another records until you stop, even
-from before you pressed it, and the overlay lets you watch, trim and copy clips without leaving the game.
+Ombra keeps the last minutes of your screen and sound in a rolling buffer, encoded on your NVIDIA,
+AMD or Intel GPU or on the CPU. One key turns the buffer into a clip, another records until you
+stop, even from before you pressed it, and the overlay lets you watch, trim and copy clips without
+leaving the game.
 
 ## Why Ombra
 
-- **Small.** A native C++ app in a 4.4 MB installer, with no browser engine, .NET or OBS runtime
+- **Small.** A native C++ app in a 5 MB installer, with no browser engine, .NET or OBS runtime
   inside. While it buffers a game it uses about 0.4% of the CPU (median over 16 hours of play:
   NVENC, AV1, 1080p at 30 fps).
 - **Shows its cost.** Settings show what the buffer uses now, what it will use once full, and what
@@ -86,12 +87,15 @@ bar. Each event, from a saved clip to a problem, has its own popup and sound swi
 **Capture and encoding**
 - Every monitor (a file each), just the game, or one window; native, 1440p, 1080p or 720p; 30 to
   144 fps or the display's refresh rate
-- NVENC (NVIDIA), AMF (AMD) or x264 (CPU); AV1 when the GPU supports it, else H.264
+- NVENC (NVIDIA), AMF (AMD), Quick Sync (Intel) or x264 (CPU); AV1 when the GPU supports it,
+  else H.264
 - Quality presets from Low to Ultra, or your own bitrate and rate control
 - Gaming laptops: encodes on the NVIDIA GPU while the game runs there, otherwise on the GPU
   driving the display when it can encode. Your GPU settings and MUX switch are never changed
 - Captures through Windows Graphics Capture, never by hooking the game, so games with anti-cheat
   record like any other window
+- A game in legacy exclusive fullscreen, which Windows can't record: Home says so and offers the
+  fix, and recording pauses instead of saving clips of your desktop
 
 **Audio**
 - Desktop, mic and chosen apps, each on its own track or grouped into one
@@ -154,8 +158,9 @@ irm https://zyrecx.github.io/ombra/install.ps1 | iex
 > downloaded installer.
 
 **Requirements:** Windows 11. Hardware encoding on an NVIDIA GTX 10 series or newer (driver
-471.41 or newer), or an AMD GPU with AMF; AV1 on RTX 40, RX 7000, Ryzen 7040 and newer (NVIDIA:
-driver 570 or newer). Any other PC records on the CPU.
+471.41 or newer), an AMD GPU with AMF, or an Intel GPU with Quick Sync; AV1 on RTX 40, RX 7000,
+Ryzen 7040, Intel Arc, Core Ultra and newer (NVIDIA: driver 570 or newer). Any other PC records on
+the CPU.
 
 ## Default keys
 
@@ -199,7 +204,7 @@ Ombra is two programs:
 
 **Not done yet** (ideas, open to suggestions and pull requests)
 
-Intel encoding · Linux · several clip lengths and a bookmark key · per-game quality profiles ·
+Linux · several clip lengths and a bookmark key · per-game quality profiles ·
 the desktop at a lower frame rate than games · export as H.264 for players without AV1 · smaller
 exports for Discord · crop · GIF · automatic clips on game events
 
