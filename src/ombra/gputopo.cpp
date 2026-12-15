@@ -514,7 +514,7 @@ int RunGpuTest(FILE* out, DWORD pid, const QsvProbeResult& quick_sync) {
 }
 
 StartupGpuSummary LogGpuTopologyStartup(const std::string& encode_preference,
-                                        const AmfProbeResult& amf_probe, HMONITOR monitor) {
+                                        const EncoderProbeCaps& probed, HMONITOR monitor) {
     HMONITOR target = monitor ? monitor : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     auto     adapters = EnumerateAdapters(target, /*driver_versions=*/true);
     for (auto& a : adapters) {
@@ -526,7 +526,7 @@ StartupGpuSummary LogGpuTopologyStartup(const std::string& encode_preference,
     }
     const AdapterFacts* nvidia = FindNvidia(adapters);
     StartupGpuSummary  summary;
-    const auto encode = PickEncodeAdapter(adapters, encode_preference, {amf_probe.adapters});
+    const auto encode = PickEncodeAdapter(adapters, encode_preference, probed);
     summary.encoder_available = encode.has_value();
     {
         const AdapterFacts* display_owner = nullptr;
@@ -571,11 +571,19 @@ StartupGpuSummary LogGpuTopologyStartup(const std::string& encode_preference,
     } else {
         Log::Info("gputopo nvenc    no NVIDIA adapter");
     }
-    for (const auto& caps : amf_probe.adapters) {
+    for (const auto& caps : probed.amf) {
         if (!caps.h264) continue;
         const AdapterFacts* amd = FindByLuid(adapters, caps.luid);
         if (amd) summary.recording_gpus.push_back({"amd", "AMF", amd->description, caps.hevc, caps.av1,
                                                    caps.av1_align_w, caps.av1_align_h, amd->owns_target_monitor});
+    }
+    for (const auto& caps : probed.qsv) {
+        if (!ProbePassed(caps)) continue;
+        const AdapterFacts* intel = FindByLuid(adapters, caps.luid);
+        if (intel)
+            summary.recording_gpus.push_back({"intel", "Quick Sync", intel->description, caps.hevc.Usable(),
+                                              caps.av1.Usable(), caps.av1_align_w, caps.av1_align_h,
+                                              intel->owns_target_monitor});
     }
     // The CPU encoder records on any machine; always offered, always last.
     summary.recording_gpus.push_back({"cpu", "x264", L"CPU (x264)", false, false});

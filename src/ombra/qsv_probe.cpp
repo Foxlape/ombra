@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <sstream>
 
@@ -280,8 +281,10 @@ QsvCodecCaps ProbeCodec(ID3D11Device* device, mfxSession decoder, VideoCodec cod
     const Verdict v = DecodeAndCompare(decoder, codec, frames, want);
     caps.state      = v.state;
     caps.detail     = v.detail;
-    if (coded_w != kWidth || coded_h != kHeight)
-        caps.detail += ", codes 1920x1080 as " + std::to_string(coded_w) + "x" + std::to_string(coded_h);
+    if (coded_w != kWidth || coded_h != kHeight) {
+        caps.coded_w = coded_w;
+        caps.coded_h = coded_h;
+    }
     return caps;
 }
 
@@ -342,6 +345,7 @@ std::string FormatQsvCodec(VideoCodec codec, const QsvCodecCaps& caps) {
     for (const auto& s : kStates)
         if (s.state == caps.state) line += s.name;
     if (caps.balanced_us) line += " us=" + std::to_string(caps.balanced_us);
+    if (caps.coded_w) line += " coded=" + std::to_string(caps.coded_w) + "x" + std::to_string(caps.coded_h);
     if (!caps.detail.empty()) line += " " + caps.detail;
     return line;
 }
@@ -376,12 +380,33 @@ QsvProbeResult ParseQsvProbeOutput(const std::string& text) {
                 for (const auto& s : kStates)
                     if (state == s.name) caps.state = s.state;
                 std::getline(fields >> std::ws, caps.detail);
-                if (caps.detail.rfind("us=", 0) == 0) {
-                    caps.balanced_us = static_cast<uint32_t>(std::strtoul(caps.detail.c_str() + 3, nullptr, 10));
+                // Then "us=N" and "coded=WxH", in FormatQsvCodec's order, each optional.
+                auto take = [&](const char* prefix) -> const char* {
+                    const size_t n = std::strlen(prefix);
+                    if (caps.detail.compare(0, n, prefix) != 0) return nullptr;
+                    return caps.detail.c_str() + n;
+                };
+                auto drop_token = [&] {
                     const auto space = caps.detail.find(' ');
                     caps.detail      = space == std::string::npos ? std::string() : caps.detail.substr(space + 1);
+                };
+                if (const char* v = take("us=")) {
+                    caps.balanced_us = static_cast<uint32_t>(std::strtoul(v, nullptr, 10));
+                    drop_token();
+                }
+                if (const char* v = take("coded=")) {
+                    char* end    = nullptr;
+                    caps.coded_w = static_cast<uint32_t>(std::strtoul(v, &end, 10));
+                    caps.coded_h = *end == 'x' ? static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 10)) : 0;
+                    if (!caps.coded_h) caps.coded_w = 0;
+                    drop_token();
                 }
             }
+            // QsvEncoder aligns its frames to 16: an AV1 picture that came back bigger was padded to
+            // that. One that came back exact means the driver codes the crop, at any size.
+            QsvAdapterCaps& a = r.adapters.back();
+            if (key == VideoCodecName(VideoCodec::AV1) && a.av1.Usable() && a.av1.coded_w)
+                a.av1_align_w = a.av1_align_h = 16;
         }
     }
     return r;

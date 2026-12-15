@@ -131,8 +131,8 @@ struct StartupGpuSummary {
     // Every GPU that can record H.264, for the Settings GPU picker. Probed once at startup; the
     // engine reports these, the UI never probes itself.
     struct RecordingGpu {
-        const char*  vendor  = "";  // encode.adapter value: "nvidia" | "amd" | "cpu"
-        const char*  backend = "";  // "NVENC" | "AMF" | "x264"
+        const char*  vendor  = "";  // encode.adapter value: "nvidia" | "amd" | "intel" | "cpu"
+        const char*  backend = "";  // "NVENC" | "AMF" | "Quick Sync" | "x264"
         std::wstring description;
         bool         hevc = false, av1 = false;
         uint32_t     av1_align_w = 1, av1_align_h = 1;  // EncodeAdapter's, for the UI's Codec card
@@ -157,7 +157,9 @@ std::vector<RecordingGpuCaps> RecordingGpuCapsOf(const StartupGpuSummary& summar
 // without a second probe.
 // `encode_preference` is encode.adapter and `monitor` the first recorded one (null: the primary),
 // so the startup topology line describes the GPU that will actually record it.
+// `probed`: what the encoder probes found (encode_target.h ProbeEncoders).
+struct EncoderProbeCaps;
 StartupGpuSummary LogGpuTopologyStartup(const std::string& encode_preference,
-                                        const AmfProbeResult& amf_probe, HMONITOR monitor = nullptr);
+                                        const EncoderProbeCaps& probed, HMONITOR monitor = nullptr);
 
 }  // namespace ombra

@@ -96,20 +96,68 @@ EncoderProbeCaps EncoderProbeCapsSnapshot();
 void SetQsvAdapterCaps(const std::vector<QsvAdapterCaps>& caps);
 std::optional<QsvAdapterCaps> QsvAdapterCapsFor(const LUID& luid);
 
-// Probes an AMD adapter that shows up after startup. A driver that restarts (a reset Windows
-// couldn't recover in place, an update) brings its GPU back under a new LUID, which the startup
-// probe's caps don't cover.
-class AmfReprobe {
+// Runs the AMF and Quick Sync probes (each a child process, skipped cheaply without that vendor's
+// GPU) and stores what they found (SetAmfAdapterCaps, SetQsvAdapterCaps): what every entry point
+// does before it resolves an adapter.
+struct EncoderProbeResults {
+    AmfProbeResult amf;
+    QsvProbeResult qsv;
+};
+EncoderProbeResults ProbeEncoders();
+
+// Whether a probe's answer for an adapter lets it record: H.264 passed.
+inline bool ProbePassed(const AmfAdapterCaps& c) { return c.h264; }
+inline bool ProbePassed(const QsvAdapterCaps& c) { return c.h264.Usable(); }
+
+// Probes an adapter of one vendor that shows up after startup. A driver that restarts (a reset
+// Windows couldn't recover in place, an update) brings its GPU back under a new LUID, which the
+// startup probe's caps don't cover. `Result` is AmfProbeResult or QsvProbeResult.
+template <class Result>
+class AdapterReprobe {
 public:
+    using Caps  = typename decltype(Result::adapters)::value_type;
     using Clock = std::chrono::steady_clock;
     static constexpr int  kTries      = 3;  // a driver still installing may fail the first
     static constexpr auto kRetryAfter = std::chrono::seconds(60);
 
     // `probed`: the adapters the startup probe already answered for, pass or fail.
-    AmfReprobe(const std::vector<AdapterFacts>& probed, std::function<AmfProbeResult()> probe);
-    // Runs the probe when `adapters` holds an AMD one with no answer yet. Returns what it
+    AdapterReprobe(UINT vendor, const std::vector<AdapterFacts>& probed, std::function<Result()> probe)
+        : vendor_(vendor), probe_(std::move(probe)) {
+        for (const auto& a : probed)
+            if (a.vendor_id == vendor_ && !a.software) seen_.push_back({a.luid, 0, {}});
+    }
+
+    // Runs the probe when `adapters` holds one of this vendor's with no answer yet. Returns what it
     // found for those adapters only.
-    std::vector<AmfAdapterCaps> Check(const std::vector<AdapterFacts>& adapters, Clock::time_point now);
+    std::vector<Caps> Check(const std::vector<AdapterFacts>& adapters, Clock::time_point now) {
+        auto is_due = [](const std::vector<LUID>& due, const LUID& l) {
+            for (const LUID& d : due)
+                if (SameLuid(d, l)) return true;
+            return false;
+        };
+        std::vector<LUID> due;
+        for (const auto& a : adapters) {
+            if (a.vendor_id != vendor_ || a.software) continue;
+            Seen* s = nullptr;
+            for (Seen& e : seen_)
+                if (SameLuid(e.luid, a.luid)) s = &e;
+            if (!s) s = &seen_.emplace_back(Seen{a.luid});
+            if (s->tries_left > 0 && now >= s->next) due.push_back(a.luid);
+        }
+        if (due.empty()) return {};
+        std::vector<Caps> found = probe_().adapters;
+        // The child probes every adapter of its vendor; the ones already answered for keep their first answer.
+        std::erase_if(found, [&](const Caps& c) { return !is_due(due, c.luid); });
+        for (Seen& s : seen_) {
+            if (!is_due(due, s.luid)) continue;
+            bool passed = false;
+            for (const Caps& c : found)
+                if (SameLuid(c.luid, s.luid)) passed = ProbePassed(c);
+            s.tries_left = passed ? 0 : s.tries_left - 1;
+            s.next       = now + kRetryAfter;
+        }
+        return found;
+    }
 
 private:
     struct Seen {
@@ -117,13 +165,22 @@ private:
         int               tries_left = kTries;
         Clock::time_point next{};
     };
-    std::vector<Seen>               seen_;
-    std::function<AmfProbeResult()> probe_;
+    UINT                    vendor_;
+    std::vector<Seen>       seen_;
+    std::function<Result()> probe_;
 };
-// The resident engine's, after its startup probe: from here ResolveEncodeAdapter runs AmfReprobe,
-// which can hold its caller for the probe's timeout (~3 s). Off by default: the probe starts this
-// executable again (amf_probe.h), which only ombra.exe answers.
-void EnableAmfReprobe();
+struct AmfReprobe : AdapterReprobe<AmfProbeResult> {
+    AmfReprobe(const std::vector<AdapterFacts>& probed, std::function<AmfProbeResult()> probe)
+        : AdapterReprobe(kVendorAmd, probed, std::move(probe)) {}
+};
+struct QsvReprobe : AdapterReprobe<QsvProbeResult> {
+    QsvReprobe(const std::vector<AdapterFacts>& probed, std::function<QsvProbeResult()> probe)
+        : AdapterReprobe(kVendorIntel, probed, std::move(probe)) {}
+};
+// The resident engine's, after its startup probes: from here ResolveEncodeAdapter runs both
+// reprobes, which can hold its caller for a probe's timeout (a few seconds). Off by default: the
+// probes start this executable again (amf_probe.h, qsv_probe.h), which only ombra.exe answers.
+void EnableEncoderReprobe();
 
 // Enumerates adapters and picks. Logs a fallback note once per distinct note. `capture_monitor`
 // (nullable) is the monitor being recorded; with none, auto has no owner to prefer. `exclude`

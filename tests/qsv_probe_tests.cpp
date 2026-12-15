@@ -80,6 +80,8 @@ TEST_CASE("FinishQsvProbe: a child that hung or died leaves no GPU usable and sa
 TEST_CASE("FormatQsvCodec: what the child writes reads back the same") {
     for (const QsvCodecCaps& caps : {QsvCodecCaps{QsvCodecState::kOk, 16200, "off by 0.8"},
                                      QsvCodecCaps{QsvCodecState::kUnverified, 1, ""},
+                                     QsvCodecCaps{QsvCodecState::kOk, 21000, "off by 1.2", 1920, 1088},
+                                     QsvCodecCaps{QsvCodecState::kOk, 0, "", 1920, 1088},
                                      QsvCodecCaps{QsvCodecState::kUnsupported, 0, ""},
                                      QsvCodecCaps{QsvCodecState::kFailed, 0, "MFXVideoENCODE_Init:-3"}}) {
         for (const VideoCodec codec : {VideoCodec::H264, VideoCodec::HEVC, VideoCodec::AV1}) {
@@ -88,8 +90,22 @@ TEST_CASE("FormatQsvCodec: what the child writes reads back the same") {
             CHECK(r.adapters[0].For(codec).state == caps.state);
             CHECK(r.adapters[0].For(codec).balanced_us == caps.balanced_us);
             CHECK(r.adapters[0].For(codec).detail == caps.detail);
+            CHECK(r.adapters[0].For(codec).coded_w == caps.coded_w);
+            CHECK(r.adapters[0].For(codec).coded_h == caps.coded_h);
         }
     }
+}
+
+TEST_CASE("ParseQsvProbeOutput: AV1 that came back padded gives the adapter a 16x16 AV1 alignment") {
+    auto r = ParseQsvProbeOutput("adapter=1\nh264=ok us=11000\nav1=ok us=9000 coded=1920x1088 off by 0.4\n");
+    REQUIRE(r.adapters.size() == 1);
+    CHECK(r.adapters[0].av1_align_w == 16);
+    CHECK(r.adapters[0].av1_align_h == 16);
+    CHECK(r.adapters[0].av1.detail == "off by 0.4");
+    r = ParseQsvProbeOutput("adapter=1\nh264=ok\nav1=ok us=9000\n");
+    REQUIRE(r.adapters.size() == 1);
+    CHECK(r.adapters[0].av1_align_w == 1);
+    CHECK(r.adapters[0].av1_align_h == 1);
 }
 
 }  // namespace ombra::test

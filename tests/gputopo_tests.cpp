@@ -306,6 +306,33 @@ TEST_CASE("AmfReprobe: an AMD adapter that comes back under a new LUID is probed
     }
 }
 
+TEST_CASE("QsvReprobe: an Intel adapter that comes back is probed until H.264 passes, AMD ones never") {
+    const QsvReprobe::Clock::time_point t0{};
+    int                         probes = 0;
+    std::vector<QsvAdapterCaps> answer;
+    QsvReprobe reprobe({Adapter(kVendorIntel, 2, L"Iris Xe")}, [&] {
+        ++probes;
+        QsvProbeResult r;
+        r.adapters = answer;
+        return r;
+    });
+    CHECK(reprobe.Check({Adapter(kVendorIntel, 2, L"Iris Xe"), Adapter(kVendorAmd, 8, L"780M")}, t0).empty());
+    CHECK(probes == 0);
+
+    const std::vector<AdapterFacts> back = {Adapter(kVendorIntel, 9, L"Iris Xe")};
+    QsvAdapterCaps                  failed = Qsv(9, false);
+    failed.h264                            = {QsvCodecState::kFailed, 0, "stale picture"};
+    answer                                 = {failed};
+    CHECK(reprobe.Check(back, t0).size() == 1);  // a failure is reported too, and retried later
+    CHECK(reprobe.Check(back, t0 + std::chrono::seconds(30)).empty());
+    answer = {Qsv(9, false)};
+    const auto found = reprobe.Check(back, t0 + QsvReprobe::kRetryAfter);
+    REQUIRE(found.size() == 1);
+    CHECK(PickEncodeAdapter(back, "intel", {{}, found}));
+    CHECK(reprobe.Check(back, t0 + std::chrono::hours(1)).empty());
+    CHECK(probes == 2);
+}
+
 TEST_CASE("PickEncodeAdapter: AMF records on an adapter its probe passed, preferring the discrete one") {
     // Ryzen iGPU + Radeon dGPU, the iGPU enumerating first.
     AdapterFacts igpu = Adapter(kVendorAmd, 1, L"Radeon 780M", false, /*has_output=*/true);

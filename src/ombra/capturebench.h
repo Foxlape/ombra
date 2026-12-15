@@ -17,7 +17,7 @@ namespace ombra {
 // loaded encoder options, output-size policy and first configured monitor. Measures one desktop
 // pipeline with a small test pattern, not game load or the cost of all monitors. It can suggest a
 // faster preset; it does not determine device-specific setup or measure visual quality.
-// The caller runs the AMF probe first (SetAmfAdapterCaps).
+// The caller runs the encoder probes first (ProbeEncoders).
 struct Config;
 int RunCaptureBench(const Config& cfg, const std::string& monitor_device);
 

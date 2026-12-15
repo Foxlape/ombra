@@ -618,10 +618,7 @@ int RunExport(const Config& cfg, int argc, wchar_t** argv) {
     std::printf("phase encode\n");
     std::fflush(stdout);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    {
-        const AmfProbeResult probe = ProbeAmfOutOfProcess();
-        SetAmfAdapterCaps(probe.adapters);
-    }
+    ProbeEncoders();
     ReencodeOptions options;
     options.adapter = cfg.encode_adapter;
     options.encoder = EncoderOptionsFor(cfg);
@@ -736,19 +733,12 @@ int RunEngine(int argc, wchar_t** argv) {
         DWORD pid = 0;
         for (int i = 2; i + 1 < argc; ++i)
             if (std::wstring(argv[i]) == L"--pid") pid = static_cast<DWORD>(_wtoi(argv[i + 1]));
-        {
-            const AmfProbeResult probe = ProbeAmfOutOfProcess();
-            SetAmfAdapterCaps(probe.adapters);
-        }
-        return RunGpuTest(stdout, pid, ProbeQsvOutOfProcess());
+        return RunGpuTest(stdout, pid, ProbeEncoders().qsv);
     }
     if (argc > 1 && std::wstring(argv[1]) == L"export") return RunExport(cfg, argc, argv);
     if (argc > 1 && std::wstring(argv[1]) == L"capturebench") {
-        // Before the bench window exists: the probe is a child process and takes ~150 ms.
-        {
-            const AmfProbeResult probe = ProbeAmfOutOfProcess();
-            SetAmfAdapterCaps(probe.adapters);
-        }
+        // Before the bench window exists: the probes are child processes.
+        ProbeEncoders();
         return RunCaptureBench(cfg, ResolveCaptureMonitors(cfg_result.raw.at("capture.monitors")).front().device);
     }
 
@@ -786,12 +776,12 @@ int RunEngine(int argc, wchar_t** argv) {
     // returning). Skipped for the synthetic test modes above (ringtest etc.) the same way their
     // adapter-specific logging already is — they never touch a GPU. A machine with no hardware
     // encoder still starts: it records on the CPU (x264_encoder.h).
-    // AMF counts as an encoder only once a child process has shown its init doesn't hang or crash.
-    const AmfProbeResult amf_probe = ProbeAmfOutOfProcess();
-    SetAmfAdapterCaps(amf_probe.adapters);
-    EnableAmfReprobe();
+    // AMF and Quick Sync count as encoders only once a child process has shown their init doesn't
+    // hang or crash.
+    const EncoderProbeResults encoder_probes = ProbeEncoders();
+    EnableEncoderReprobe();
     const StartupGpuSummary gpu_summary = LogGpuTopologyStartup(
-        cfg.encode_adapter, amf_probe,
+        cfg.encode_adapter, {encoder_probes.amf.adapters, encoder_probes.qsv.adapters},
         MonitorForDevice(ResolveCaptureMonitors(cfg_result.raw.at("capture.monitors")).front().device));
     // The GPUs and drivers for a crash report. Once, here, where the topology log has just loaded
     // each driver anyway: asking again on a rebuild could wake a sleeping GPU.

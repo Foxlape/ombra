@@ -1177,8 +1177,8 @@ private:
     // get_status.recording_gpus / encoder_adapter / gpu_display_owner, for Encoder's Recording GPU
     // card. The engine probes once at startup; the UI never probes a GPU itself.
     struct RecordingGpu {
-        std::string vendor;   // encode.adapter value: "nvidia" | "amd"
-        std::string backend;  // "NVENC" | "AMF"
+        std::string vendor;   // encode.adapter value: "nvidia" | "amd" | "intel" | "cpu"
+        std::string backend;  // "NVENC" | "AMF" | "Quick Sync" | "x264"
         std::string name;
         bool        hevc = false, av1 = false;
         uint32_t    av1_align_w = 1, av1_align_h = 1;  // sizes its AV1 codes exactly (ombra::PlanEncode)

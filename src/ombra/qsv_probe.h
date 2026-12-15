@@ -25,6 +25,8 @@ struct QsvCodecCaps {
     QsvCodecState state       = QsvCodecState::kUntested;
     uint32_t      balanced_us = 0;  // what one 1080p frame takes at TargetUsage 4, 0 when unknown
     std::string   detail;           // the failing step and status, or a remark
+    // The size the bitstream codes the probe's 1920x1080 at, when it differs (AV1 may pad). 0 otherwise.
+    uint32_t      coded_w = 0, coded_h = 0;
 
     bool Usable() const { return state == QsvCodecState::kOk || state == QsvCodecState::kUnverified; }
 };

@@ -42,8 +42,8 @@ struct ReencodeOptions {
 // the result says "cancelled".
 using ReencodeProgress = std::function<bool(uint32_t done, uint32_t total)>;
 
-// As TrimClip, but the output starts exactly at the frame at or before `start_s`. The AMF probe
-// must have run in this process (SetAmfAdapterCaps) for AMD to be eligible. Never dies.
+// As TrimClip, but the output starts exactly at the frame at or before `start_s`. The encoder
+// probes must have run in this process (ProbeEncoders) for AMD or Intel to be eligible. Never dies.
 TrimResult ReencodeClip(const std::wstring& src, const std::wstring& dst, double start_s, double end_s,
                         const std::vector<bool>* keep_audio, const ReencodeOptions& options,
                         const ReencodeProgress& progress = {});
