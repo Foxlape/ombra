@@ -407,7 +407,7 @@ TEST_CASE("gpu: a pipeline that fell to AMD returns to the GPU encode.adapter wa
           doctest::test_suite("gpu")) {
     SetAmfAdapterCaps(AllAmdH264Caps());
     const auto adapters = EnumerateAdapters(nullptr);
-    const auto amd = PickEncodeAdapter(adapters, "amd", AmfAdapterCapsSnapshot());
+    const auto amd = PickEncodeAdapter(adapters, "amd", EncoderProbeCapsSnapshot());
     const auto nvidia = PickEncodeAdapter(adapters, "nvidia", {});
     if (!amd || amd->backend != EncoderBackend::Amf || !nvidia || nvidia->backend != EncoderBackend::Nvenc) {
         MESSAGE("needs both an AMD and an NVIDIA GPU: skipped");
@@ -456,7 +456,7 @@ TEST_CASE("gpu: an explicit AMD that fell to the CPU returns to AMF once the GPU
           doctest::test_suite("gpu")) {
     SetAmfAdapterCaps(AllAmdH264Caps());
     const auto adapters = EnumerateAdapters(nullptr);
-    const auto amd = PickEncodeAdapter(adapters, "amd", AmfAdapterCapsSnapshot());
+    const auto amd = PickEncodeAdapter(adapters, "amd", EncoderProbeCapsSnapshot());
     const auto cpu = PickEncodeAdapter(adapters, "cpu", {});
     if (!amd || amd->backend != EncoderBackend::Amf || !cpu) {
         MESSAGE("no AMD adapter: skipped");
@@ -487,7 +487,7 @@ TEST_CASE("gpu: auto moves to the NVIDIA GPU a game renders on at once, and back
           doctest::test_suite("gpu")) {
     SetAmfAdapterCaps(AllAmdH264Caps());
     const auto adapters = EnumerateAdapters(nullptr);
-    const auto amd = PickEncodeAdapter(adapters, "amd", AmfAdapterCapsSnapshot());
+    const auto amd = PickEncodeAdapter(adapters, "amd", EncoderProbeCapsSnapshot());
     const auto nvidia = PickEncodeAdapter(adapters, "nvidia", {});
     if (!amd || amd->backend != EncoderBackend::Amf || !nvidia || nvidia->backend != EncoderBackend::Nvenc) {
         MESSAGE("needs both an AMD and an NVIDIA GPU: skipped");
@@ -823,7 +823,7 @@ TEST_CASE("gpu: a return to a GPU that can't encode yet goes back to the adapter
           doctest::test_suite("gpu")) {
     SetAmfAdapterCaps(AllAmdH264Caps());
     const auto adapters = EnumerateAdapters(nullptr);
-    const auto amd = PickEncodeAdapter(adapters, "amd", AmfAdapterCapsSnapshot());
+    const auto amd = PickEncodeAdapter(adapters, "amd", EncoderProbeCapsSnapshot());
     const auto nvidia = PickEncodeAdapter(adapters, "nvidia", {});
     if (!amd || amd->backend != EncoderBackend::Amf || !nvidia || nvidia->backend != EncoderBackend::Nvenc) {
         MESSAGE("needs both an AMD and an NVIDIA GPU: skipped");
@@ -866,7 +866,7 @@ TEST_CASE("gpu: auto records on the other GPU when the display GPU's encoder won
           doctest::test_suite("gpu")) {
     SetAmfAdapterCaps(AllAmdH264Caps());
     const auto adapters = EnumerateAdapters(nullptr);
-    const auto amd = PickEncodeAdapter(adapters, "amd", AmfAdapterCapsSnapshot());
+    const auto amd = PickEncodeAdapter(adapters, "amd", EncoderProbeCapsSnapshot());
     const auto nvidia = PickEncodeAdapter(adapters, "nvidia", {});
     if (!amd || amd->backend != EncoderBackend::Amf || !nvidia || nvidia->backend != EncoderBackend::Nvenc) {
         MESSAGE("needs both an AMD and an NVIDIA GPU: skipped");
@@ -918,7 +918,7 @@ TEST_CASE("gpu: auto records on the other GPU when the display GPU's encoder won
 TEST_CASE("gpu: auto never returns to an NVIDIA GPU whose driver is too old" * doctest::test_suite("gpu")) {
     SetAmfAdapterCaps(AllAmdH264Caps());
     const auto adapters = EnumerateAdapters(nullptr);
-    const auto amd = PickEncodeAdapter(adapters, "amd", AmfAdapterCapsSnapshot());
+    const auto amd = PickEncodeAdapter(adapters, "amd", EncoderProbeCapsSnapshot());
     const auto nvidia = PickEncodeAdapter(adapters, "nvidia", {});
     if (!amd || amd->backend != EncoderBackend::Amf || !nvidia || nvidia->backend != EncoderBackend::Nvenc) {
         MESSAGE("needs both an AMD and an NVIDIA GPU: skipped");

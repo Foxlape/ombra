@@ -58,7 +58,7 @@ EncodeAdapter NvidiaAdapter() {
 // The AMD adapter, or nullopt when this machine has none. AMF runs in-process here: the engine's
 // out-of-process probe guards a resident recorder, not a test run someone is watching.
 std::optional<EncodeAdapter> AmdAdapter() {
-    auto picked = PickEncodeAdapter(EnumerateAdapters(nullptr), "amd", AllAmdH264Caps());
+    auto picked = PickEncodeAdapter(EnumerateAdapters(nullptr), "amd", {AllAmdH264Caps()});
     if (!picked || picked->backend != EncoderBackend::Amf) return std::nullopt;
     return picked;
 }

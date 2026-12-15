@@ -58,7 +58,7 @@ int main(int argc, char** argv) {
         c.h264 = true;
         amf.push_back(c);
     }
-    auto adapter = PickEncodeAdapter(adapters, vendor, amf);
+    auto adapter = PickEncodeAdapter(adapters, vendor, {amf});
     if (vendor == "intel") {  // PickEncodeAdapter doesn't know it yet
         adapter.reset();
         for (const auto& a : adapters)

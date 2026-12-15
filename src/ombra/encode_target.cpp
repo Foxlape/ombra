@@ -77,8 +77,9 @@ std::optional<EncodeAdapter> PickCpuEncodeAdapter(const std::vector<AdapterFacts
 
 std::optional<EncodeAdapter> PickEncodeAdapter(const std::vector<AdapterFacts>& adapters,
                                                std::string_view preference,
-                                               const std::vector<AmfAdapterCaps>& amf,
+                                               const EncoderProbeCaps& probed,
                                                std::string* note, const LUID* game_gpu) {
+    const std::vector<AmfAdapterCaps>& amf = probed.amf;
     const AdapterFacts* nvidia = FindVendor(adapters, kVendorNvidia);
     const AdapterFacts* amd    = PickAmd(adapters, amf);
     auto amf_target = [&](const AdapterFacts& a) {
@@ -127,10 +128,6 @@ void SetAmfAdapterCaps(const std::vector<AmfAdapterCaps>& caps) {
     g_amf_caps = caps;
 }
 
-std::vector<AmfAdapterCaps> AmfAdapterCapsSnapshot() {
-    std::lock_guard<std::mutex> lock(g_amf_caps_mutex);
-    return g_amf_caps;
-}
 
 bool AmfUsable() {
     std::lock_guard<std::mutex> lock(g_amf_caps_mutex);
@@ -142,6 +139,17 @@ bool AmfUsable() {
 void SetQsvAdapterCaps(const std::vector<QsvAdapterCaps>& caps) {
     std::lock_guard<std::mutex> lock(g_qsv_caps_mutex);
     g_qsv_caps = caps;
+}
+
+EncoderProbeCaps EncoderProbeCapsSnapshot() {
+    EncoderProbeCaps caps;
+    {
+        std::lock_guard<std::mutex> lock(g_amf_caps_mutex);
+        caps.amf = g_amf_caps;
+    }
+    std::lock_guard<std::mutex> lock(g_qsv_caps_mutex);
+    caps.qsv = g_qsv_caps;
+    return caps;
 }
 
 std::optional<QsvAdapterCaps> QsvAdapterCapsFor(const LUID& luid) {
@@ -211,7 +219,7 @@ std::optional<EncodeAdapter> ResolveEncodeAdapter(std::string_view preference, H
     if (exclude)
         std::erase_if(adapters, [&](const AdapterFacts& a) { return SameLuid(a.luid, *exclude); });
     std::string note;
-    auto        picked = PickEncodeAdapter(adapters, preference, AmfAdapterCapsSnapshot(), &note, game_gpu);
+    auto        picked = PickEncodeAdapter(adapters, preference, EncoderProbeCapsSnapshot(), &note, game_gpu);
     if (!note.empty()) {
         static std::mutex  mutex;
         static std::string last_note;

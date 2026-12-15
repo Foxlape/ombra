@@ -459,7 +459,7 @@ int RunGpuTest(FILE* out, DWORD pid, const QsvProbeResult& quick_sync) {
                                               : "not usable (no AMD adapter, or the probe failed)");
     for (const auto& line : DescribeQsvProbe(quick_sync)) Report(out, "  Quick Sync  %s", line.c_str());
 
-    const auto encode = PickEncodeAdapter(adapters, "auto", AmfAdapterCapsSnapshot());
+    const auto encode = PickEncodeAdapter(adapters, "auto", EncoderProbeCapsSnapshot());
     const AdapterFacts* encoder = encode ? FindByLuid(adapters, encode->luid) : nullptr;
     if (encoder)
         Report(out, "  Records  %ls  (%s, encode.adapter=auto)%s", encoder->description.c_str(),
@@ -526,7 +526,7 @@ StartupGpuSummary LogGpuTopologyStartup(const std::string& encode_preference,
     }
     const AdapterFacts* nvidia = FindNvidia(adapters);
     StartupGpuSummary  summary;
-    const auto encode = PickEncodeAdapter(adapters, encode_preference, amf_probe.adapters);
+    const auto encode = PickEncodeAdapter(adapters, encode_preference, {amf_probe.adapters});
     summary.encoder_available = encode.has_value();
     {
         const AdapterFacts* display_owner = nullptr;

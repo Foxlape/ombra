@@ -41,13 +41,13 @@ TEST_CASE("PickEncodeAdapter: auto with no recorded monitor prefers NVIDIA, then
     const std::vector<AdapterFacts> hybrid = {Adapter(kVendorNvidia, 1, L"RTX"),
                                               Adapter(kVendorAmd, 2, L"780M"),
                                               Adapter(0x1414, 3, L"WARP", /*software=*/true)};
-    auto picked = PickEncodeAdapter(hybrid, "auto", {Amf(2)});
+    auto picked = PickEncodeAdapter(hybrid, "auto", {{Amf(2)}});
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Nvenc);
     CHECK(picked->luid.LowPart == 1);
 
     const std::vector<AdapterFacts> amd_only = {Adapter(kVendorAmd, 2, L"780M")};
-    picked = PickEncodeAdapter(amd_only, "auto", {Amf(2)});
+    picked = PickEncodeAdapter(amd_only, "auto", {{Amf(2)}});
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Amf);
     // An AMD adapter whose AMF runtime didn't pass the probe is not a hardware encoder: the CPU
@@ -57,7 +57,7 @@ TEST_CASE("PickEncodeAdapter: auto with no recorded monitor prefers NVIDIA, then
     CHECK(picked->backend == EncoderBackend::X264);
     CHECK(picked->luid.LowPart == 2);
     // A software adapter never hardware-encodes, but the CPU can still record through it.
-    picked = PickEncodeAdapter({Adapter(0x1414, 3, L"WARP", true)}, "auto", {Amf(3)});
+    picked = PickEncodeAdapter({Adapter(0x1414, 3, L"WARP", true)}, "auto", {{Amf(3)}});
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::X264);
     CHECK_FALSE(PickEncodeAdapter({}, "auto", {}));
@@ -69,33 +69,33 @@ TEST_CASE("PickEncodeAdapter: auto records a game on the NVIDIA GPU it renders o
     panel[1].owns_target_monitor = true;
     const LUID rtx = panel[0].luid, igpu = panel[1].luid;
 
-    auto picked = PickEncodeAdapter(panel, "auto", {Amf(2)}, nullptr, &rtx);
+    auto picked = PickEncodeAdapter(panel, "auto", {{Amf(2)}}, nullptr, &rtx);
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Nvenc);
     CHECK(picked->luid.LowPart == 1);
     // A game on the display's own GPU, or no game known: the display's GPU.
-    picked = PickEncodeAdapter(panel, "auto", {Amf(2)}, nullptr, &igpu);
+    picked = PickEncodeAdapter(panel, "auto", {{Amf(2)}}, nullptr, &igpu);
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Amf);
-    picked = PickEncodeAdapter(panel, "auto", {Amf(2)}, nullptr, nullptr);
+    picked = PickEncodeAdapter(panel, "auto", {{Amf(2)}}, nullptr, nullptr);
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Amf);
     // The RTX left out (its encoder refused): the game's GPU isn't in the list, AMF records.
-    picked = PickEncodeAdapter({panel[1]}, "auto", {Amf(2)}, nullptr, &rtx);
+    picked = PickEncodeAdapter({panel[1]}, "auto", {{Amf(2)}}, nullptr, &rtx);
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Amf);
     // Explicit choices ignore the game.
-    picked = PickEncodeAdapter(panel, "amd", {Amf(2)}, nullptr, &rtx);
+    picked = PickEncodeAdapter(panel, "amd", {{Amf(2)}}, nullptr, &rtx);
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Amf);
-    picked = PickEncodeAdapter(panel, "cpu", {Amf(2)}, nullptr, &rtx);
+    picked = PickEncodeAdapter(panel, "cpu", {{Amf(2)}}, nullptr, &rtx);
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::X264);
     // The RTX driving the display: NVENC either way.
     std::vector<AdapterFacts> external = panel;
     external[0].owns_target_monitor = true;
     external[1].owns_target_monitor = false;
-    picked = PickEncodeAdapter(external, "auto", {Amf(2)}, nullptr, &igpu);
+    picked = PickEncodeAdapter(external, "auto", {{Amf(2)}}, nullptr, &igpu);
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Nvenc);
 }
@@ -117,7 +117,7 @@ TEST_CASE("PickEncodeAdapter: auto records on the GPU that drives the recorded m
                                        Adapter(kVendorAmd, 2, L"780M", false, /*has_output=*/true),
                                        Adapter(0x1414, 3, L"WARP", true)};
     panel[1].owns_target_monitor = true;
-    auto picked = PickEncodeAdapter(panel, "auto", {Amf(2, true)});
+    auto picked = PickEncodeAdapter(panel, "auto", {{Amf(2, true)}});
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Amf);
     CHECK(picked->luid.LowPart == 2);
@@ -127,16 +127,16 @@ TEST_CASE("PickEncodeAdapter: auto records on the GPU that drives the recorded m
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Nvenc);
     // Explicit choices don't follow the display.
-    picked = PickEncodeAdapter(panel, "nvidia", {Amf(2)});
+    picked = PickEncodeAdapter(panel, "nvidia", {{Amf(2)}});
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Nvenc);
-    picked = PickEncodeAdapter(panel, "cpu", {Amf(2)});
+    picked = PickEncodeAdapter(panel, "cpu", {{Amf(2)}});
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::X264);
     CHECK(picked->luid.LowPart == 2);
     // "nvidia" that isn't there falls back to auto, which follows the display too.
     std::string note;
-    picked = PickEncodeAdapter({panel[1]}, "nvidia", {Amf(2)}, &note);
+    picked = PickEncodeAdapter({panel[1]}, "nvidia", {{Amf(2)}}, &note);
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Amf);
 
@@ -145,7 +145,7 @@ TEST_CASE("PickEncodeAdapter: auto records on the GPU that drives the recorded m
     external[1].owns_target_monitor = false;
     external[0].owns_target_monitor = true;
     external[0].output_devices.push_back(L"\\\\.\\DISPLAY2");
-    picked = PickEncodeAdapter(external, "auto", {Amf(2, true)});
+    picked = PickEncodeAdapter(external, "auto", {{Amf(2, true)}});
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Nvenc);
     CHECK(picked->luid.LowPart == 1);
@@ -157,7 +157,7 @@ TEST_CASE("PickEncodeAdapter: auto records on the GPU that drives the recorded m
     igpu.dedicated_mb        = 512;
     dgpu.dedicated_mb        = 12288;
     igpu.owns_target_monitor = true;
-    picked = PickEncodeAdapter({igpu, dgpu}, "auto", {Amf(1, true), Amf(2, true)});
+    picked = PickEncodeAdapter({igpu, dgpu}, "auto", {{Amf(1, true), Amf(2, true)}});
     REQUIRE(picked);
     CHECK(picked->luid.LowPart == 1);
     // A software adapter that owns it (a remote session) is skipped.
@@ -200,7 +200,7 @@ TEST_CASE("PickEncodeAdapter: cpu captures on the adapter that drives a display"
     const std::vector<AdapterFacts> hybrid = {Adapter(kVendorNvidia, 1, L"RTX"),
                                               Adapter(kVendorAmd, 2, L"780M", false, /*has_output=*/true),
                                               Adapter(0x1414, 3, L"WARP", true)};
-    auto picked = PickEncodeAdapter(hybrid, "cpu", {Amf(2)});
+    auto picked = PickEncodeAdapter(hybrid, "cpu", {{Amf(2)}});
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::X264);
     CHECK(picked->luid.LowPart == 2);
@@ -223,7 +223,7 @@ TEST_CASE("PickEncodeAdapter: an explicit vendor wins, and a missing one falls b
     const std::vector<AdapterFacts> hybrid = {Adapter(kVendorNvidia, 1, L"RTX"),
                                               Adapter(kVendorAmd, 2, L"780M")};
     std::string note;
-    auto picked = PickEncodeAdapter(hybrid, "amd", {Amf(2)}, &note);
+    auto picked = PickEncodeAdapter(hybrid, "amd", {{Amf(2)}}, &note);
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Amf);
     CHECK(note.empty());
@@ -236,7 +236,7 @@ TEST_CASE("PickEncodeAdapter: an explicit vendor wins, and a missing one falls b
 
     // "nvidia" after a MUX switch or on an AMD-only machine.
     note.clear();
-    picked = PickEncodeAdapter({Adapter(kVendorAmd, 2, L"780M")}, "nvidia", {Amf(2)}, &note);
+    picked = PickEncodeAdapter({Adapter(kVendorAmd, 2, L"780M")}, "nvidia", {{Amf(2)}}, &note);
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Amf);
     CHECK(note.find("no such adapter") != std::string::npos);
@@ -266,7 +266,7 @@ TEST_CASE("AmfReprobe: an AMD adapter that comes back under a new LUID is probed
         const auto found = reprobe.Check(back, t0);
         REQUIRE(found.size() == 1);
         CHECK(found[0].luid.LowPart == 9);
-        const auto picked = PickEncodeAdapter(back, "amd", found);
+        const auto picked = PickEncodeAdapter(back, "amd", {found});
         REQUIRE(picked);
         CHECK(picked->backend == EncoderBackend::Amf);
         CHECK(reprobe.Check(back, t0 + std::chrono::hours(1)).empty());
@@ -290,25 +290,25 @@ TEST_CASE("PickEncodeAdapter: AMF records on an adapter its probe passed, prefer
     const std::vector<AdapterFacts> both = {igpu, dgpu};
 
     // Both passed: the discrete one, with its own AV1 alignment.
-    auto picked = PickEncodeAdapter(both, "auto", {Amf(1, true), Amf(2, true)});
+    auto picked = PickEncodeAdapter(both, "auto", {{Amf(1, true), Amf(2, true)}});
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Amf);
     CHECK(picked->luid.LowPart == 2);
     CHECK(picked->av1_align_w == 64);
     // Only the iGPU passed (dGPU driver broken): never the adapter the probe didn't clear.
-    picked = PickEncodeAdapter(both, "amd", {Amf(1)});
+    picked = PickEncodeAdapter(both, "amd", {{Amf(1)}});
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::Amf);
     CHECK(picked->luid.LowPart == 1);
     CHECK(picked->av1_align_w == 1);
     // AV1 outranks memory: the codec default is AV1.
-    picked = PickEncodeAdapter(both, "auto", {Amf(1, true), Amf(2, false)});
+    picked = PickEncodeAdapter(both, "auto", {{Amf(1, true), Amf(2, false)}});
     REQUIRE(picked);
     CHECK(picked->luid.LowPart == 1);
     // A probe entry without H.264 isn't usable.
     AmfAdapterCaps no_h264 = Amf(2);
     no_h264.h264 = false;
-    picked = PickEncodeAdapter(both, "auto", {no_h264});
+    picked = PickEncodeAdapter(both, "auto", {{no_h264}});
     REQUIRE(picked);
     CHECK(picked->backend == EncoderBackend::X264);
 }

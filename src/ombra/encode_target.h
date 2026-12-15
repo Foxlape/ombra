@@ -55,7 +55,18 @@ inline LUID U64ToLuid(uint64_t v) {
     return LUID{static_cast<DWORD>(v & 0xFFFFFFFFu), static_cast<LONG>(v >> 32)};
 }
 
-// Pure: picks from an enumerated adapter list. `amf` is the out-of-process probe's per-adapter
+// What the out-of-process probes found, per adapter. A vendor whose probe didn't run or failed has
+// no entry for its adapters, and they don't hardware-encode.
+struct EncoderProbeCaps {
+    EncoderProbeCaps() = default;
+    EncoderProbeCaps(std::vector<AmfAdapterCaps> amf_caps, std::vector<QsvAdapterCaps> qsv_caps = {})
+        : amf(std::move(amf_caps)), qsv(std::move(qsv_caps)) {}
+
+    std::vector<AmfAdapterCaps> amf;  // amf_probe.h
+    std::vector<QsvAdapterCaps> qsv;  // qsv_probe.h
+};
+
+// Pure: picks from an enumerated adapter list. `probed.amf` is the out-of-process probe's per-adapter
 // caps (amf_probe.h): an AMD adapter alone is not enough (AMF init can hang or crash on a bad
 // driver), and on a Ryzen iGPU + Radeon dGPU machine each has its own answer. Only an adapter the
 // probe found H.264-capable encodes through AMF; of several, the AV1-capable one, then the one with
@@ -70,14 +81,15 @@ inline LUID U64ToLuid(uint64_t v) {
 // adapter, else a software one.
 std::optional<EncodeAdapter> PickEncodeAdapter(const std::vector<AdapterFacts>& adapters,
                                                std::string_view preference,
-                                               const std::vector<AmfAdapterCaps>& amf,
+                                               const EncoderProbeCaps& probed,
                                                std::string* note = nullptr, const LUID* game_gpu = nullptr);
 
 // Process-wide result of the AMF probe, set at startup before any pipeline is built. Default
 // empty: no AMF until something has checked it's safe.
 void SetAmfAdapterCaps(const std::vector<AmfAdapterCaps>& caps);
-std::vector<AmfAdapterCaps> AmfAdapterCapsSnapshot();
 bool AmfUsable();  // some adapter's AMF H.264 encoder passed the probe
+// Both process-wide results, for PickEncodeAdapter.
+EncoderProbeCaps EncoderProbeCapsSnapshot();
 
 // The same for the Quick Sync probe (qsv_probe.h). QsvEncoder::Open reads its GPU's entry: which
 // codecs passed, and how fast each is. nullopt for a GPU no probe has answered for.
