@@ -850,6 +850,11 @@ int RunEngine(int argc, wchar_t** argv) {
         }
         // Only the instance holding the lock: a second launch must not touch the live run's marker.
         crash_upload::BeginRun();
+        // After BeginRun, which starts this run's error queue. The resident engine only: the probe
+        // ran above for every mode, but a test run's failure isn't a user's.
+        for (const auto& f : QsvProbeFailures(encoder_probes.qsv))
+            crash_upload::ReportError(crash_upload::ErrorKind::Encoder, f.code, "Quick Sync", f.detail, std::nullopt,
+                                      f.context);
     }
 
     // The resident window exists for the whole run — created early since

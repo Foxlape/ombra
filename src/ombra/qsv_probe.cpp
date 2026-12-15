@@ -27,6 +27,9 @@ namespace {
 // A healthy run takes 0.6 to 1.1 s on a 10th gen iGPU; the rest is for a PC busy starting up.
 constexpr DWORD kChildTimeoutMs  = 5000;
 constexpr DWORD kParentTimeoutMs = 6500;
+// The child's "error=" values the parent tells apart.
+constexpr char kChildTimedOut[] = "timed out";
+constexpr char kChildNoGpu[]    = "no Intel GPU";
 
 constexpr VideoCodec kCodecs[] = {VideoCodec::H264, VideoCodec::HEVC, VideoCodec::AV1};
 
@@ -361,7 +364,12 @@ QsvProbeResult ParseQsvProbeOutput(const std::string& text) {
         if (eq == std::string::npos) continue;
         const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
         if (key == "error") {
-            if (r.error.empty()) r.error = value;
+            if (r.error.empty()) {
+                r.error = value;
+                r.fault = value == kChildTimedOut ? QsvProbeFault::kHung
+                          : value == kChildNoGpu  ? QsvProbeFault::kNoGpu
+                                                  : QsvProbeFault::kChild;
+            }
         } else if (key == "try") {
             r.step = value;
         } else if (key == "adapter") {
@@ -416,12 +424,15 @@ QsvProbeResult FinishQsvProbe(const std::string& output, bool timed_out, unsigne
     QsvProbeResult result = ParseQsvProbeOutput(output);
     if (result.error.empty()) {
         if (timed_out) {
+            result.fault = QsvProbeFault::kHung;
             result.error = "probe process hung";
         } else if (exit_code != 0) {
             char buf[64];
             std::snprintf(buf, sizeof(buf), "probe process died (exit 0x%08lX)", exit_code);
+            result.fault = QsvProbeFault::kDied;
             result.error = buf;
         } else if (result.adapters.empty()) {
+            result.fault = QsvProbeFault::kNoGpu;
             result.error = "probe reported no Intel GPU";
         }
     }
@@ -447,11 +458,52 @@ std::vector<std::string> DescribeQsvProbe(const QsvProbeResult& result) {
     return lines;
 }
 
+std::vector<QsvProbeFailure> QsvProbeFailures(const QsvProbeResult& result) {
+    std::vector<QsvProbeFailure> failures;
+    if (!result.ran) return failures;
+    if (!result.error.empty()) {
+        // "hevc encode" -> "hevc_encode": the child's step names are ours and fixed.
+        std::string step = result.step.empty() ? "start" : result.step;
+        std::replace(step.begin(), step.end(), ' ', '_');
+        const decltype(QsvProbeFailure::context) context ={{"error", result.error}, {"elapsed_ms", std::to_string(result.elapsed_ms)}};
+        switch (result.fault) {
+        case QsvProbeFault::kLaunch:
+            failures.push_back({"qsv_probe_launch", "Quick Sync probe couldn't start", context});
+            break;
+        case QsvProbeFault::kNoGpu:
+            failures.push_back({"qsv_probe_no_gpu", "Quick Sync probe found no Intel GPU", context});
+            break;
+        case QsvProbeFault::kHung:
+            failures.push_back({"qsv_probe_hung:" + step, "Quick Sync probe hung", context});
+            break;
+        case QsvProbeFault::kDied:
+            failures.push_back({"qsv_probe_died:" + step, "Quick Sync probe died", context});
+            break;
+        case QsvProbeFault::kChild:
+        case QsvProbeFault::kNone:
+            failures.push_back({"qsv_probe_error:" + step, "Quick Sync probe failed", context});
+            break;
+        }
+        return failures;
+    }
+    for (size_t i = 0; i < result.adapters.size(); ++i) {
+        const QsvAdapterCaps& a = result.adapters[i];
+        for (VideoCodec codec : kCodecs) {
+            const QsvCodecCaps& caps = a.For(codec);
+            if (caps.state != QsvCodecState::kFailed) continue;
+            const std::string name = VideoCodecName(codec);
+            failures.push_back({"qsv_probe_failed:" + name, "Quick Sync " + name + " failed its self-test",
+                                {{"detail", caps.detail}, {"runtime", a.runtime}, {"adapter", std::to_string(i)}}});
+        }
+    }
+    return failures;
+}
+
 int RunQsvProbeChild() {
     // A crash ends the process at once instead of leaving it behind an error dialog.
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // keeps the encoder's log lines in order with ours
-    EndChildAfter(kChildTimeoutMs, "error=timed out");
+    EndChildAfter(kChildTimeoutMs, std::string("error=") + kChildTimedOut);
 
     winrt::com_ptr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())))) {
@@ -472,7 +524,7 @@ int RunQsvProbeChild() {
         }
         ProbeAdapter(adapter.get(), desc, *picture, want);
     }
-    if (!picture) WriteChildLine("error=no Intel GPU");
+    if (!picture) WriteChildLine(std::string("error=") + kChildNoGpu);
     return 0;
 }
 
@@ -488,6 +540,7 @@ QsvProbeResult ProbeQsvOutOfProcess() {
         result = FinishQsvProbe(run.output, run.timed_out, run.exit_code);
     } else {
         result.ran   = true;
+        result.fault = QsvProbeFault::kLaunch;
         result.error = run.error;
     }
     result.elapsed_ms = run.elapsed_ms;

@@ -77,6 +77,38 @@ TEST_CASE("FinishQsvProbe: a child that hung or died leaves no GPU usable and sa
     CHECK_FALSE(FinishQsvProbe("", false, 0).error.empty());
 }
 
+TEST_CASE("QsvProbeFailures: a hang, a crash or a failed self-test is reported, a missing codec isn't") {
+    CHECK(QsvProbeFailures({}).empty());  // no Intel GPU
+    CHECK(QsvProbeFailures(FinishQsvProbe(kHealthy, false, 0)).empty());
+
+    const std::string cut = kHealthy.substr(0, kHealthy.find("hevc=")) + "try=hevc encode\n";
+    const auto hung = QsvProbeFailures(FinishQsvProbe(cut, true, 1));
+    REQUIRE(hung.size() == 1);
+    CHECK(hung[0].code == "qsv_probe_hung:hevc_encode");
+    CHECK(QsvProbeFailures(FinishQsvProbe(cut + "error=timed out\n", false, 1))[0].code == "qsv_probe_hung:hevc_encode");
+    const auto died = QsvProbeFailures(FinishQsvProbe(kHealthy, false, 0xC0000005));
+    REQUIRE(died.size() == 1);
+    CHECK(died[0].code == "qsv_probe_died:runtime_close");  // the exit code stays out of the fingerprint
+    CHECK(died[0].context[0].second == "probe process died (exit 0xC0000005)");
+    CHECK(QsvProbeFailures(FinishQsvProbe("", false, 0))[0].code == "qsv_probe_no_gpu");
+    CHECK(QsvProbeFailures(FinishQsvProbe("error=no Intel GPU\n", false, 0))[0].code == "qsv_probe_no_gpu");
+    CHECK(QsvProbeFailures(FinishQsvProbe("error=CreateDXGIFactory1 failed\n", false, 0))[0].code ==
+          "qsv_probe_error:start");
+    QsvProbeResult launch;
+    launch.ran   = true;
+    launch.fault = QsvProbeFault::kLaunch;
+    launch.error = "CreateProcess failed";
+    CHECK(QsvProbeFailures(launch)[0].code == "qsv_probe_launch");
+
+    const auto codecs = QsvProbeFailures(FinishQsvProbe(
+        "adapter=0000000000000001 runtime=1.35\nh264=ok us=16200\nhevc=failed us=9000 wrong picture, off by 41.0\n"
+        "av1=unsupported\nadapter=0000000000000002\nh264=unsupported no Quick Sync runtime in the driver\n",
+        false, 0));
+    REQUIRE(codecs.size() == 1);
+    CHECK(codecs[0].code == "qsv_probe_failed:hevc");
+    CHECK(codecs[0].context[0].second == "wrong picture, off by 41.0");
+}
+
 TEST_CASE("FormatQsvCodec: what the child writes reads back the same") {
     for (const QsvCodecCaps& caps : {QsvCodecCaps{QsvCodecState::kOk, 16200, "off by 0.8"},
                                      QsvCodecCaps{QsvCodecState::kUnverified, 1, ""},

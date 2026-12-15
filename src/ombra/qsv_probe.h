@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ombra {
@@ -47,9 +48,20 @@ struct QsvAdapterCaps {
     }
 };
 
+// What went wrong with the child itself, when `error` is set.
+enum class QsvProbeFault {
+    kNone,
+    kLaunch,  // it couldn't be started
+    kHung,    // past its own deadline or the parent's
+    kDied,    // a non-zero exit: a crash
+    kNoGpu,   // it found no Intel GPU where the parent saw one
+    kChild,   // it reported another error
+};
+
 struct QsvProbeResult {
     bool                        ran = false;  // false: no Intel GPU
     std::vector<QsvAdapterCaps> adapters;
+    QsvProbeFault               fault = QsvProbeFault::kNone;
     std::string                 error;  // why no adapter counts: the child hung, died or couldn't start
     std::string                 step;   // what the child was doing then ("hevc encode")
     DWORD                       elapsed_ms = 0;
@@ -71,5 +83,15 @@ QsvProbeResult ParseQsvProbeOutput(const std::string& text);
 QsvProbeResult FinishQsvProbe(const std::string& output, bool timed_out, unsigned long exit_code);
 // One line per adapter for people, or why there is none.
 std::vector<std::string> DescribeQsvProbe(const QsvProbeResult& result);
+
+// An error report for each way the probe failed: the child hung, died or couldn't run, or a codec
+// failed its self-test. Not a codec the driver lacks. `code` is a stable token (crash_upload.h
+// ReportError); status numbers and the child's own words go in `context`.
+struct QsvProbeFailure {
+    std::string                                      code;
+    std::string                                      detail;
+    std::vector<std::pair<std::string, std::string>> context;
+};
+std::vector<QsvProbeFailure> QsvProbeFailures(const QsvProbeResult& result);
 
 }  // namespace ombra
