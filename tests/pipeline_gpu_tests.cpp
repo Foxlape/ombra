@@ -9,6 +9,7 @@
 #include "support/amf_caps.h"
 #include "support/audio_analysis.h"
 #include "support/media_probe.h"
+#include "support/nvenc_caps.h"
 #include "support/synthetic_capture.h"
 #include "support/test_env.h"
 
@@ -252,6 +253,10 @@ void SaveAv1Through(const char* adapter, const std::wstring& name, const char* u
 }  // namespace
 
 TEST_CASE("gpu: NVENC AV1 through the real pipeline saves a clean av01 clip" * doctest::test_suite("gpu")) {
+    if (!NvencRecordsAv1()) {
+        MESSAGE("this NVIDIA GPU has no AV1 encoder: skipped");
+        return;
+    }
     SaveAv1Through("nvidia", L"av1-nvenc");
 }
 

@@ -283,6 +283,7 @@ add_executable(ombra-tests
     tests/support/quiet_output.cpp
     tests/support/process.cpp
     tests/support/amf_caps.cpp
+    tests/support/nvenc_caps.cpp
     tests/support/av1_fixture.cpp
     tests/support/hevc_fixture.cpp
     tests/support/h264_fixture.cpp

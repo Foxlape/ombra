@@ -8,6 +8,7 @@
 
 #include "support/amf_caps.h"
 #include "support/media_probe.h"
+#include "support/nvenc_caps.h"
 #include "support/process.h"
 #include "support/test_env.h"
 
@@ -299,6 +300,10 @@ TEST_CASE("gpu: AMF HEVC round-trips solid colours, tags BT.709 limited, flags k
 
 TEST_CASE("gpu: NVENC AV1 round-trips solid colours, tags BT.709 limited, flags key frames" *
           doctest::test_suite("gpu")) {
+    if (!NvencRecordsAv1()) {
+        MESSAGE("this NVIDIA GPU has no AV1 encoder: skipped");
+        return;
+    }
     RoundTripColours(NvidiaAdapter(), L"colours.obu", VideoCodec::AV1);
 }
 

@@ -10,6 +10,7 @@
 #include "support/av1_fixture.h"
 #include "support/h264_fixture.h"
 #include "support/media_probe.h"
+#include "support/nvenc_caps.h"
 #include "support/test_env.h"
 
 #include "ombra/audio_tracks.h"
@@ -401,6 +402,8 @@ TEST_CASE("gpu: a re-encoded trim starts on the exact frame and keeps audio in s
         for (VideoCodec codec : {VideoCodec::H264, VideoCodec::AV1})
         for (bool gpu_decode : {true, false}) {
             if (!gpu_decode && gpu[0] != 'n') continue;
+            // An NVIDIA GPU without AV1 (before RTX 40) re-encodes an AV1 clip as H.264.
+            if (codec == VideoCodec::AV1 && gpu[0] == 'n' && !NvencRecordsAv1()) continue;
             const std::string gpu_name = gpu;
             CAPTURE(gpu_name);
             CAPTURE(VideoCodecName(codec));
