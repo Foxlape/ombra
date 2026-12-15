@@ -116,6 +116,9 @@ bar. Each event, from a saved clip to a problem, has its own popup and sound swi
 **Automation**
 - The `ombra` command line: clips, recordings, markers, status, live events, `--json` output
 
+**Languages**
+- English, Português (Brasil) and Русский; Auto follows Windows. [Add yours](CONTRIBUTING.md#translating)
+
 ## Command line
 
 The installer puts `ombra` on your PATH. Scripts, stream decks and other apps can drive Ombra
