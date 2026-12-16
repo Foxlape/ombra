@@ -35,6 +35,9 @@ struct Notice {
     NoticeParams params;
 };
 
+// data_dir\notices.json; empty if unresolvable. The panel watches its time and size for changes.
+std::wstring NoticesPath();
+
 // Appends one entry, drops the oldest past kMaxNotices or kNoticeMaxAgeDays, and writes the file.
 // Returns false (logged) when the file can't be written; the event is then lost, nothing else.
 bool RecordNotice(const std::wstring& event, const NoticeParams& params, int64_t now_unix);

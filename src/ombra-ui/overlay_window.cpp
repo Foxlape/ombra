@@ -12,15 +12,18 @@
 #include "ombra/crash.h"
 #include "ombra/i18n.h"
 #include "ombra/log.h"
+#include "ombra/notice_log.h"
 #include "ombra/paths.h"
 #include "ombra/protocol.h"
 #include "ombra/resource.h"
 #include "ombra/util.h"
 #include "ombra/version.h"
 
+#include <shellapi.h>
 #include <shellscalingapi.h>
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <cstdio>
 #include <cstdint>
 #include <vector>
@@ -284,7 +287,10 @@ OverlayHost::OverlayHost() : frame_clock_(kWmFrameTick) {
     clips_screen_ = std::make_unique<ClipsScreen>(this);
     setup_screen_ = std::make_unique<SetupScreen>(this);
 
-    for (IconButtonControl* b : {&gear_btn_, &back_btn_, &close_btn_}) b->glyph = IconButtonControl::Glyph::Icon;
+    for (IconButtonControl* b : {&bell_btn_, &gear_btn_, &back_btn_, &close_btn_}) b->glyph = IconButtonControl::Glyph::Icon;
+    bell_btn_.icon = IconType::Bell;
+    bell_btn_.tooltip = ombra::Tr(L"Notifications");
+    bell_btn_.on_click = [this]() { OpenNotifications(); };
     gear_btn_.icon = IconType::Settings;
     gear_btn_.on_click = [this]() { SwitchScreen(ActiveScreen::Settings); };
 
@@ -757,6 +763,7 @@ void OverlayHost::ApplyStatus(const ombra::JsonValue& status, uint64_t sent_ms) 
     pill_elapsed_ = std::move(elapsed);
     rec_pills_.SetEntries(std::move(entries));
     RefreshPillTimes();
+    RefreshNoticesIfChanged();
 }
 
 void OverlayHost::RefreshPillTimes() {
@@ -932,6 +939,133 @@ void OverlayHost::ReapClosedPopup() {
         auto done = std::move(active_popup_);
         RequestRepaint();
     }
+}
+
+// --- Notifications panel ----------------------------------------------------------------------
+
+std::vector<NowItem> OverlayHost::NowItems() const {
+    std::vector<NowItem> items;
+    // Home's frame notice: what a save would hold now.
+    if (home_screen_ && !home_screen_->FrameNoticeText().empty()) {
+        NowItem item;
+        item.title = home_screen_->FrameNoticeText();
+        item.tone = home_screen_->FrameNoticeTone() == 2 ? ToastCard::Tone::Danger : ToastCard::Tone::Warning;
+        items.push_back(std::move(item));
+    }
+    return items;
+}
+
+NotificationsPanel* OverlayHost::OpenNotificationsPanel() const {
+    if (!active_popup_ || !active_popup_->visible || active_popup_->Closed()) return nullptr;
+    return dynamic_cast<NotificationsPanel*>(active_popup_.get());
+}
+
+void OverlayHost::DrawBellBadge() {
+    const std::vector<NowItem> items = NowItems();
+    if (items.empty()) return;
+    const bool danger = std::any_of(items.begin(), items.end(),
+                                    [](const NowItem& i) { return i.tone == ToastCard::Tone::Danger; });
+    const paint::Paint p{d2d_context_.Get(), theme_, dpi_scale_};
+    const std::wstring count = items.size() > 9 ? L"9+" : std::to_wstring(items.size());
+    const float h = theme_.size.S(16) * dpi_scale_;
+    const float w = (std::max)(h, p.TextW(count, TypeRole::Caption) + theme_.size.space_sm() * dpi_scale_);
+    const D2D1_RECT_F& b = bell_btn_.bounds;
+    const D2D1_RECT_F r = D2D1::RectF(b.right - w * 0.6f, b.top - h * 0.25f, b.right - w * 0.6f + w, b.top + h * 0.75f);
+    p.Fill(r, h * 0.5f, danger ? theme_.color.danger : theme_.color.warning);
+    p.Stroke(r, h * 0.5f, theme_.color.card, 1.5f);
+    // Dark on the warning's amber, white on the danger's red: either way the count reads.
+    p.Text(count, TypeRole::Caption, r, danger ? D2D1::ColorF(1, 1, 1) : D2D1::ColorF(0.07f, 0.07f, 0.08f),
+           {TextAlign::Center});
+}
+
+void OverlayHost::OpenNotifications() {
+    auto panel = std::make_unique<NotificationsPanel>();
+    panel->now = NowItems();
+    // A read still on its way holds the list from before: drop it, or the row comes back.
+    // After the write lands, a read that started before it is stale too: take the new stamp, drop it.
+    const auto settled = [this] {
+        ++notices_load_generation_;
+        notices_stamp_ = NoticesStamp();
+    };
+    panel->on_dismiss = [this, settled](uint64_t id) {
+        ++notices_load_generation_;
+        auto post = UiPoster();
+        RunAsync([id, post, settled] {
+            ombra::DismissNotice(id);
+            post(settled);
+        });
+    };
+    panel->on_clear = [this, settled]() {
+        ++notices_load_generation_;
+        auto post = UiPoster();
+        RunAsync([post, settled] {
+            ombra::ClearNotices();
+            post(settled);
+        });
+    };
+    panel->on_action = [this](const EarlierItem& item) {
+        if (item.action == NoticeAction::ShowLog) {
+            const std::wstring log = ombra::Log::Init();  // today's file; its folder holds the others
+            if (log.empty()) return;
+            ShowFileInExplorer(log);
+        } else if (item.action == NoticeAction::OpenFolder) {
+            if (NativeWindowBlocked(L"Explorer at " + item.folder)) return;
+            ShellExecuteW(nullptr, L"open", item.folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        } else {
+            return;
+        }
+        UiPoster()([this] { CloseOverlay(); });  // Explorer takes the foreground
+    };
+    ShowPopup(std::move(panel), bell_btn_.bounds);
+    LoadNotices();
+}
+
+uint64_t OverlayHost::NoticesStamp() const {
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    const std::wstring path = ombra::NoticesPath();
+    if (path.empty() || !GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a)) return 0;
+    const uint64_t t = (uint64_t{a.ftLastWriteTime.dwHighDateTime} << 32) | a.ftLastWriteTime.dwLowDateTime;
+    return t ^ (uint64_t{a.nFileSizeLow} << 1) ^ 1;  // never 0 for a file that exists
+}
+
+void OverlayHost::LoadNotices() {
+    notices_stamp_ = NoticesStamp();
+    const uint64_t generation = ++notices_load_generation_;
+    auto post = UiPoster();
+    // The file's named mutex can wait up to 500 ms: never on the UI thread.
+    RunAsync([this, post, generation] {
+        std::vector<ombra::Notice> list = ombra::ListNotices(static_cast<int64_t>(std::time(nullptr)));
+        std::vector<EarlierItem> items;
+        for (const auto& n : list) {
+            EarlierItem item;
+            if (!EarlierItemFor(n, &item)) continue;
+            // A week-old fallback folder may be gone; opening it would raise the shell's error box.
+            // Only a folder: "open" on a file would run it.
+            if (item.action == NoticeAction::OpenFolder) {
+                const DWORD a = GetFileAttributesW(item.folder.c_str());
+                if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) item.action = NoticeAction::None;
+            }
+            items.push_back(std::move(item));
+        }
+        post([this, generation, items = std::move(items)]() mutable {
+            if (generation != notices_load_generation_) return;  // a newer read, or a dismiss since
+            NotificationsPanel* panel = OpenNotificationsPanel();
+            if (!panel) return;
+            panel->earlier = std::move(items);
+            panel->earlier_loaded = true;
+            panel->Relayout(theme_, dpi_scale_);
+            RequestRepaint();
+        });
+    });
+}
+
+void OverlayHost::RefreshNoticesIfChanged() {
+    NotificationsPanel* panel = OpenNotificationsPanel();
+    if (!panel) return;
+    // Now follows the status poll; Earlier follows the file (an export process writes it too).
+    panel->now = NowItems();
+    panel->Relayout(theme_, dpi_scale_);
+    if (NoticesStamp() != notices_stamp_) LoadNotices();
 }
 
 void OverlayHost::RequestWindowListAsync(std::function<void(std::vector<WindowEntry>)> on_result) {
@@ -1443,6 +1577,7 @@ void OverlayHost::UpdateCursor(D2D1_POINT_2F pt) {
     } else if (active_popup_ && active_popup_->visible) {
         c = active_popup_->CursorAt(pt);
     } else if (close_btn_.CursorAt(pt) != CursorKind::Arrow ||
+               bell_btn_.CursorAt(pt) != CursorKind::Arrow ||
                NavButton().CursorAt(pt) != CursorKind::Arrow ||
                rec_pills_.CursorAt(pt) != CursorKind::Arrow) {
         c = CursorKind::Hand;
@@ -1662,7 +1797,9 @@ void OverlayHost::DrawFloatingHeader(float view_w, float view_h) {
     const float btn_sz = z.control() * dpi_scale_;
     const float pill_pad = z.space_xs() * dpi_scale_;
     const bool nav = active_screen_ != ActiveScreen::Setup;  // setup goes back by its own steps
-    const float pill_w = btn_sz * (nav ? 2.0f : 1.0f) + pill_pad * (nav ? 3.0f : 2.0f);
+    const bool bell = active_screen_ == ActiveScreen::Home;
+    const float buttons = 1.0f + (nav ? 1.0f : 0.0f) + (bell ? 1.0f : 0.0f);
+    const float pill_w = btn_sz * buttons + pill_pad * (buttons + 1.0f);
     const float pill_h = btn_sz + pill_pad * 2.0f;
     const D2D1_RECT_F pill_rect = D2D1::RectF(view_w - margin - pill_w, margin, view_w - margin, margin + pill_h);
     const float pill_r = (z.radius_control() + z.space_xs()) * dpi_scale_;
@@ -1671,6 +1808,16 @@ void OverlayHost::DrawFloatingHeader(float view_w, float view_h) {
 
     float bx = pill_rect.left + pill_pad;
     const float by = pill_rect.top + pill_pad;
+    if (bell) {
+        bell_btn_.bounds = D2D1::RectF(bx, by, bx + btn_sz, by + btn_sz);
+        if (OpenNotificationsPanel())  // open: the button stays lit under its panel
+            p.Fill(bell_btn_.bounds, z.control_radius(btn_sz, dpi_scale_), theme_.color.PressedLayer());
+        bell_btn_.Draw(d2d_context_.Get(), theme_, dpi_scale_);
+        DrawBellBadge();
+        bx += btn_sz + pill_pad;
+    } else {
+        bell_btn_.bounds = D2D1::RectF(0, 0, 0, 0);
+    }
     IconButtonControl& toggle_btn = NavButton();
     if (nav) {
         toggle_btn.bounds = D2D1::RectF(bx, by, bx + btn_sz, by + btn_sz);
@@ -2449,7 +2596,8 @@ LRESULT OverlayHost::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // Signed: with the mouse captured a drag can pass the window's left or top edge.
             const D2D1_POINT_2F pt = D2D1::Point2F(static_cast<float>(static_cast<short>(LOWORD(lp))),
                                                    static_cast<float>(static_cast<short>(HIWORD(lp))));
-            bool rep = gear_btn_.OnMouseMove(pt);
+            bool rep = bell_btn_.OnMouseMove(pt);
+            rep |= gear_btn_.OnMouseMove(pt);
             rep |= back_btn_.OnMouseMove(pt);
             rep |= close_btn_.OnMouseMove(pt);
             // Under a modal or an open flyout the pills don't light.
@@ -2496,7 +2644,7 @@ LRESULT OverlayHost::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     RenderFrame();
                     return 0;
                 }
-            } else if (close_btn_.OnMouseDown(pt)) {
+            } else if (close_btn_.OnMouseDown(pt) || bell_btn_.OnMouseDown(pt)) {
                 RenderFrame();
                 return 0;
             } else if (NavButton().OnMouseDown(pt)) {
@@ -2567,7 +2715,7 @@ LRESULT OverlayHost::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             const D2D1_POINT_2F pt = D2D1::Point2F(static_cast<float>(static_cast<short>(LOWORD(lp))),
                                                    static_cast<float>(static_cast<short>(HIWORD(lp))));
-            for (IconButtonControl* b : {&gear_btn_, &back_btn_, &close_btn_}) b->OnMouseUp(pt);
+            for (IconButtonControl* b : {&bell_btn_, &gear_btn_, &back_btn_, &close_btn_}) b->OnMouseUp(pt);
             // A pill's Stop opens its confirm here: that release isn't the modal's.
             const bool had_modal = active_modal_ && active_modal_->visible;
             rec_pills_.OnMouseUp(pt);

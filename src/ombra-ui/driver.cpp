@@ -16,7 +16,7 @@
 // language (`commit ui.language` doesn't).
 //
 // A target is "text" (exact match, else prefix; "text"#2 = second match in draw order, default
-// the top-most), key:<setting.key>, x,y, gear, back or close. Commands (one per line, # comments):
+// the top-most), key:<setting.key>, x,y, gear, back, close or bell. Commands (one per line, # comments):
 //   home | settings | clips | setup | rail NAME|N | tab N|"label"
 //   seedclips N [SECONDS]: N short cuts of the user's newest clips into the sandbox's clips folder
 //     (the only folder the Clips screen lists in an isolated instance); the originals are only read
@@ -72,6 +72,8 @@
 //   fixture markers [few]: the open clip gets a sample match's markers (few: two)
 //   fixture sent [empty]: nine made-up records of what was sent (every kind; failed, unconfirmed)
 //     in the sandbox's sent_reports, then Settings; `empty` leaves none
+//   fixture notices [empty|many]: made-up problems in the sandbox's notices.json for the bell's panel
+//     (`bell` opens it; many: enough to scroll; empty: none)
 //   fixture ask: a made-up crash from before setup was finished, and Home asking whether to send it
 //   snap NAME [card|T|x,y,w,h] [SCALE] | backdrop PNG|gray   (x,y,w,h: window pixels, not the card's)
 //   text [FILTER] | lint | expect "text" | expect-not "text" | status | engine JSON | echo ...
@@ -91,6 +93,7 @@
 #include "ombra/clip_file.h"
 #include "ombra/crash.h"
 #include "ombra/json.h"
+#include "ombra/notice_log.h"
 #include "ombra/paths.h"
 #include "ombra/util.h"
 
@@ -434,6 +437,7 @@ private:
             return Hit{r, spec};
         }
         if (spec == "gear" || spec == "back" || spec == "close") return Hit{host_.HeaderButtonBounds(spec == "close"), spec};
+        if (spec == "bell") return Hit{host_.BellBounds(), spec};
         float x = 0, y = 0, w = 0, h = 0;
         if (sscanf_s(spec.c_str(), "%f,%f,%f,%f", &x, &y, &w, &h) == 4) return Hit{D2D1::RectF(x, y, x + w, y + h), spec};
         if (sscanf_s(spec.c_str(), "%f,%f", &x, &y) == 2) return Hit{D2D1::RectF(x, y, x + 1, y + 1), spec};
@@ -563,13 +567,14 @@ private:
             }
             if (arg(1) == "homeupdate") return SeedHomeUpdate(arg(2), arg(3), arg(4) == "long");
             if (arg(1) == "sent") return SeedSent(arg(2) == "empty");
+            if (arg(1) == "notices") return SeedNotices(arg(2));
             if (arg(1) == "ask") return SeedCrashAsk();
             if (arg(1) != "settings" && arg(1) != "windows" && arg(1) != "audio" && arg(1) != "games" &&
                 arg(1) != "update" && arg(1) != "monitors" && arg(1) != "addons" &&
                 arg(1) != "catalog")
                 return Fail("fixture: settings | windows [SAVED] | audio [perapp] | monitors [plain] | meters | games | addons | catalog STATE"
                             " | home [on|off|waiting] | rec MINE [LEFT] [APPS] [KEYS] | setup | update STATE [KIND]"
-                            " | homeupdate STATE [KIND] [long] | sent [empty] | ask");
+                            " | homeupdate STATE [KIND] [long] | sent [empty] | notices [empty|many] | ask");
             host_.SwitchScreen(ActiveScreen::Settings);
             auto* s = host_.GetSettingsScreen();
             if (!s) return Fail("no settings screen");
@@ -1180,6 +1185,41 @@ private:
         fs::create_directories(dir, ec);
         if (ec) return Fail("cannot reset the sandbox's clips folder");
         std::printf("  cleared %s\n", Narrow(dir.wstring()).c_str());
+    }
+
+    // fixture notices [empty|many]: the sandbox's notices.json with made-up problems from minutes to
+    // days ago (one of each action: log, other folder, none); `many` adds enough to scroll.
+    void SeedNotices(const std::string& mode) {
+        if (!ombra::Instance().isolated) return Fail("fixture notices: not an isolated instance");
+        if (!ombra::ClearNotices()) return Fail("cannot clear the sandbox's notices.json");
+        if (mode == "empty") return;
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        const auto rec = [&](const wchar_t* event, int64_t ago_s, ombra::NoticeParams p = {}) {
+            if (!ombra::RecordNotice(event, p, now - ago_s)) Fail("cannot write notices.json");
+        };
+        const int extra = mode == "many" ? 3 : 0;
+        for (int i = 0; i < extra; ++i) {  // oldest first, as the engine records them
+            ombra::NoticeParams p;
+            p.game = L"Deep Rock Galactic";
+            rec(L"record_disk_low", 5 * 86400 - i * 3600);
+            rec(L"shot_failed", 4 * 86400 - i * 3600, p);
+        }
+        ombra::NoticeParams cpu;
+        rec(L"cpu_encoder", 26 * 3600, cpu);
+        ombra::NoticeParams addon;
+        addon.app = L"Highlight Finder";
+        addon.reason = L"The model file is missing";
+        rec(L"addon_failed", 5 * 3600, addon);
+        ombra::NoticeParams elsewhere;
+        elsewhere.game = L"Counter-Strike 2";
+        elsewhere.last_resort.folder = ombra::Instance().data_dir + L"\\Ombra clips";
+        std::error_code ec;
+        std::filesystem::create_directories(elsewhere.last_resort.folder, ec);  // a gone folder has no link
+        elsewhere.last_resort.reason = ombra::FolderRefusal::kMissing;
+        rec(L"save_elsewhere", 3 * 3600, elsewhere);
+        ombra::NoticeParams failed;
+        failed.game = L"Counter-Strike 2";
+        rec(L"save_failed", 12 * 60, failed);
     }
 
     // fixture sent [empty]: made-up records in the sandbox's sent_reports\ (every kind; sent, failed

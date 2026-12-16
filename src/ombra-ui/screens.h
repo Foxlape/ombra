@@ -407,6 +407,9 @@ public:
     const D2D1_RECT_F& StatsBoundsForTest() const { return stats_bounds_; }
     const D2D1_RECT_F& HintBarBoundsForTest() const { return hint_bounds_; }
     const std::wstring& FrameNoticeForTest() const { return notice_text_; }
+    // The frame notice and its tone (1 warning, 2 danger), for the Notifications panel's Now.
+    const std::wstring& FrameNoticeText() const { return notice_text_; }
+    int FrameNoticeTone() const { return notice_tone_; }
     // --drive and tests: Home as if update_status said `v` (the engine is never asked or told).
     void SeedUpdateForSnapshot(UpdateView v);
     const UpdateView& UpdateForTest() const { return update_; }

@@ -15,12 +15,12 @@ namespace fs = std::filesystem;
 
 namespace ombra {
 
-namespace {
-
 std::wstring NoticesPath() {
     const std::wstring& base = Instance().data_dir;
     return base.empty() ? std::wstring() : base + L"\\notices.json";
 }
+
+namespace {
 
 // The file's lock across processes (the engine's threads and an export process), per instance.
 class NoticesLock {

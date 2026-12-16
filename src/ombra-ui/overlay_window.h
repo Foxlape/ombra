@@ -15,6 +15,7 @@
 #include "ombra-ui/ui/motion.h"
 #include "ombra-ui/engine_events.h"
 #include "ombra-ui/frame_clock.h"
+#include "ombra-ui/notifications_panel.h"
 #include "ombra-ui/pipe_client.h"
 #include "ombra-ui/screens.h"
 #include "ombra-ui/ui/theme.h"
@@ -87,6 +88,7 @@ public:
     ActiveScreen ActiveScreenForDriver() const { return active_screen_; }
     SetupScreen* GetSetupScreen() { return setup_screen_.get(); }
     D2D1_RECT_F HeaderButtonBounds(bool close) const;  // gear (Home) / back (Settings), or close
+    D2D1_RECT_F BellBounds() const { return bell_btn_.bounds; }  // empty off Home
     bool ModalOpen() const { return active_modal_ && active_modal_->visible; }
     bool PopupOpen() const { return active_popup_ && active_popup_->visible; }
     float DpiScale() const { return dpi_scale_; }
@@ -342,6 +344,19 @@ private:
     IconButtonControl gear_btn_;
     IconButtonControl back_btn_;
     IconButtonControl close_btn_;
+    // The Notifications panel (notifications_panel.h): the bell, on Home, before the gear. Its badge
+    // counts Now's items in the worst one's tone. Earlier is read from the notices file off the UI
+    // thread when the panel opens, and again while it stays open when the file changes.
+    IconButtonControl bell_btn_;
+    void DrawBellBadge();
+    std::vector<NowItem> NowItems() const;
+    void OpenNotifications();
+    NotificationsPanel* OpenNotificationsPanel() const;  // the active popup, when it is the panel
+    void LoadNotices();         // reads the file on a worker, then fills the open panel
+    void RefreshNoticesIfChanged();
+    uint64_t NoticesStamp() const;  // the file's write time and size, 0 when there is none
+    uint64_t notices_stamp_ = 0;
+    uint64_t notices_load_generation_ = 0;
 
     // The engine's state while the overlay is open: get_status when an event says something
     // changed (events_), Home and the header pills from its reply. Apps' recordings show as pills

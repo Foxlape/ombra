@@ -3437,6 +3437,39 @@ TEST_CASE("ui: a toast card words an event's parameters as the popup does") {
     CHECK_FALSE(ombra_ui::ToastCardFor(L"not_an_event", {}, &plain));
 }
 
+TEST_CASE("ui: an Earlier row links to where the file went, else the log for a failure") {
+    ombra::Notice n;
+    n.id = 7;
+    n.unix_time = static_cast<int64_t>(std::time(nullptr));
+    n.event = L"save_elsewhere";
+    n.params.last_resort = {L"D:\\Ombra", ombra::FolderRefusal::kFull};
+    ombra_ui::EarlierItem e;
+    REQUIRE(ombra_ui::EarlierItemFor(n, &e));
+    CHECK(e.id == 7);
+    CHECK(e.action == ombra_ui::NoticeAction::OpenFolder);
+    CHECK(e.folder == L"D:\\Ombra");
+    CHECK(e.tone == ombra_ui::ToastCard::Tone::Warning);
+    CHECK(e.detail == L"Output folder full");
+    // Today shows the bare time, HH:MM.
+    REQUIRE(e.when.size() == 5);
+    CHECK(e.when[2] == L':');
+
+    n = {};
+    n.event = L"addon_failed";
+    n.params.app = L"Tool";
+    n.params.reason = L"Upload refused";
+    REQUIRE(ombra_ui::EarlierItemFor(n, &e));
+    CHECK(e.action == ombra_ui::NoticeAction::ShowLog);
+    CHECK(e.tone == ombra_ui::ToastCard::Tone::Danger);
+    CHECK(e.detail == L"Tool · Upload refused");
+
+    n = {};
+    n.event = L"cpu_encoder";
+    REQUIRE(ombra_ui::EarlierItemFor(n, &e));
+    CHECK(e.action == ombra_ui::NoticeAction::None);  // a warning with no file to show
+    CHECK_FALSE(ombra_ui::EarlierItemFor(ombra::Notice{0, 0, L"not_an_event", {}}, &e));
+}
+
 TEST_CASE("ui: a toast's sound follows its row's Sound switch, apart from its popup") {
     using ombra::ToastShow;
     using ombra::ToastSound;

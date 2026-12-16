@@ -248,6 +248,7 @@ add_library(ombra_ui_core STATIC
     src/ombra-ui/frame_clock.cpp
     src/ombra-ui/overlay_window.cpp
     src/ombra-ui/toast_window.cpp
+    src/ombra-ui/notifications_panel.cpp
     src/ombra-ui/ui/theme.cpp
     src/ombra-ui/ui/fonts.cpp
     src/ombra-ui/ui/color.cpp
@@ -395,6 +396,7 @@ add_executable(ombra-ui WIN32
     src/ombra-ui/driver.cpp
     src/ombra/paths.cpp
     src/ombra/last_resort.cpp
+    src/ombra/notice_log.cpp
     src/ombra/log.cpp
     src/ombra/crash.cpp
     src/ombra/flight_recorder.cpp

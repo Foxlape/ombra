@@ -371,7 +371,7 @@ std::wstring FormatMemory(double bytes) {
 
 // "Today 23:29", "Yesterday 21:17", "Oct 12 21:17", "Oct 12 2025" for another year; a translation
 // orders the parts ("12 Oct 21:17").
-std::wstring FormatWhen(const FILETIME& written) {
+std::wstring FormatWhen(const FILETIME& written, bool bare_today) {
     FILETIME local_ft;
     SYSTEMTIME t, now;
     FileTimeToLocalFileTime(&written, &local_ft);
@@ -389,7 +389,7 @@ std::wstring FormatWhen(const FILETIME& written) {
     const uint64_t days_ago = day_number(now) - day_number(t);
     wchar_t hm[16];
     swprintf_s(hm, L"%02u:%02u", t.wHour, t.wMinute);
-    if (days_ago == 0) return ombra::TrF(L"Today {0}", {hm});
+    if (days_ago == 0) return bare_today ? std::wstring(hm) : ombra::TrF(L"Today {0}", {hm});
     if (days_ago == 1) return ombra::TrF(L"Yesterday {0}", {hm});
     const std::wstring month = ombra::Tr(kMonths[(t.wMonth + 11) % 12]), day = std::to_wstring(t.wDay);
     const std::wstring tail = t.wYear == now.wYear ? std::wstring(hm) : std::to_wstring(t.wYear);
@@ -405,10 +405,10 @@ std::wstring FormatElapsed(double seconds) {
     return buf;
 }
 
-std::wstring FormatWhen(int64_t unix_seconds) {
+std::wstring FormatWhen(int64_t unix_seconds, bool bare_today) {
     const ULONGLONG ticks = static_cast<ULONGLONG>(unix_seconds) * 10000000ull + 116444736000000000ull;
     FILETIME ft{static_cast<DWORD>(ticks), static_cast<DWORD>(ticks >> 32)};
-    return FormatWhen(ft);
+    return FormatWhen(ft, bare_today);
 }
 
 }  // namespace ombra_ui

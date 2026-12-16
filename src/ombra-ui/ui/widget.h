@@ -87,8 +87,9 @@ void DrawIcon(ID2D1DeviceContext* dc, const Theme& theme, IconType icon, float c
 // "640 MB", "1.25 GB", "214.3 GB": the Memory card's and the disk buffer's sizes.
 std::wstring FormatMemory(double bytes);
 // "Today 23:29", "Yesterday 21:17", "Oct 12 21:17", "Oct 12 2025" for another year; local time.
-std::wstring FormatWhen(const FILETIME& written);
-std::wstring FormatWhen(int64_t unix_seconds);
+// `bare_today`: today's is the time alone ("23:29").
+std::wstring FormatWhen(const FILETIME& written, bool bare_today = false);
+std::wstring FormatWhen(int64_t unix_seconds, bool bare_today = false);
 // A recording's running time: "0:40", "12:34", "1:02:15".
 std::wstring FormatElapsed(double seconds);
 
