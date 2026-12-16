@@ -6512,6 +6512,61 @@ TEST_CASE("ui: Now words the engine's frame conditions, in their tone") {
     CHECK(items.size() == 1);
 }
 
+TEST_CASE("ui: Now leads with a game in exclusive fullscreen, its How to fix closing the panel") {
+    const auto status = [](bool enabled, bool fixed) {
+        JsonValue s = JsonValue::MakeObject();
+        s.Set("enabled", JsonValue::MakeBool(enabled));
+        s.Set("armed", JsonValue::MakeBool(false));
+        s.Set("target", JsonValue::MakeStr("game"));
+        JsonValue e = JsonValue::MakeObject();
+        e.Set("game", JsonValue::MakeStr("Game"));
+        e.Set("exe", JsonValue::MakeStr("C:\\Games\\game.exe"));
+        e.Set("flag", JsonValue::MakeStr("user"));
+        e.Set("fixed", JsonValue::MakeBool(fixed));
+        s.Set("exclusive_fullscreen", std::move(e));
+        return s;
+    };
+    CHECK(NowItemsFromStatus(status(false, false)).empty());  // switched off: nothing to fix
+    auto items = NowItemsFromStatus(status(true, false));
+    REQUIRE(items.size() == 1);
+    CHECK(items[0].title == L"Game can't be recorded in this fullscreen mode");
+    CHECK(items[0].tone == ToastCard::Tone::Warning);
+    CHECK(items[0].primary == NowAction::ExclusiveHowTo);
+    items = NowItemsFromStatus(status(true, true));
+    REQUIRE(items.size() == 1);
+    CHECK(items[0].title == L"Restart Game to record it");
+    CHECK(items[0].primary == NowAction::None);  // a restart is all that's left
+
+    // The button sits inside its card, and a click on it closes the panel and reports the action.
+    HeadlessDraw h(900, 800);
+    REQUIRE(h.ok);
+    FakeScreenHost host;
+    REQUIRE(host.GetTheme().InitFonts(h.theme.dwrite.Get()));
+    const Theme& theme = host.GetTheme();
+    NotificationsPanel panel;
+    panel.now = NowItemsFromStatus(status(true, false));
+    NowAction got = NowAction::None;
+    panel.on_now_action = [&](NowAction a) { got = a; };
+    panel.Place(D2D1::RectF(800, 10, 840, 50), D2D1::RectF(0, 0, 900, 800), theme, 1.0f);
+    DrawProbe probe(h.theme.dwrite.Get());
+    g_draw_probe = &probe;
+    h.dc->BeginDraw();
+    panel.Draw(h.dc.Get(), theme, 1.0f);
+    const HRESULT hr = h.dc->EndDraw();
+    g_draw_probe = nullptr;
+    REQUIRE(SUCCEEDED(hr));
+    const DrawnText* button = nullptr;
+    for (const auto& d : probe.texts)
+        if (d.text == L"How to fix") button = &d;
+    REQUIRE(button);
+    CHECK(PointIn(panel.bounds, D2D1::Point2F(button->rect.left, button->rect.bottom)));
+    const D2D1_POINT_2F at = D2D1::Point2F((button->rect.left + button->rect.right) / 2, (button->rect.top + button->rect.bottom) / 2);
+    CHECK(panel.CursorAt(at) == CursorKind::Hand);
+    CHECK(panel.OnMouseDown(at));
+    CHECK(got == NowAction::ExclusiveHowTo);
+    CHECK(panel.Closed());
+}
+
 TEST_CASE("ui: Add-ons stage settings as a per-add-on diff and switches as addon_set_enabled on Save") {
     struct AddonHost : FakeScreenHost {
         std::vector<JsonValue> switches;

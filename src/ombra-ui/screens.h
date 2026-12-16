@@ -399,6 +399,8 @@ public:
     void SeedUpdateForSnapshot(UpdateView v);
     const UpdateView& UpdateForTest() const { return update_; }
     const ExclusiveView& ExclusiveForTest() const { return exclusive_; }
+    // The Now card's "How to fix": the same sheet as the plate's button.
+    void OpenExclusiveFix() { OpenExclusiveSheet(); }
     void ClickBufferToggleForTest(bool checked) { replay_card_.toggle.on = checked; replay_card_.toggle.on_change(checked); }
     // output.root, expanded: where the Clips screen looks.
     const std::wstring& OutputFolder() const { return output_folder_str_; }
@@ -440,9 +442,9 @@ private:
     void         RequestUpdateStatus();
     void         OpenWhatsNew();
     std::wstring UpdateHeadline() const;
-    // A game that can't be recorded in its fullscreen mode takes the update's plate, and the frame
-    // notice's: its button opens what's wrong and the fix. `manual`: Ombra couldn't untick the box,
-    // so the steps to do it by hand.
+    // A game that can't be recorded in its fullscreen mode takes the update's plate (and has a card
+    // in the Notifications panel's Now): its button opens what's wrong and the fix. `manual`: Ombra
+    // couldn't untick the box, so the steps to do it by hand.
     void          OpenExclusiveSheet(bool manual = false);
     ExclusiveView exclusive_;
     bool HasOffer() const { return !exclusive_.game.empty() || HomeUpdateOffer(update_) != UpdateOffer::None; }

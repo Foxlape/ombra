@@ -924,7 +924,7 @@ private:
         config.Set("config", std::move(cfg));
         host_.SwitchScreen(ActiveScreen::Home);
         home->UpdateState(&status, &config);
-        if (status.Find("conditions")) host_.ApplyStatusForTest(status);  // the bell's Now
+        if (status.Find("conditions") || status.Find("exclusive_fullscreen")) host_.ApplyStatusForTest(status);  // the bell's Now
         Settle();
     }
 

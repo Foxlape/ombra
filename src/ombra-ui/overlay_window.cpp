@@ -1015,6 +1015,10 @@ void OverlayHost::OpenNotifications() {
         }
         UiPoster()([this] { CloseOverlay(); });  // Explorer takes the foreground
     };
+    panel->on_now_action = [this](NowAction action) {
+        // The panel has closed itself; the sheet opens on its own.
+        if (action == NowAction::ExclusiveHowTo && home_screen_) home_screen_->OpenExclusiveFix();
+    };
     ShowPopup(std::move(panel), bell_btn_.bounds);
     LoadNotices();
 }

@@ -1034,6 +1034,7 @@ void HomeScreen::OpenExclusiveSheet(bool manual) {
                 if (ok && ok->type == ombra::JsonValue::Type::Bool && ok->b) {
                     exclusive_.fixed = true;  // as the next status says
                     RefreshOfferButtons();
+                    if (host_) host_->RefreshStatusNow();  // the bell's Now card, from that status
                 } else {
                     OpenExclusiveSheet(true);
                 }

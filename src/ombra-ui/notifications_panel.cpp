@@ -1,5 +1,6 @@
 #include "ombra-ui/notifications_panel.h"
 
+#include "ombra-ui/screens.h"
 #include "ombra-ui/toast_window.h"
 #include "ombra-ui/ui/paint.h"
 #include "ombra/brand.h"
@@ -84,6 +85,16 @@ std::wstring FrameConditionText(const ombra::JsonValue& c) {
 
 std::vector<NowItem> NowItemsFromStatus(const ombra::JsonValue& status) {
     std::vector<NowItem> items;
+    // Home's plate words it the same way (screens.cpp UpdateHeadline); the sheet behind "How to fix"
+    // is Home's too.
+    if (const ExclusiveView ex = ParseExclusiveView(status); !ex.game.empty()) {
+        NowItem item;
+        item.title = ex.fixed ? ombra::TrF(L"Restart {0} to record it", {ex.game})
+                              : ombra::TrF(L"{0} can't be recorded in this fullscreen mode", {ex.game});
+        item.detail = Tr(ex.fixed ? L"It takes effect the next time you start the game." : L"It runs in exclusive fullscreen.");
+        if (!ex.fixed) item.primary = NowAction::ExclusiveHowTo;  // a restart is all that's left
+        items.push_back(std::move(item));
+    }
     const auto* list = status.Find("conditions");
     if (!list || list->type != ombra::JsonValue::Type::Array) return items;
     for (const auto& c : list->arr) {
@@ -96,6 +107,10 @@ std::vector<NowItem> NowItemsFromStatus(const ombra::JsonValue& status) {
         items.push_back(std::move(item));
     }
     return items;
+}
+
+std::wstring NowActionLabel(NowAction a) {
+    return a == NowAction::ExclusiveHowTo ? Tr(L"How to fix") : std::wstring();
 }
 
 std::wstring NoticeActionLabel(NoticeAction a) {
@@ -162,6 +177,16 @@ void NotificationsPanel::MeasureRows(const Theme& t, float s) {
     for (const auto& n : now)
         now_m_.push_back({WrappedHeight(t, n.title, TypeRole::Label, now_w, s),
                           WrappedHeight(t, n.detail, TypeRole::Body, now_w, s)});
+    now_primary_.resize(now.size());  // the same cards poll after poll: their hover carries on
+    now_secondary_.assign(now.size(), D2D1_RECT_F{});
+    for (size_t i = 0; i < now.size(); ++i) {
+        ButtonControl& b = now_primary_[i];
+        b.label = NowActionLabel(now[i].primary);
+        b.kind = ButtonControl::Kind::Primary;
+        b.in_row = true;
+        b.visible = now[i].primary != NowAction::None;
+        if (!b.visible) b.hovered = false;
+    }
     const float row_w = inner - z.space_lg() * s;  // past the tone dot's lane
     earlier_m_.clear();
     for (const auto& e : earlier)
@@ -174,6 +199,8 @@ float NotificationsPanel::NowItemHeight(const Theme& t, float s, size_t i) const
     const Measured m = i < now_m_.size() ? now_m_[i] : Measured{Line(TypeRole::Label, s), 0};
     float h = 2 * z.space_md() * s + m.title;
     if (m.detail > 0) h += z.space_xxs() * s + m.detail;
+    if (i < now.size() && (now[i].primary != NowAction::None || now[i].secondary != NowAction::None))
+        h += z.space_md() * s + z.control_sm() * s;  // the buttons' row
     return h;
 }
 
@@ -241,7 +268,29 @@ void NotificationsPanel::Layout(const Theme& t, float s) {
     float y = body_.top - scroll_y_;
     y += Line(TypeRole::Caption, s) + z.space_sm() * s;
     if (now.empty()) y += z.control_xs() * s;
-    for (size_t i = 0; i < now.size(); ++i) y += NowItemHeight(t, s, i) + (i ? z.space_sm() * s : 0.0f);
+    const LayoutContext ctx{s, &t};
+    for (size_t i = 0; i < now.size(); ++i) {
+        if (i) y += z.space_sm() * s;
+        const float h = NowItemHeight(t, s, i);
+        // The buttons' row closes the card, right-aligned: the primary at the edge, the secondary before it.
+        const float in = z.space_md() * s, row_h = z.control_sm() * s;
+        const float by = y + h - in - row_h;
+        float x = r - in;
+        ButtonControl& b = now_primary_[i];
+        if (b.visible) {
+            const float bw = b.Measure({}, ctx).width;
+            b.Arrange(D2D1::RectF(x - bw, by, x, by + row_h), ctx);
+            x -= bw + z.space_sm() * s;
+        } else {
+            b.bounds = {};
+        }
+        now_secondary_[i] = {};
+        if (now[i].secondary != NowAction::None) {
+            const float sw = TextWidth(t, NowActionLabel(now[i].secondary), TypeRole::Label, s) + 2 * z.space_md() * s;
+            now_secondary_[i] = D2D1::RectF(x - sw, by, x, by + row_h);
+        }
+        y += h;
+    }
     y += z.space_xl() * s;
     clear_ = {};
     if (!earlier.empty()) {
@@ -312,13 +361,21 @@ void NotificationsPanel::Draw(ID2D1DeviceContext* dc, const Theme& t, float s) {
         p.Fill(card, z.radius_card() * s, c.card);
         p.Stroke(card, z.radius_card() * s, c.line);
         const float in = z.space_md() * s, bar = 3 * s;
-        p.Fill(D2D1::RectF(card.left + in, card.top + in, card.left + in + bar, card.bottom - in), bar * 0.5f,
+        const float text_h = m.title + (m.detail > 0 ? z.space_xxs() * s + m.detail : 0.0f);
+        // The bar marks the text; the buttons' row sits under it, apart.
+        p.Fill(D2D1::RectF(card.left + in, card.top + in, card.left + in + bar, card.top + in + text_h), bar * 0.5f,
                ToneColor(t, item.tone));
         const float tx = card.left + in + bar + z.space_md() * s, tr = card.right - in;
         float ty = card.top + in;
         p.Text(item.title, TypeRole::Label, D2D1::RectF(tx, ty, tr, ty + m.title), c.text, kWrapped);
         ty += m.title + z.space_xxs() * s;
         if (m.detail > 0) p.Text(item.detail, TypeRole::Body, D2D1::RectF(tx, ty, tr, ty + m.detail), c.text2, kWrapped);
+        if (i < now_primary_.size()) now_primary_[i].Draw(dc, t, s);
+        if (i < now_secondary_.size() && item.secondary != NowAction::None) {
+            const bool on = hovered_now_ == static_cast<int>(i) && hovered_part_ == Part::NowSecondary;
+            p.Text(NowActionLabel(item.secondary), TypeRole::Label, now_secondary_[i], on ? c.text : c.text2,
+                   {TextAlign::Center});
+        }
         y += h;
     }
     y += z.space_xl() * s;
@@ -383,8 +440,25 @@ int NotificationsPanel::RowAt(D2D1_POINT_2F pt) const {
     return -1;
 }
 
+int NotificationsPanel::NowButtonAt(D2D1_POINT_2F pt, Part* part) const {
+    if (!InBody(pt)) return -1;
+    for (size_t i = 0; i < now_primary_.size() && i < now_secondary_.size(); ++i) {
+        if (now_primary_[i].visible && PointIn(now_primary_[i].bounds, pt)) {
+            *part = Part::NowPrimary;
+            return static_cast<int>(i);
+        }
+        if (PointIn(now_secondary_[i], pt)) {
+            *part = Part::NowSecondary;
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
 CursorKind NotificationsPanel::CursorAt(D2D1_POINT_2F pt) const {
     if (InBody(pt) && PointIn(clear_, pt)) return CursorKind::Hand;
+    Part now_part = Part::None;
+    if (NowButtonAt(pt, &now_part) >= 0) return CursorKind::Hand;
     const int row = RowAt(pt);
     if (row < 0) return CursorKind::Arrow;
     const RowBoxes& b = rows_[row];
@@ -394,11 +468,17 @@ CursorKind NotificationsPanel::CursorAt(D2D1_POINT_2F pt) const {
 bool NotificationsPanel::OnMouseMove(D2D1_POINT_2F pt) {
     const int row = RowAt(pt);
     Part part = Part::None;
-    if (InBody(pt) && PointIn(clear_, pt)) part = Part::Clear;
-    else if (row >= 0 && PointIn(rows_[row].dismiss, pt)) part = Part::Dismiss;
-    else if (row >= 0 && PointIn(rows_[row].action, pt)) part = Part::Action;
-    if (row == hovered_row_ && part == hovered_part_) return false;
+    const int now_i = NowButtonAt(pt, &part);
+    if (now_i < 0) {
+        if (InBody(pt) && PointIn(clear_, pt)) part = Part::Clear;
+        else if (row >= 0 && PointIn(rows_[row].dismiss, pt)) part = Part::Dismiss;
+        else if (row >= 0 && PointIn(rows_[row].action, pt)) part = Part::Action;
+    }
+    for (size_t i = 0; i < now_primary_.size(); ++i)
+        now_primary_[i].hovered = static_cast<int>(i) == now_i && part == Part::NowPrimary;
+    if (row == hovered_row_ && now_i == hovered_now_ && part == hovered_part_) return false;
     hovered_row_ = row;
+    hovered_now_ = now_i;
     hovered_part_ = part;
     return true;
 }
@@ -409,6 +489,14 @@ bool NotificationsPanel::OnMouseDown(D2D1_POINT_2F pt) {
         return true;
     }
     OnMouseMove(pt);
+    if ((hovered_part_ == Part::NowPrimary || hovered_part_ == Part::NowSecondary) && hovered_now_ >= 0 &&
+        hovered_now_ < static_cast<int>(now.size())) {
+        const NowItem& item = now[hovered_now_];
+        const NowAction action = hovered_part_ == Part::NowPrimary ? item.primary : item.secondary;
+        Close();
+        if (on_now_action) on_now_action(action);
+        return true;
+    }
     if (hovered_part_ == Part::Clear) {
         earlier.clear();
         hovered_row_ = -1;
@@ -440,8 +528,9 @@ bool NotificationsPanel::OnKeyDown(UINT vk) {
 void NotificationsPanel::OnMouseWheel(float delta) {
     const float most = (std::max)(0.0f, content_h_ - (body_.bottom - body_.top));
     scroll_y_ = std::clamp(scroll_y_ - delta * Line(TypeRole::Body, s_) * 3.0f, 0.0f, most);
-    hovered_row_ = -1;
+    hovered_row_ = hovered_now_ = -1;
     hovered_part_ = Part::None;
+    for (auto& b : now_primary_) b.hovered = false;
 }
 
 }  // namespace ombra_ui
