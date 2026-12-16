@@ -158,6 +158,7 @@ add_library(ombra_core STATIC
     src/ombra/aac_encoder.cpp
     src/ombra/reconfig.cpp
     src/ombra/last_resort.cpp
+    src/ombra/notice_log.cpp
     src/ombra/save.cpp
     src/ombra/clip.cpp
     src/ombra/recording.cpp
@@ -317,6 +318,7 @@ add_executable(ombra-tests
     tests/marker_tests.cpp
     tests/clip_file_tests.cpp
     tests/json_tests.cpp
+    tests/notice_log_tests.cpp
     tests/update_tests.cpp
     tests/schema_tests.cpp
     tests/ring_tests.cpp

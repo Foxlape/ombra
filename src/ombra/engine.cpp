@@ -30,6 +30,7 @@
 #include "ombra/json.h"
 #include "ombra/log.h"
 #include "ombra/mux.h"
+#include "ombra/notice_log.h"
 #include "ombra/pacer.h"
 #include "ombra/paths.h"
 #include "ombra/audio_tracks.h"
@@ -379,6 +380,15 @@ void SpawnToastProcess(const std::wstring& args, const std::vector<HANDLE>& inhe
     else CloseHandle(pi.hProcess);
 }
 
+// A Problems-row event goes into the Notifications panel's Earlier list (notice_log.h) before any
+// toast setting decides whether it shows: with Problems toasts off it is still there. Every site
+// that ends in a Problems event calls this, whatever toast it spawns or doesn't. A few ms of file
+// I/O: never on the pacer.
+void NoteIfProblem(const wchar_t* event, const NoticeParams& params = {}) {
+    if (!event || ToastRowFor(event) != ToastRow::kProblems) return;
+    RecordNotice(event, params, static_cast<int64_t>(std::time(nullptr)));
+}
+
 // kSoundOnly: a windowless toast process that plays the event's sound and exits.
 void SpawnToast(const wchar_t* event, ToastShow show = ToastShow::kPopup) {
     if (show == ToastShow::kNothing) return;
@@ -515,12 +525,21 @@ const wchar_t* SaveResultToast(const ReplaySaveResults& r) {
     return L"save_ok";
 }
 
+// A save that failed or went elsewhere, into the Earlier list (NoteIfProblem).
+void NoteSaveResult(const ReplaySaveResults& r, const std::wstring& app) {
+    NoticeParams p;
+    p.app         = app;
+    p.game        = r.game;
+    p.last_resort = LastResortOf(r.monitors);
+    NoteIfProblem(SaveResultToast(r), p);
+}
+
 // Both entry points use the same ring claims, timestamp, grouping and completion result.
 // `app`: the API app asking (its hello name), empty for the user's own save. Read as each save
 // starts: Clip saved's popup on spawns the pending toast at the press (it then says how the save
 // ended, a failure too, since it is already on screen, and plays the result's sound if its row
 // has it on); off, a problem pops up if Problems is on, and otherwise the result's row may still
-// want its sound alone.
+// want its sound alone. A problem reaches the Earlier list whatever both rows say.
 StartSaveFeedback ReplayFeedback(const Config& cfg, std::wstring app = {}) {
     return [&cfg, app = std::move(app)]() -> SaveFeedback {
         const auto [clip, problems] = ReadLiveConfig(cfg, [](const Config& c) {
@@ -528,10 +547,13 @@ StartSaveFeedback ReplayFeedback(const Config& cfg, std::wstring app = {}) {
         });
         if (clip == ToastShow::kPopup) {
             auto toast = SpawnSaveToast(app);
-            return [toast](const ReplaySaveResults& r) { if (toast) toast->Resolve(r); };
+            return [toast, app](const ReplaySaveResults& r) {
+                NoteSaveResult(r, app);
+                if (toast) toast->Resolve(r);
+            };
         }
-        if (clip == ToastShow::kNothing && problems == ToastShow::kNothing) return {};
         return [app, clip, problems](const ReplaySaveResults& r) {
+            NoteSaveResult(r, app);
             const wchar_t* event = SaveResultToast(r);
             if (!event) return;
             const ToastShow show = ToastRowFor(event) == ToastRow::kProblems ? problems : clip;
@@ -606,7 +628,9 @@ int RunExport(const Config& cfg, int argc, wchar_t** argv) {
             overlay = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(_wcstoui64(argv[i + 1], nullptr, 10)));
         }
     }
+    // The Earlier list keeps a problem even when the open overlay showed it.
     const auto toast_if_unseen = [&](const wchar_t* event) {
+        NoteIfProblem(event);
         if (!overlay || WaitForSingleObject(overlay, 0) != WAIT_OBJECT_0) return;  // open: it shows the result
         const ToastShow show = ToastShowFor(cfg, event);
         if (show == ToastShow::kNothing) return;
@@ -883,7 +907,10 @@ int RunEngine(int argc, wchar_t** argv) {
     pipe_api.clip_feedback = [](int64_t until_qpc, const std::string& app) {
         auto toast = SpawnSaveToast(WideFromUtf8(app), until_qpc);
         ClipFeedback feedback;
-        feedback.done     = [toast](const ReplaySaveResults& r) { if (toast) toast->Resolve(r); };
+        feedback.done = [toast, name = WideFromUtf8(app)](const ReplaySaveResults& r) {
+            NoteSaveResult(r, name);
+            if (toast) toast->Resolve(r);
+        };
         feedback.extended = [toast](int64_t until, const std::string& by) {
             if (toast) toast->Extend(until, WideFromUtf8(by));
         };
@@ -894,13 +921,22 @@ int RunEngine(int argc, wchar_t** argv) {
         RecordFeedback feedback;
         feedback.started = [name = WideFromUtf8(app)] { SpawnAppToast(L"record_started", name); };
         feedback.ended   = [name = WideFromUtf8(app)](const RecordingResults& r) {
-            SpawnAppToast(RecordEndToast(r), name, r.Seconds(), 0, {}, LastResortOf(r.monitors));
+            NoticeParams p;
+            p.app         = name;
+            p.seconds     = r.Seconds();
+            p.last_resort = LastResortOf(r.monitors);
+            NoteIfProblem(RecordEndToast(r), p);
+            SpawnAppToast(RecordEndToast(r), name, r.Seconds(), 0, {}, p.last_resort);
         };
         return feedback;
     };
     // The user's own recording follows its toast rows (toast_events.h), as the user's saves do.
     pipe_api.user_record_feedback = [&cfg] {
         const auto toast = [&cfg](const wchar_t* event, double seconds, const LastResort& last_resort = {}) {
+            NoticeParams p;
+            p.seconds     = seconds;
+            p.last_resort = last_resort;
+            NoteIfProblem(event, p);
             const ToastShow show = ReadLiveConfig(cfg, [event](const Config& c) { return ToastShowFor(c, event); });
             if (show == ToastShow::kPopup) SpawnAppToast(event, {}, seconds, 0, {}, last_resort);  // the mapping carries these
             else SpawnToast(event, show);
@@ -1240,6 +1276,9 @@ int RunEngine(int argc, wchar_t** argv) {
     screenshot_ctx.fallback_root = FallbackClipsDir();
     screenshot_ctx.last_resorts  = LastResortClipsDirs;
     screenshot_ctx.notify = [&cfg](const wchar_t* event, const LastResort& last_resort) {
+        NoticeParams p;
+        p.last_resort = last_resort;
+        NoteIfProblem(event, p);
         const ToastShow show = ReadLiveConfig(cfg, [event](const Config& c) { return ToastShowFor(c, event); });
         if (show == ToastShow::kPopup && !last_resort.folder.empty()) SpawnAppToast(event, {}, 0, 0, {}, last_resort);
         else SpawnToast(event, show);
@@ -1293,6 +1332,7 @@ int RunEngine(int argc, wchar_t** argv) {
     for (auto& mp : pipelines) {
         if (resident) {
             const auto problem = [&cfg](const wchar_t* event) {
+                NoteIfProblem(event);
                 SpawnToast(event, ReadLiveConfig(cfg, [](const Config& c) { return ToastShowFor(c, ToastRow::kProblems); }));
             };
             mp->supervisor->SetEncoderFallbackCallback([problem](const std::string& code) {
@@ -1698,6 +1738,10 @@ int RunEngine(int argc, wchar_t** argv) {
                 const wchar_t* event = !end.written.empty() ? L"addon_saved"
                                        : end.exit_code == 0 ? L"addon_done"
                                                             : L"addon_failed";
+                NoticeParams p;
+                p.app    = WideFromUtf8(end.name);
+                p.reason = WideFromUtf8(end.reason);
+                NoteIfProblem(event, p);
                 const ToastShow show = ReadLiveConfig(cfg, [event](const Config& c) { return ToastShowFor(c, event); });
                 if (show == ToastShow::kPopup) SpawnAppToast(event, WideFromUtf8(end.name), 0, 0, WideFromUtf8(end.reason));
                 else SpawnToast(event, show);
@@ -1898,6 +1942,7 @@ int RunEngine(int argc, wchar_t** argv) {
         const wchar_t* event = r == BookmarkResult::kAdded     ? L"bookmark_added"
                                : r == BookmarkResult::kNoFootage ? L"bookmark_nothing"
                                                                  : L"bookmark_full";
+        NoteIfProblem(event);
         const ToastShow show = ReadLiveConfig(cfg, [event](const Config& c) { return ToastShowFor(c, event); });
         if (show != ToastShow::kNothing) SpawnToast(event, show);
     }});
