@@ -74,7 +74,7 @@ public:
     bool OnKeyDown(UINT vk) override;
     void OnMouseWheel(float delta) override;
 
-    static float WidthDip() { return 384.0f; }
+    static float WidthDip() { return 320.0f; }
 
 private:
     // Hit parts, in pixels, from Layout.
