@@ -12,6 +12,7 @@
 #include "ombra/config.h"
 #include "ombra/capturebench.h"
 #include "ombra/clip.h"
+#include "ombra/conditions.h"
 #include "ombra/controller.h"
 #include "ombra/engine_pipe.h"
 #include "ombra/games.h"
@@ -245,6 +246,42 @@ TEST_CASE("engine pipe: unticking the fullscreen flag needs a program, and one n
     const JsonValue status = rig.Request("get_status");
     const JsonValue* exclusive = status.Find("exclusive_fullscreen");
     CHECK((exclusive && exclusive->type == JsonValue::Type::Null));
+}
+
+TEST_CASE("engine pipe: get_status lists no conditions while nothing records") {
+    HandlerRig rig;
+    const JsonValue status = rig.Request("get_status");
+    const JsonValue* conditions = status.Find("conditions");
+    REQUIRE((conditions && conditions->type == JsonValue::Type::Array));
+    CHECK(conditions->arr.empty());
+}
+
+TEST_CASE("conditions: frames are judged only when a clip would stutter, and say whose fault") {
+    using K = FrameCondition::Kind;
+    // Smooth: a game sending nearly every frame, nothing dropped.
+    CHECK(JudgeFrames({120, 7200, 300, 0}, 60, true).kind == K::None);
+    // Ombra dropped 1.6%: a warning; 5.6%: danger. Dropped counts against the ticks, not frames stored.
+    FrameCondition c = JudgeFrames({120, 7086, 40, 114}, 60, true);
+    CHECK(c.kind == K::FramesDropped);
+    CHECK(c.severity == ConditionSeverity::Warning);
+    CHECK(c.dropped_pct == doctest::Approx(1.583).epsilon(0.01));
+    CHECK(c.seconds == 120);
+    CHECK(JudgeFrames({120, 6800, 40, 400}, 60, true).severity == ConditionSeverity::Danger);
+    // Ombra's own drops count whatever the source.
+    CHECK(JudgeFrames({120, 6800, 40, 400}, 60, false).kind == K::FramesDropped);
+    // The game sent 47 of 60: the game's doing; a display or window repeats when still, so nothing.
+    c = JudgeFrames({120, 7200, 1560, 0}, 60, true);
+    CHECK(c.kind == K::SourceFps);
+    CHECK(c.severity == ConditionSeverity::Warning);
+    CHECK(c.sent_fps == doctest::Approx(47));
+    CHECK(c.fps == 60);
+    CHECK(c.dropped_pct == 0);
+    CHECK(JudgeFrames({120, 7200, 1560, 0}, 60, false).kind == K::None);
+    CHECK(JudgeFrames({120, 7200, 1560, 0}, 0, true).kind == K::None);
+    // Drops win over a slow game: one condition per stutter. Too little footage says nothing.
+    CHECK(JudgeFrames({120, 6800, 3000, 400}, 60, true).kind == K::FramesDropped);
+    CHECK(JudgeFrames({5, 300, 0, 100}, 60, true).kind == K::None);
+    CHECK(JudgeFrames({120, 0, 0, 0}, 60, true).kind == K::None);
 }
 
 TEST_CASE("engine pipe api: status answers, internal commands don't exist there") {

@@ -349,7 +349,8 @@ private:
     // thread when the panel opens, and again while it stays open when the file changes.
     IconButtonControl bell_btn_;
     void DrawBellBadge();
-    std::vector<NowItem> NowItems() const;
+    const std::vector<NowItem>& NowItems() const { return now_items_; }
+    std::vector<NowItem> now_items_;  // the last status's conditions; none while the engine is away
     void OpenNotifications();
     NotificationsPanel* OpenNotificationsPanel() const;  // the active popup, when it is the panel
     void LoadNotices();         // reads the file on a worker, then fills the open panel

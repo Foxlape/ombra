@@ -701,6 +701,8 @@ void OverlayHost::RefreshStatusNow() {
             rec_pills_.SetEntries({});  // no engine, no recordings to stop
             pill_elapsed_.clear();
             if (home_screen_) home_screen_->MarkEngineUnavailable();
+            now_items_.clear();
+            RefreshNoticesIfChanged();
         }
         RequestRepaint();
         if (status_again_) RefreshStatusNow();
@@ -714,6 +716,8 @@ void OverlayHost::OnEngineEvent(EngineEvent e) {
         rec_pills_.SetEntries({});
         pill_elapsed_.clear();
         if (home_screen_) home_screen_->MarkEngineUnavailable();
+        now_items_.clear();
+        RefreshNoticesIfChanged();
         RequestRepaint();
         return;
     }
@@ -763,6 +767,7 @@ void OverlayHost::ApplyStatus(const ombra::JsonValue& status, uint64_t sent_ms) 
     pill_elapsed_ = std::move(elapsed);
     rec_pills_.SetEntries(std::move(entries));
     RefreshPillTimes();
+    now_items_ = NowItemsFromStatus(status);
     RefreshNoticesIfChanged();
 }
 
@@ -828,8 +833,14 @@ void OverlayHost::SwitchScreen(ActiveScreen screen) {
         status_req.Set("type", ombra::JsonValue::MakeStr("get_status"));
         RequestAsync(std::move(status_req), 3000, [this, gen](std::optional<ombra::JsonValue> resp) {
             if (gen != home_refresh_generation_ || !home_screen_) return;
-            if (resp) home_screen_->UpdateState(&*resp, nullptr);
-            else home_screen_->MarkEngineUnavailable();
+            if (resp) {
+                home_screen_->UpdateState(&*resp, nullptr);
+                now_items_ = NowItemsFromStatus(*resp);
+            } else {
+                home_screen_->MarkEngineUnavailable();
+                now_items_.clear();
+            }
+            RefreshNoticesIfChanged();
             RequestRepaint();
         });
     }
@@ -943,25 +954,13 @@ void OverlayHost::ReapClosedPopup() {
 
 // --- Notifications panel ----------------------------------------------------------------------
 
-std::vector<NowItem> OverlayHost::NowItems() const {
-    std::vector<NowItem> items;
-    // Home's frame notice: what a save would hold now.
-    if (home_screen_ && !home_screen_->FrameNoticeText().empty()) {
-        NowItem item;
-        item.title = home_screen_->FrameNoticeText();
-        item.tone = home_screen_->FrameNoticeTone() == 2 ? ToastCard::Tone::Danger : ToastCard::Tone::Warning;
-        items.push_back(std::move(item));
-    }
-    return items;
-}
-
 NotificationsPanel* OverlayHost::OpenNotificationsPanel() const {
     if (!active_popup_ || !active_popup_->visible || active_popup_->Closed()) return nullptr;
     return dynamic_cast<NotificationsPanel*>(active_popup_.get());
 }
 
 void OverlayHost::DrawBellBadge() {
-    const std::vector<NowItem> items = NowItems();
+    const std::vector<NowItem>& items = NowItems();
     if (items.empty()) return;
     const bool danger = std::any_of(items.begin(), items.end(),
                                     [](const NowItem& i) { return i.tone == ToastCard::Tone::Danger; });

@@ -10,6 +10,7 @@
 #include "ombra/capture.h"
 #include "ombra/capturebench.h"
 #include "ombra/clip.h"
+#include "ombra/conditions.h"
 #include "ombra/config.h"
 #include "ombra/crash.h"
 #include "ombra/crash_upload.h"
@@ -1312,16 +1313,44 @@ JsonValue PipeRequest::OnApiExit() {
 }
 
 // The frames a save would hold now (the last buffer.seconds): how many the source repeated and how
-// many the pacer dropped. Null while the ring holds nothing.
-static JsonValue FrameHealthJson(const Ring& ring, double buffer_seconds) {
+// many the pacer dropped. Zero frames while the ring holds nothing.
+static FrameCounts CountFrames(const Ring& ring, double buffer_seconds) {
     const int64_t     freq = QpcFrequency();
     const FrameHealth h = ring.GetFrameHealth(QpcNow() - static_cast<int64_t>(buffer_seconds * static_cast<double>(freq)));
-    if (h.frames == 0) return JsonValue{};
+    FrameCounts c;
+    if (h.frames == 0) return c;
+    c.seconds  = std::round(static_cast<double>(h.last_qpc - h.first_qpc) / static_cast<double>(freq) * 10) / 10;
+    c.frames   = static_cast<double>(h.frames);
+    c.repeated = static_cast<double>(h.repeated);
+    c.dropped  = static_cast<double>(h.dropped);
+    return c;
+}
+
+// Null while the ring holds nothing.
+static JsonValue FrameHealthJson(const FrameCounts& c) {
+    if (c.frames <= 0) return JsonValue{};
     JsonValue o = JsonValue::MakeObject();
-    o.Set("seconds", JsonValue::MakeNum(std::round(static_cast<double>(h.last_qpc - h.first_qpc) / static_cast<double>(freq) * 10) / 10));
-    o.Set("frames", JsonValue::MakeNum(static_cast<double>(h.frames)));
-    o.Set("repeated", JsonValue::MakeNum(static_cast<double>(h.repeated)));
-    o.Set("dropped", JsonValue::MakeNum(static_cast<double>(h.dropped)));
+    o.Set("seconds", JsonValue::MakeNum(c.seconds));
+    o.Set("frames", JsonValue::MakeNum(c.frames));
+    o.Set("repeated", JsonValue::MakeNum(c.repeated));
+    o.Set("dropped", JsonValue::MakeNum(c.dropped));
+    return o;
+}
+
+// get_status.conditions' entry for `c`, null for None. Numbers unrounded: a client rounds to show
+// them, and "dropped none" needs an exact 0.
+static JsonValue FrameConditionJson(const FrameCondition& c) {
+    if (c.kind == FrameCondition::Kind::None) return JsonValue{};
+    const bool dropped = c.kind == FrameCondition::Kind::FramesDropped;
+    JsonValue o = JsonValue::MakeObject();
+    o.Set("kind", JsonValue::MakeStr(dropped ? "frames_dropped" : "source_fps"));
+    o.Set("severity", JsonValue::MakeStr(c.severity == ConditionSeverity::Danger ? "danger" : "warning"));
+    o.Set("seconds", JsonValue::MakeNum(c.seconds));
+    o.Set("dropped_pct", JsonValue::MakeNum(c.dropped_pct));
+    if (!dropped) {
+        o.Set("sent_fps", JsonValue::MakeNum(c.sent_fps));
+        o.Set("fps", JsonValue::MakeNum(c.fps));
+    }
     return o;
 }
 
@@ -1406,7 +1435,19 @@ JsonValue PipeRequest::OnGetStatus() {
         fill_pct = r->Capacity() > 0 ? (live_bytes / r->Capacity()) * 100.0 : 0.0;
     }
     resp.Set("buffer_fill_pct", JsonValue::MakeNum(fill_pct));
-    if (Ring* r = supervisor.GetRing()) resp.Set("frames", FrameHealthJson(*r, cfg.buffer_seconds));
+    // What hurts clips now (conditions.h). Frames only while recording: a disarmed ring still
+    // holds the last game's footage. Not of a game in exclusive fullscreen, which isn't in the picture.
+    JsonValue conditions = JsonValue::MakeArray();
+    if (Ring* r = supervisor.GetRing()) {
+        const FrameCounts counts = CountFrames(*r, cfg.buffer_seconds);
+        resp.Set("frames", FrameHealthJson(counts));
+        if (supervisor.Armed() && !controller.CurrentExclusiveGame()) {
+            const bool judge_source = cfg.capture_target == "game" && !game.empty();
+            JsonValue c = FrameConditionJson(JudgeFrames(counts, save_ctx.fps.load(), judge_source));
+            if (c.type == JsonValue::Type::Object) conditions.arr.push_back(std::move(c));
+        }
+    }
+    resp.Set("conditions", std::move(conditions));
     // Real measured bytes, not the bitrate*seconds estimate preview_config computes -- Settings
     // prefers this once the engine is actually buffering.
     resp.Set("buffer_live_bytes", JsonValue::MakeNum(live_bytes));
@@ -1504,7 +1545,7 @@ JsonValue PipeRequest::OnGetStatus() {
             }
             entry.Set("buffer_fill_pct", JsonValue::MakeNum(pipeline_fill_pct));
             entry.Set("buffer_live_bytes", JsonValue::MakeNum(pipeline_live_bytes));
-            entry.Set("frames", FrameHealthJson(mp->ring, cfg.buffer_seconds));
+            entry.Set("frames", FrameHealthJson(CountFrames(mp->ring, cfg.buffer_seconds)));
             pipelines_json.arr.push_back(std::move(entry));
         }
         resp.Set("pipelines", std::move(pipelines_json));

@@ -6466,52 +6466,50 @@ TEST_CASE("ui: a sent record's preview keeps the first lines and never splits a 
     CHECK(cut);
 }
 
-TEST_CASE("ui: Home's frame notice speaks only when a clip would stutter, and says whose fault") {
-    int tone = -1;
-    // Smooth: a game sending nearly every frame, nothing dropped.
-    CHECK(FrameNotice({120, 7200, 300, 0, 60, L"game"}, &tone).empty());
-    CHECK(tone == 0);
-    // Ombra dropped 1.6%: a warning; 5.6%: an error. Dropped counts against the ticks, not frames stored.
-    CHECK(FrameNotice({120, 7086, 40, 114, 60, L"game"}, &tone) == L"Last 2 min: Ombra dropped 2% of frames, so clips may stutter");
-    CHECK(tone == 1);
-    FrameNotice({120, 6800, 40, 400, 60, L"game"}, &tone);
-    CHECK(tone == 2);
-    // The game sent 47 of 60: the game's doing; on a display a still desktop repeats, so nothing.
-    CHECK(FrameNotice({120, 7200, 1560, 0, 60, L"game"}, &tone) == L"Last 2 min: the game sent 47 of 60 fps; Ombra dropped none");
-    CHECK(tone == 1);
-    CHECK(FrameNotice({120, 7200, 1560, 0, 60, L""}, &tone).empty());
-    CHECK(FrameNotice({45, 2700, 900, 0, 60, L"game"}, &tone) == L"Last 45 s: the game sent 40 of 60 fps; Ombra dropped none");
-    // Dropped beats game-limited; too little footage says nothing.
-    CHECK(FrameNotice({120, 6800, 3000, 400, 60, L"game"}, &tone).find(L"Ombra dropped 6%") != std::wstring::npos);
-    CHECK(FrameNotice({5, 300, 0, 100, 60, L"game"}, &tone).empty());
-}
+TEST_CASE("ui: Now words the engine's frame conditions, in their tone") {
+    const auto status_with = [](std::vector<JsonValue> list) {
+        JsonValue conditions = JsonValue::MakeArray();
+        conditions.arr = std::move(list);
+        JsonValue status = JsonValue::MakeObject();
+        status.Set("conditions", std::move(conditions));
+        return status;
+    };
+    const auto condition = [](const char* kind, const char* severity, double seconds, double dropped_pct) {
+        JsonValue c = JsonValue::MakeObject();
+        c.Set("kind", JsonValue::MakeStr(kind));
+        c.Set("severity", JsonValue::MakeStr(severity));
+        c.Set("seconds", JsonValue::MakeNum(seconds));
+        c.Set("dropped_pct", JsonValue::MakeNum(dropped_pct));
+        return c;
+    };
+    CHECK(NowItemsFromStatus(JsonValue::MakeObject()).empty());  // an older engine
+    CHECK(NowItemsFromStatus(status_with({})).empty());
 
-TEST_CASE("ui: Home's frame notice blames only a game; a still window repeats frames harmlessly") {
-    FakeScreenHost host;
-    HomeScreen screen(&host);
-    JsonValue frames = JsonValue::MakeObject();
-    frames.Set("seconds", JsonValue::MakeNum(25));
-    frames.Set("frames", JsonValue::MakeNum(3000));
-    frames.Set("repeated", JsonValue::MakeNum(2999));
-    frames.Set("dropped", JsonValue::MakeNum(0));
-    JsonValue status = JsonValue::MakeObject();
-    status.Set("enabled", JsonValue::MakeBool(true));
-    status.Set("armed", JsonValue::MakeBool(true));
-    status.Set("fps", JsonValue::MakeNum(120));
-    status.Set("target", JsonValue::MakeStr("window"));
-    status.Set("frames", frames);
-    screen.UpdateState(&status, nullptr);
-    CHECK(screen.FrameNoticeForTest().empty());
-    status.Set("target", JsonValue::MakeStr("game"));
-    status.Set("current_game", JsonValue::MakeStr("Deadlock"));
-    screen.UpdateState(&status, nullptr);
-    CHECK(screen.FrameNoticeForTest() == L"Last 25 s: the game sent 0 of 120 fps; Ombra dropped none");
-    // Ombra's own drops warn whatever the target.
-    frames.Set("dropped", JsonValue::MakeNum(300));
-    status.Set("target", JsonValue::MakeStr("window"));
-    status.Set("frames", std::move(frames));
-    screen.UpdateState(&status, nullptr);
-    CHECK(screen.FrameNoticeForTest().find(L"Ombra dropped 9%") != std::wstring::npos);
+    auto items = NowItemsFromStatus(status_with({condition("frames_dropped", "warning", 120, 1.583)}));
+    REQUIRE(items.size() == 1);
+    CHECK(items[0].title == L"Last 2 min: Ombra dropped 2% of frames, so clips may stutter");
+    CHECK(items[0].tone == ToastCard::Tone::Warning);
+    items = NowItemsFromStatus(status_with({condition("frames_dropped", "danger", 25, 9.1)}));
+    REQUIRE(items.size() == 1);
+    CHECK(items[0].title == L"Last 25 s: Ombra dropped 9% of frames, so clips may stutter");
+    CHECK(items[0].tone == ToastCard::Tone::Danger);
+
+    JsonValue slow = condition("source_fps", "warning", 120, 0);
+    slow.Set("sent_fps", JsonValue::MakeNum(47.0));
+    slow.Set("fps", JsonValue::MakeNum(60));
+    items = NowItemsFromStatus(status_with({slow}));
+    REQUIRE(items.size() == 1);
+    CHECK(items[0].title == L"Last 2 min: the game sent 47 of 60 fps; Ombra dropped none");
+    // A few drops under the warning's 1% aren't "none".
+    slow.Set("dropped_pct", JsonValue::MakeNum(0.4));
+    slow.Set("seconds", JsonValue::MakeNum(45));
+    items = NowItemsFromStatus(status_with({slow}));
+    REQUIRE(items.size() == 1);
+    CHECK(items[0].title == L"Last 45 s: the game sent 47 of 60 fps");
+
+    // A kind from a newer engine is left out, not shown blank.
+    items = NowItemsFromStatus(status_with({condition("something_new", "danger", 60, 0), slow}));
+    CHECK(items.size() == 1);
 }
 
 TEST_CASE("ui: Add-ons stage settings as a per-add-on diff and switches as addon_set_enabled on Save") {

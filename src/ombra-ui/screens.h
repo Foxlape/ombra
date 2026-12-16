@@ -91,17 +91,6 @@ ExclusiveView ParseExclusiveView(const ombra::JsonValue& status);
 // The card's status line, and whether it reports a failure. `now_unix` for "checked 2 hours ago".
 std::wstring UpdateStatusLine(const UpdateView& u, bool auto_install, int64_t now_unix, bool* is_error);
 
-// Home's frame notice, from get_status.frames (what a save would hold now). Empty when the clip
-// would be smooth: shown only when Ombra dropped frames, or when the recorded game sent fewer new
-// frames than the output rate. `source` names it ("game"); empty for a display or a window, where a
-// still screen repeats frames as a matter of course. `tone`: 1 warning, 2 danger.
-struct FrameNoticeInput {
-    double seconds = 0, frames = 0, repeated = 0, dropped = 0;
-    double fps = 0;              // get_status.fps, the output rate
-    std::wstring source;
-};
-std::wstring FrameNotice(const FrameNoticeInput& in, int* tone);
-
 // The Settings rail's pages, in order of use; Settings opens on the first.
 // Tests, snapshots, deep links and the driver name a page
 // by this (or SettingsRailByName), never by its number. Names, icons, sub-tabs: kSettingsPages.
@@ -406,10 +395,6 @@ public:
     const D2D1_RECT_F& OpenRecordingsCardBoundsForTest() const { return clips_card_.bounds; }
     const D2D1_RECT_F& StatsBoundsForTest() const { return stats_bounds_; }
     const D2D1_RECT_F& HintBarBoundsForTest() const { return hint_bounds_; }
-    const std::wstring& FrameNoticeForTest() const { return notice_text_; }
-    // The frame notice and its tone (1 warning, 2 danger), for the Notifications panel's Now.
-    const std::wstring& FrameNoticeText() const { return notice_text_; }
-    int FrameNoticeTone() const { return notice_tone_; }
     // --drive and tests: Home as if update_status said `v` (the engine is never asked or told).
     void SeedUpdateForSnapshot(UpdateView v);
     const UpdateView& UpdateForTest() const { return update_; }
@@ -449,12 +434,6 @@ private:
     std::wstring active_text_;
     uint64_t     set_armed_generation_ = 0;
     std::wstring live_stats_str_;
-    // FrameNotice: on its own plate under the hint's, so the hint plate never resizes for it.
-    std::wstring notice_text_;
-    int          notice_tone_ = 0;
-    float        NoticeHeight(float s) const;  // the gap and plate, 0 without a notice
-    float        NoticeWidth(float s) const;   // the plate's own width, before matching the hint's
-
     // A newer release (HomeUpdateOffer): a plate under the others, whose buttons open the notes
     // since this copy (OpenWhatsNew), where it is installed or downloaded. update_status is asked
     // with get_status, at most every 30 s (every 2 s while the engine checks or downloads).

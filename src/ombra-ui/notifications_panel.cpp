@@ -2,10 +2,13 @@
 
 #include "ombra-ui/toast_window.h"
 #include "ombra-ui/ui/paint.h"
+#include "ombra/brand.h"
 #include "ombra/i18n.h"
 #include "ombra/paths.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cwchar>
 #include <cwctype>
 
 namespace ombra_ui {
@@ -46,7 +49,54 @@ float TextWidth(const Theme& t, const std::wstring& str, TypeRole role, float s)
     return t.MeasureText(t.Font(role), str).width;
 }
 
+// A frame condition (frames_dropped, source_fps) as one line, empty for another kind.
+std::wstring FrameConditionText(const ombra::JsonValue& c) {
+    const auto num = [&c](const char* key) {
+        const auto* v = c.Find(key);
+        return v && v->type == ombra::JsonValue::Type::Number ? v->num : 0.0;
+    };
+    const auto str = [&c](const char* key) {
+        const auto* v = c.Find(key);
+        return v && v->type == ombra::JsonValue::Type::String ? v->str : std::string();
+    };
+    const auto text = [](double v) {
+        wchar_t b[32];
+        swprintf(b, std::size(b), L"%.0f", v);
+        return std::wstring(b);
+    };
+    const double seconds = num("seconds");
+    const std::wstring span = seconds >= 90 ? ombra::TrF(L"Last {0} min", {text(std::round(seconds / 60))})
+                                            : ombra::TrF(L"Last {0} s", {text(seconds)});
+    const std::string kind = str("kind");
+    if (kind == "frames_dropped")
+        return ombra::TrF(L"{0}: " OMBRA_PRODUCT_NAME " dropped {1}% of frames, so clips may stutter",
+                          {span, text(num("dropped_pct"))});
+    if (kind != "source_fps") return {};
+    // The engine judges a source only when it is a game: a still window or display repeats frames
+    // as a matter of course, and its clip doesn't stutter.
+    const std::wstring game = ombra::TrC(L"frame notice: the {1}", L"game");
+    return ombra::TrF(num("dropped_pct") == 0 ? L"{0}: the {1} sent {2} of {3} fps; " OMBRA_PRODUCT_NAME " dropped none"
+                                              : L"{0}: the {1} sent {2} of {3} fps",
+                      {span, game, text(num("sent_fps")), text(num("fps"))});
+}
+
 }  // namespace
+
+std::vector<NowItem> NowItemsFromStatus(const ombra::JsonValue& status) {
+    std::vector<NowItem> items;
+    const auto* list = status.Find("conditions");
+    if (!list || list->type != ombra::JsonValue::Type::Array) return items;
+    for (const auto& c : list->arr) {
+        NowItem item;
+        item.title = FrameConditionText(c);
+        if (item.title.empty()) continue;
+        const auto* sev = c.Find("severity");
+        item.tone = sev && sev->type == ombra::JsonValue::Type::String && sev->str == "danger" ? ToastCard::Tone::Danger
+                                                                                               : ToastCard::Tone::Warning;
+        items.push_back(std::move(item));
+    }
+    return items;
+}
 
 std::wstring NoticeActionLabel(NoticeAction a) {
     switch (a) {

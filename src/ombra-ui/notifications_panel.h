@@ -8,6 +8,7 @@
 #pragma once
 
 #include "ombra-ui/ui/containers.h"
+#include "ombra/json.h"
 #include "ombra/notice_log.h"
 
 #include <cstdint>
@@ -32,6 +33,10 @@ struct EarlierItem {
     NoticeAction    action = NoticeAction::None;
     std::wstring    folder;  // OpenFolder's
 };
+
+// Now's items for a get_status reply: its `conditions`, worded here (the engine sends kinds and
+// numbers, conditions.h). A kind this build doesn't know is left out.
+std::vector<NowItem> NowItemsFromStatus(const ombra::JsonValue& status);
 
 // The row for `n` as its toast words it, its time as `when` ("14:02", "Yesterday 21:17"). False
 // for an event this build doesn't know (an entry from a newer version).

@@ -91,6 +91,7 @@
 #include "ombra-ui/ui/motion.h"
 
 #include "ombra/clip_file.h"
+#include "ombra/conditions.h"
 #include "ombra/crash.h"
 #include "ombra/json.h"
 #include "ombra/notice_log.h"
@@ -891,6 +892,22 @@ private:
             f.Set("repeated", JsonValue::MakeNum(v[2]));
             f.Set("dropped", JsonValue::MakeNum(v[3]));
             status.Set("frames", std::move(f));
+            // As the engine judges them (engine_pipe.cpp): only while recording, the source only a game's.
+            const bool armed = state.empty() || state == "on";
+            const ombra::FrameCondition c = ombra::JudgeFrames({v[0], v[1], v[2], v[3]}, 60, kind == "game");
+            if (armed && c.kind != ombra::FrameCondition::Kind::None) {
+                const bool dropped = c.kind == ombra::FrameCondition::Kind::FramesDropped;
+                JsonValue e = JsonValue::MakeObject();
+                e.Set("kind", JsonValue::MakeStr(dropped ? "frames_dropped" : "source_fps"));
+                e.Set("severity", JsonValue::MakeStr(c.severity == ombra::ConditionSeverity::Danger ? "danger" : "warning"));
+                e.Set("seconds", JsonValue::MakeNum(c.seconds));
+                e.Set("dropped_pct", JsonValue::MakeNum(c.dropped_pct));
+                e.Set("sent_fps", JsonValue::MakeNum(c.sent_fps));
+                e.Set("fps", JsonValue::MakeNum(c.fps));
+                JsonValue list = JsonValue::MakeArray();
+                list.arr.push_back(std::move(e));
+                status.Set("conditions", std::move(list));
+            }
         }
         JsonValue cfg = JsonValue::MakeObject();
         cfg.Set("buffer.seconds", JsonValue::MakeNum(seconds.empty() ? 120 : (std::max)(1, std::atoi(seconds.c_str()))));
@@ -907,6 +924,7 @@ private:
         config.Set("config", std::move(cfg));
         host_.SwitchScreen(ActiveScreen::Home);
         home->UpdateState(&status, &config);
+        if (status.Find("conditions")) host_.ApplyStatusForTest(status);  // the bell's Now
         Settle();
     }
 
