@@ -89,11 +89,15 @@ public:
     const std::string& FaultReason() const override { return fault_reason_; }
     std::string        FaultCode() const override { return fault_code_; }
     std::optional<SizeRange> SizeLimits() const override { return size_limits_; }
+    PresetChange       SetPreset(const std::string& preset) override;
     void               Close() override;
 
     ~NvencEncoder() override { Close(); }
 
 private:
+    NVENCSTATUS BuildInit(const std::string& preset);
+    NVENCSTATUS ReadSequenceParams(std::vector<uint8_t>& out);
+
     [[noreturn]] void DieNv(const char* what, NVENCSTATUS s);
     // Non-fatal counterpart to DieNv, for the runtime-reachable calls in EncodeSlot/UnlockLast.
     void ReportFault(const char* what, NVENCSTATUS s);
@@ -108,6 +112,12 @@ private:
     VideoCodec                         codec_  = VideoCodec::H264;
     std::optional<SizeRange>           size_limits_;  // the codec's NV_ENC_CAPS_*_MIN/MAX, read in Open
     std::vector<uint8_t>               sequence_params_;
+    // What Open() was given, for BuildInit on a reconfigure.
+    GUID                               codec_guid_{};
+    uint32_t                           width_ = 0, height_ = 0, fps_ = 0, keyframe_sec_ = 0, bitrate_kbps_ = 0;
+    EncoderOptions                     options_;
+    NV_ENC_CONFIG                      cfg_{};
+    NV_ENC_INITIALIZE_PARAMS           init_{};
 
     std::atomic<bool> faulted_{false};
     std::string       fault_reason_;
@@ -215,10 +225,11 @@ bool NvencEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t f
         codec_ = VideoCodec::H264;
     }
 #endif
-    const bool av1  = codec_ == VideoCodec::AV1;
     const bool hevc = codec_ == VideoCodec::HEVC;
 #if OMBRA_NVENC_HAS_AV1
-    const GUID codec_guid = av1 ? NV_ENC_CODEC_AV1_GUID : hevc ? NV_ENC_CODEC_HEVC_GUID : NV_ENC_CODEC_H264_GUID;
+    const GUID codec_guid = codec_ == VideoCodec::AV1 ? NV_ENC_CODEC_AV1_GUID
+                          : hevc                      ? NV_ENC_CODEC_HEVC_GUID
+                                                      : NV_ENC_CODEC_H264_GUID;
 #else
     const GUID codec_guid = hevc ? NV_ENC_CODEC_HEVC_GUID : NV_ENC_CODEC_H264_GUID;
 #endif
@@ -249,17 +260,70 @@ bool NvencEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t f
         }
     }
 
+    codec_guid_   = codec_guid;
+    width_        = w;
+    height_       = h;
+    fps_          = fps;
+    keyframe_sec_ = keyframe_sec;
+    bitrate_kbps_ = bitrate_kbps;
+    options_      = options;
+    if (const NVENCSTATUS s = BuildInit(options.preset); s != NV_ENC_SUCCESS) {
+        // BuildInit's one NVENC call, spelled as it was before BuildInit existed: the fault code is an
+        // existing error report's.
+        static constexpr const char* kCall =
+            "fn_.nvEncGetEncodePresetConfigEx(enc_, codec_guid, preset_guid, NV_ENC_TUNING_INFO_HIGH_QUALITY, &preset)";
+        if (!nonfatal_open_) DieNv(kCall, s);
+        ReportFault(kCall, s);
+        return false;
+    }
+    OMBRA_NVC_OPEN(fn_.nvEncInitializeEncoder(enc_, &init_));
+
+    NV_ENC_CREATE_BITSTREAM_BUFFER cb{};
+    cb.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+    OMBRA_NVC_OPEN(fn_.nvEncCreateBitstreamBuffer(enc_, &cb));
+    bs_ = cb.bitstreamBuffer;
+
+    OMBRA_NVC_OPEN(ReadSequenceParams(sequence_params_));
+    return true;
+}
+
+NVENCSTATUS NvencEncoder::ReadSequenceParams(std::vector<uint8_t>& out) {
+    out.resize(1024);
+    NV_ENC_SEQUENCE_PARAM_PAYLOAD seq{};
+    seq.version              = NV_ENC_SEQUENCE_PARAM_PAYLOAD_VER;
+    seq.inBufferSize         = static_cast<uint32_t>(out.size());
+    seq.spsppsBuffer         = out.data();
+    uint32_t out_size        = 0;
+    seq.outSPSPPSPayloadSize = &out_size;
+    const NVENCSTATUS s      = fn_.nvEncGetSequenceParams(enc_, &seq);
+    out.resize(s == NV_ENC_SUCCESS ? out_size : 0);
+    return s;
+}
+
+// Fills cfg_ and init_ for `preset` from what Open() was given. Open() and SetPreset() share it, so
+// a reconfigure carries every override Open() makes (no B-frames, no lookahead, VUI), not the new
+// preset's own defaults.
+NVENCSTATUS NvencEncoder::BuildInit(const std::string& preset_name) {
+    const bool av1  = codec_ == VideoCodec::AV1;
+    const bool hevc = codec_ == VideoCodec::HEVC;
+    const uint32_t fps = fps_, bitrate_kbps = bitrate_kbps_;
+    const EncoderOptions& options = options_;
+
     // Preset config first, then override only what we care about: the preset knows more about
     // this silicon than we do.
-    GUID                 preset_guid = PresetGuidFromStr(options.preset);
+    const GUID           preset_guid = PresetGuidFromStr(preset_name);
     NV_ENC_PRESET_CONFIG preset{};
     preset.version           = NV_ENC_PRESET_CONFIG_VER;
     preset.presetCfg.version = NV_ENC_CONFIG_VER;
-    OMBRA_NVC_OPEN(fn_.nvEncGetEncodePresetConfigEx(enc_, codec_guid, preset_guid, NV_ENC_TUNING_INFO_HIGH_QUALITY, &preset));
+    if (const NVENCSTATUS s = fn_.nvEncGetEncodePresetConfigEx(enc_, codec_guid_, preset_guid,
+                                                                NV_ENC_TUNING_INFO_HIGH_QUALITY, &preset);
+        s != NV_ENC_SUCCESS)
+        return s;
 
-    NV_ENC_CONFIG cfg = preset.presetCfg;
+    cfg_              = preset.presetCfg;
+    NV_ENC_CONFIG& cfg = cfg_;
     cfg.version       = NV_ENC_CONFIG_VER;
-    cfg.gopLength     = fps * keyframe_sec;
+    cfg.gopLength     = fps * keyframe_sec_;
     // One frame in, one frame out (the pacer pairs each AU with its tick): no B-frames, no
     // lookahead. Either makes nvEncEncodePicture return NV_ENC_ERR_NEED_MORE_INPUT.
     cfg.frameIntervalP           = 1;
@@ -340,39 +404,72 @@ bool NvencEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t f
         vui.colourMatrix                 = Bt709<decltype(vui.colourMatrix)>();
     }
 
-    NV_ENC_INITIALIZE_PARAMS init{};
+    NV_ENC_INITIALIZE_PARAMS& init = init_;
+    init                   = NV_ENC_INITIALIZE_PARAMS{};
     init.version           = NV_ENC_INITIALIZE_PARAMS_VER;
-    init.encodeGUID        = codec_guid;
+    init.encodeGUID        = codec_guid_;
     init.presetGUID        = preset_guid;
     init.tuningInfo        = NV_ENC_TUNING_INFO_HIGH_QUALITY;
-    init.encodeWidth       = w;
-    init.encodeHeight      = h;
-    init.darWidth          = w;
-    init.darHeight         = h;
-    init.maxEncodeWidth    = w;
-    init.maxEncodeHeight   = h;
+    init.encodeWidth       = width_;
+    init.encodeHeight      = height_;
+    init.darWidth          = width_;
+    init.darHeight         = height_;
+    init.maxEncodeWidth    = width_;
+    init.maxEncodeHeight   = height_;
     init.frameRateNum      = fps;
     init.frameRateDen      = 1;
     init.enablePTD         = 1;
     init.enableEncodeAsync = 0;  // synchronous
-    init.encodeConfig      = &cfg;
-    OMBRA_NVC_OPEN(fn_.nvEncInitializeEncoder(enc_, &init));
+    init.encodeConfig      = &cfg_;
+    return NV_ENC_SUCCESS;
+}
 
-    NV_ENC_CREATE_BITSTREAM_BUFFER cb{};
-    cb.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
-    OMBRA_NVC_OPEN(fn_.nvEncCreateBitstreamBuffer(enc_, &cb));
-    bs_ = cb.bitstreamBuffer;
-
-    sequence_params_.resize(1024);
-    NV_ENC_SEQUENCE_PARAM_PAYLOAD seq{};
-    seq.version              = NV_ENC_SEQUENCE_PARAM_PAYLOAD_VER;
-    seq.inBufferSize         = static_cast<uint32_t>(sequence_params_.size());
-    seq.spsppsBuffer         = sequence_params_.data();
-    uint32_t out_size        = 0;
-    seq.outSPSPPSPayloadSize = &out_size;
-    OMBRA_NVC_OPEN(fn_.nvEncGetSequenceParams(enc_, &seq));
-    sequence_params_.resize(out_size);
-    return true;
+// nvEncReconfigureEncoder keeps the GOP: no IDR, the next frame is a P frame. That is only safe while
+// the stream headers stay the same, since the new ones would arrive in-band only at the next IDR.
+// Measured at 1080p60 on a game clip, p4 to each of p1-p7 mid-GOP: 0.1-0.6 ms a call; H.264 and AV1
+// keep their headers and decode clean; HEVC's presets differ in reference count
+// (num_ref_idx_l0_default_active, short-term RPS), and the frames up to the next IDR decode wrong.
+// So a change that alters the headers is undone and reported unsupported. Not logged: this runs on
+// the pacer thread, and the caller logs the result.
+IVideoEncoder::PresetChange NvencEncoder::SetPreset(const std::string& preset) {
+    if (!enc_ || faulted_.load(std::memory_order_acquire)) return PresetChange::kFailed;
+    if (preset == options_.preset) return PresetChange::kApplied;
+    // The running session's config, restored by value: rebuilding it could itself fail.
+    const NV_ENC_CONFIG            old_cfg  = cfg_;
+    const NV_ENC_INITIALIZE_PARAMS old_init = init_;
+    const auto restore = [&] {
+        cfg_               = old_cfg;
+        init_              = old_init;
+        init_.encodeConfig = &cfg_;
+    };
+    const auto reconfigure = [&] {
+        NV_ENC_RECONFIGURE_PARAMS re{};
+        re.version            = NV_ENC_RECONFIGURE_PARAMS_VER;
+        re.reInitEncodeParams = init_;
+        return fn_.nvEncReconfigureEncoder(enc_, &re);
+    };
+    if (BuildInit(preset) != NV_ENC_SUCCESS || reconfigure() != NV_ENC_SUCCESS) {
+        restore();  // a failed call leaves the session as it was
+        return PresetChange::kFailed;
+    }
+    std::vector<uint8_t> params;
+    if (ReadSequenceParams(params) == NV_ENC_SUCCESS && params == sequence_params_) {
+        options_.preset = preset;
+        return PresetChange::kApplied;
+    }
+    // New headers: undo before any frame is encoded with them. An undo that doesn't restore them
+    // leaves a stream the ring can't describe, so the encoder faults and the supervisor rebuilds it.
+    restore();
+    const NVENCSTATUS s = reconfigure();
+    if (s != NV_ENC_SUCCESS) {
+        ReportFault("nvEncReconfigureEncoder undoing a preset change", s);
+        return PresetChange::kFailed;
+    }
+    if (ReadSequenceParams(params) != NV_ENC_SUCCESS || params != sequence_params_) {
+        ReportFault("stream headers changed after undoing a preset change", NV_ENC_ERR_GENERIC);
+        return PresetChange::kFailed;
+    }
+    return PresetChange::kUnsupported;
 }
 
 bool NvencEncoder::RegisterSlot(ID3D11Texture2D* tex, uint32_t w, uint32_t h) {

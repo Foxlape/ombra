@@ -119,7 +119,32 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> frame(static_cast<size_t>(w) * h * 4);
     uint64_t             n = 0, bytes = 0;
     double               encode_ms = 0;
+    // OMBRA_ENCBENCH_SWITCH=PRESET:FRAME changes the preset on the open encoder before that frame
+    // (IVideoEncoder::SetPreset) and reports how long it took and whether the headers changed.
+    std::string switch_preset;
+    uint64_t    switch_at = 0;
+    double      before_ms = 0;
+    if (char sw[64]; GetEnvironmentVariableA("OMBRA_ENCBENCH_SWITCH", sw, sizeof(sw)) - 1u < sizeof(sw) - 1) {
+        const std::string s = sw;
+        const size_t      colon = s.find(':');
+        switch_preset = s.substr(0, colon);
+        switch_at     = colon == std::string::npos ? 0 : std::strtoull(s.c_str() + colon + 1, nullptr, 10);
+    }
     while (std::fread(frame.data(), 1, frame.size(), stdin) == frame.size()) {
+        if (!switch_preset.empty() && n == switch_at) {
+            const auto before  = encoder->SequenceParams();
+            const auto t0      = std::chrono::steady_clock::now();
+            const auto result  = encoder->SetPreset(switch_preset);
+            const double ms    = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            static constexpr const char* kNames[] = {"unsupported", "failed", "applied"};
+            std::printf("switch=%s result=%s reconfigure_ms=%.2f headers_same=%d\n", switch_preset.c_str(),
+                        kNames[static_cast<int>(result)], ms, before == encoder->SequenceParams() ? 1 : 0);
+            if (result == IVideoEncoder::PresetChange::kFailed && encoder->Faulted()) {
+                std::fprintf(stderr, "switch: %s\n", encoder->FaultReason().c_str());
+                return 1;
+            }
+            before_ms = encode_ms;
+        }
         context->UpdateSubresource(texture.get(), 0, nullptr, frame.data(), w * 4, 0);
         context->Flush();
         const auto t0 = std::chrono::steady_clock::now();
@@ -129,6 +154,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "encode: %s\n", encoder->FaultReason().c_str());
             return 1;
         }
+        if (!switch_preset.empty() && n == switch_at) std::printf("switch_frame_keyframe=%d\n", au.is_keyframe ? 1 : 0);
         std::fwrite(au.data, 1, au.size, out);
         bytes += au.size;
         encoder->UnlockLast();
@@ -139,5 +165,12 @@ int main(int argc, char** argv) {
     // One machine-readable line for the driver script.
     std::printf("frames=%llu bytes=%llu kbps=%.0f encode_ms_avg=%.2f\n", n, bytes,
                 n ? bytes * 8.0 * fps / n / 1000.0 : 0.0, n ? encode_ms / n : 0.0);
+    if (!switch_preset.empty() && n <= switch_at) {
+        std::fprintf(stderr, "switch: frame %llu never reached (%llu frames)\n", switch_at, n);
+        return 1;
+    }
+    if (!switch_preset.empty() && switch_at > 0)
+        std::printf("encode_ms_avg_before=%.2f encode_ms_avg_after=%.2f\n", before_ms / switch_at,
+                    (encode_ms - before_ms) / (n - switch_at));
     return n ? 0 : 1;
 }

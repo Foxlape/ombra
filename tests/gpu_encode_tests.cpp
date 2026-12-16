@@ -588,6 +588,63 @@ TEST_CASE("gpu: every NVENC preset gives one frame out for one frame in" * docte
     }
 }
 
+// A live preset change keeps the stream headers and the GOP, and carries Open's overrides: p7 with
+// H.264's own lookahead back on would fault every frame with NEED_MORE_INPUT. HEVC's presets differ
+// in reference count, so its change is undone and waits for the next Open.
+TEST_CASE("gpu: NVENC changes preset live without new headers or a key frame" * doctest::test_suite("gpu")) {
+    const EncodeAdapter adapter = NvidiaAdapter();
+    winrt::com_ptr<ID3D11Device>        device;
+    winrt::com_ptr<ID3D11DeviceContext> context;
+    std::string                         error;
+    REQUIRE_MESSAGE(CreateD3D11DeviceOnAdapter(adapter.luid, device, context, error), error);
+    device.as<ID3D11Multithread>()->SetMultithreadProtected(TRUE);
+    constexpr uint32_t kW = 320, kH = 180;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width            = kW;
+    td.Height           = kH;
+    td.MipLevels        = 1;
+    td.ArraySize        = 1;
+    td.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage            = D3D11_USAGE_DEFAULT;
+    td.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    winrt::com_ptr<ID3D11Texture2D> texture;
+    REQUIRE(SUCCEEDED(device->CreateTexture2D(&td, nullptr, texture.put())));
+
+    for (const VideoCodec codec : {VideoCodec::H264, VideoCodec::HEVC, VideoCodec::AV1}) {
+        INFO(VideoCodecName(codec));
+        auto encoder = CreateVideoEncoder(adapter.backend);
+        EncoderOptions opts;
+        opts.codec  = codec;
+        opts.preset = "p4";
+        REQUIRE_MESSAGE(encoder->TryOpen(device.get(), kW, kH, 30, 2000, 10, opts), encoder->FaultReason());
+        REQUIRE_MESSAGE(encoder->RegisterSlot(texture.get(), kW, kH), encoder->FaultReason());
+        const std::vector<uint8_t> headers = encoder->SequenceParams();
+        const auto encode = [&](uint64_t from) {
+            for (uint64_t t = from; t < from + 4; ++t) {
+                const auto au = encoder->EncodeSlot(0, kW, kH, t);
+                REQUIRE_MESSAGE(au.ok, encoder->FaultReason());
+                CHECK(au.size > 0);
+                CHECK(au.is_keyframe == (t == 0));
+                encoder->UnlockLast();
+            }
+        };
+        encode(0);
+        const auto want = codec == VideoCodec::HEVC ? IVideoEncoder::PresetChange::kUnsupported
+                                                    : IVideoEncoder::PresetChange::kApplied;
+        uint64_t next = 4;
+        for (const char* preset : {"p7", "p1"}) {
+            INFO(preset);
+            CHECK(encoder->SetPreset(preset) == want);
+            CHECK_FALSE(encoder->Faulted());
+            CHECK(encoder->SequenceParams() == headers);
+            encode(next);
+            next += 4;
+        }
+        encoder->Close();
+    }
+}
+
 TEST_CASE("x264 on WARP round-trips solid colours, tags BT.709 limited, flags key frames") {
     RoundTripColours(WarpCpuAdapter(), L"x264_colours.h264");
 }

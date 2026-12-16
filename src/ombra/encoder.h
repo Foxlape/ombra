@@ -156,6 +156,13 @@ public:
     virtual uint64_t LateFrames() const { return 0; }
     virtual int64_t  LongestWaitMs() const { return 0; }
 
+    // Changes encode.preset on the open encoder, between two EncodeSlot calls on the thread that
+    // makes them, without a key frame and with the same SequenceParams(). kUnsupported (this
+    // encoder, or a change that would alter the headers) and kFailed leave the encoder as it was:
+    // the preset waits for the next Open. kFailed with Faulted() set means it needs a rebuild.
+    enum class PresetChange { kUnsupported, kFailed, kApplied };
+    virtual PresetChange SetPreset(const std::string& /*preset*/) { return PresetChange::kUnsupported; }
+
     // Idempotent (Close() no-ops once already closed), so calling it explicitly stays fine.
     virtual void Close() = 0;
 
