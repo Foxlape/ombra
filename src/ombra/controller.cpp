@@ -256,7 +256,12 @@ void BufferController::Stop() {
         hook_ = nullptr;
     }
     self_for_hook_ = nullptr;
-    running_.store(false, std::memory_order_release);
+    {
+        // Under the worker's lock: stored between its predicate check and its wait, the notify
+        // would be lost and the join below would never return.
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        running_.store(false, std::memory_order_release);
+    }
     queue_cv_.notify_all();
     if (worker_.joinable()) worker_.join();
     gpu_watcher_.reset();
