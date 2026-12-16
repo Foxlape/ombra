@@ -2464,7 +2464,7 @@ void OverlayHost::DecideForegroundChanges() {
     KillTimer(hwnd_, kForegroundTimerId);
     std::vector<PendingForeground> changes;
     changes.swap(pending_foreground_);
-    LASTINPUTINFO last{sizeof(last)};
+    LASTINPUTINFO last{sizeof(last), 0};
     const bool have_input_time = GetLastInputInfo(&last) != FALSE;
     const DWORD system_input_ms = last.dwTime;
     const bool switch_key_held = switch_key_down_ && (GetKeyState(VK_MENU) < 0 || GetKeyState(VK_LWIN) < 0 ||
