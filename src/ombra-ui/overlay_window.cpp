@@ -98,6 +98,7 @@ constexpr uint64_t kRecordingResyncMs = 15000;
 constexpr UINT kWmEngineEvent = WM_APP + 13;
 constexpr UINT_PTR kMeterTimerId = 2;  // the Audio page's level meters
 constexpr UINT kMeterTimerMs = 33;
+constexpr UINT_PTR kForegroundTimerId = 3;  // DecideForegroundChanges, one shot
 constexpr UINT kWmFrameTick = WM_APP + 12;  // SetFrameTimer's compositor-clock worker
 
 struct AudioSessionListResultMsg {
@@ -2241,7 +2242,7 @@ bool OverlayHost::Show(PipeClient* client, ActiveScreen first_screen) {
     ShowWindow(hwnd_, SW_SHOW);
     const bool took_foreground = TakeForeground();
 
-    // Closes the overlay when another app takes the foreground (OnForegroundChanged). Not
+    // Closes the overlay when the user moves the foreground elsewhere (OnForegroundChanged). Not
     // WM_ACTIVATEAPP: after TakeForeground's attach, Alt+Tab moves the foreground without ever
     // sending this thread a deactivation, so the overlay stayed on top of the app the user switched
     // to. The system-wide foreground event doesn't depend on that per-thread activation state.
@@ -2249,6 +2250,9 @@ bool OverlayHost::Show(PipeClient* client, ActiveScreen first_screen) {
     // windows of this process (the folder picker) are skipped.
     first_foreground_change_ = true;
     shown_at_ms_ = GetTickCount64();
+    pending_foreground_.clear();
+    switch_key_down_ = has_switch_key_ = has_own_input_ = false;
+    foreground_retakes_ = 0;
     g_foreground_host = this;
     if (foreground_hook_) UnhookWinEvent(foreground_hook_);
     foreground_hook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
@@ -2376,12 +2380,60 @@ void OverlayHost::RunModalLoop() {
     }
 }
 
-// Another app took the foreground (Alt+Tab and its switcher, the taskbar, Start, a game stealing
-// it back). Left open, this topmost window would cover the app the user switched to, a fullscreen
-// game included, and keep its cursor away. So it closes, as Esc does, without handing the
-// foreground back: the user chose where to go. The first-run setup stays, as it does on Esc:
-// closing it would throw away its picks. Out-of-context events reach this thread through its
-// message loop, so one queued before the unhook can still arrive: hence the host checks.
+// How recent an Alt/Win key in the overlay, or input elsewhere, must be to count as the user's.
+constexpr DWORD kUserSwitchMs = 1000;
+// Takes back from apps per show; past it the overlay stays open without the keyboard (a click
+// gives it back) rather than trade the foreground with an app that keeps raising itself.
+constexpr int kMaxForegroundRetakes = 3;
+
+static int32_t TickAge(DWORD now, DWORD then) { return static_cast<int32_t>(now - then); }
+
+bool UserMovedForeground(const ForegroundChange& c) {
+    // Alt+Tab, Alt+Esc, Win, Win+D, Ctrl+Alt+Del: the overlay holds the keyboard, so the switch
+    // key reached it first. Only a press it saw counts: the Alt of Alt+Z can still be down.
+    if (c.switch_key_held) return true;
+    if (c.has_switch_key) {
+        const int32_t age = TickAge(c.event_ms, c.switch_key_ms);
+        if (age >= -50 && age <= static_cast<int32_t>(kUserSwitchMs)) return true;
+    }
+    // Input that never reached the overlay, just before the change: Tab under an Alt held since
+    // Alt+Z, Ctrl+Shift+Esc's Esc, a click on another monitor or the taskbar, a touchpad gesture.
+    // An app raising itself comes with no input at all, or with the overlay's own.
+    if (TickAge(c.system_input_ms, c.shown_ms) <= 0) return false;
+    // A message's time and GetLastInputInfo's can differ by a tick (~16 ms) for the same input.
+    if (c.has_own_input && TickAge(c.system_input_ms, c.own_input_ms) <= 20) return false;
+    const int32_t age = TickAge(c.event_ms, c.system_input_ms);
+    return age >= -50 && age <= static_cast<int32_t>(kUserSwitchMs);
+}
+
+void OverlayHost::NoteInput(UINT msg, WPARAM wp, LPARAM lp) {
+    const bool key = msg >= WM_KEYFIRST && msg <= WM_KEYLAST;
+    if (!key && !(msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST)) return;
+    const DWORD at = static_cast<DWORD>(GetMessageTime());
+    has_own_input_ = true;
+    own_input_ms_ = at;
+    if (!key || !(wp == VK_MENU || wp == VK_LMENU || wp == VK_RMENU || wp == VK_LWIN || wp == VK_RWIN)) return;
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+        if (lp & (1 << 30)) return;  // auto-repeat: Alt+Z's Alt held on
+        switch_key_down_ = true;
+    } else if (msg == WM_KEYUP || msg == WM_SYSKEYUP) {
+        if (!switch_key_down_) return;  // the release of Alt+Z's Alt
+        switch_key_down_ = false;
+    } else {
+        return;
+    }
+    has_switch_key_ = true;
+    switch_key_ms_ = at;
+}
+
+// Another process took the foreground. The user's switch (Alt+Tab and its switcher, Start, the
+// taskbar, a click on another monitor) closes the overlay as Esc does, without handing the
+// foreground back: the user chose where to go, and left open this topmost window would cover it.
+// An app taking it on its own (a launcher starting, a client raising itself) is taken back: the
+// user didn't ask to leave. The first-run setup stays, as it does on Esc: closing it would throw
+// away its picks. Out-of-context events reach this thread through its message loop, so one queued
+// before the unhook can still arrive: hence the host checks. Decided on a timer, which Windows
+// delivers after queued input, so the input times are current and the game's minimize has settled.
 void CALLBACK OverlayHost::OnForegroundChanged(HWINEVENTHOOK, DWORD, HWND hwnd, LONG, LONG, DWORD,
                                                DWORD event_ms) {
     OverlayHost* host = g_foreground_host;
@@ -2391,41 +2443,85 @@ void CALLBACK OverlayHost::OnForegroundChanged(HWINEVENTHOOK, DWORD, HWND hwnd, 
     GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls)));
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    // A game in exclusive fullscreen minimizes itself once the overlay takes the foreground, and
-    // Windows hands it to the next window in line: not a switch the user made. Taken back once,
-    // on the first change only, so a later Alt+Tab still closes.
-    // Decided in the posted call, not here: by then the game's minimize has settled. Posted with
-    // the window it was meant for: Alt+Tab reports two changes (switcher, then the app), and a
-    // close still queued must not touch a hidden overlay.
-    host->UiPoster()([host, shown = host->hwnd_, pid, event_ms, cls = std::wstring(cls)] {
-        if (host->hwnd_ != shown) return;
-        const HWND game = host->prev_foreground_;
+    std::wstring what = cls;
+    if (HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        wchar_t path[MAX_PATH] = {};
+        DWORD len = MAX_PATH;
+        if (QueryFullProcessImageNameW(proc, 0, path, &len)) {
+            const wchar_t* name = wcsrchr(path, L'\\');
+            what += L", ";
+            what += name ? name + 1 : path;
+        }
+        CloseHandle(proc);
+    }
+    // Armed once per batch: SetTimer again would restart it, and an app raising itself over and
+    // over would keep pushing the decision back.
+    if (host->pending_foreground_.empty()) SetTimer(host->hwnd_, kForegroundTimerId, USER_TIMER_MINIMUM, nullptr);
+    host->pending_foreground_.push_back({pid, event_ms, std::move(what)});
+}
+
+void OverlayHost::DecideForegroundChanges() {
+    KillTimer(hwnd_, kForegroundTimerId);
+    std::vector<PendingForeground> changes;
+    changes.swap(pending_foreground_);
+    LASTINPUTINFO last{sizeof(last)};
+    const bool have_input_time = GetLastInputInfo(&last) != FALSE;
+    const DWORD system_input_ms = last.dwTime;
+    const bool switch_key_held = switch_key_down_ && (GetKeyState(VK_MENU) < 0 || GetKeyState(VK_LWIN) < 0 ||
+                                                      GetKeyState(VK_RWIN) < 0);
+    for (const PendingForeground& c : changes) {
+        if (!hwnd_) return;
+        const HWND game = prev_foreground_;
         const bool game_minimized = game && IsWindow(game) && IsIconic(game);
-        // Unless the game itself came back (just switched to, still restoring): taking it from
-        // the game would push it out again.
+        // A game in exclusive fullscreen minimizes itself once the overlay takes the foreground,
+        // and Windows hands it to the next window in line. Taken back on the first change only,
+        // unless the game itself came back (just switched to, still restoring): taking it from the
+        // game would push it out again. And only right after the show: Windows hands the
+        // foreground on within a few hundred ms. Timed by when the change happened.
         DWORD game_pid = 0;
         if (game && IsWindow(game)) GetWindowThreadProcessId(game, &game_pid);
-        // And only right after the show: Windows hands the foreground on within a few hundred
-        // ms; a later first change (Alt+Tab with the game's own handoff unreported) is the user's.
-        // Timed by when the change happened (GetTickCount), not when this posted call runs.
-        const bool soon = static_cast<DWORD>(event_ms - static_cast<DWORD>(host->shown_at_ms_)) < kRetakeWindowMs;
-        const bool retake = host->first_foreground_change_ && soon && game_minimized && pid != game_pid;
-        host->first_foreground_change_ = false;
-        ombra::Log::Info("OverlayHost: another app took the foreground (pid %lu, class %ls, game minimized %d); %s",
-                         pid, cls.c_str(), game_minimized ? 1 : 0, retake ? "taking it back" : "closing");
-        if (retake) {
-            if (host->TakeForeground()) {
+        const bool soon = static_cast<DWORD>(c.event_ms - static_cast<DWORD>(shown_at_ms_)) < kRetakeWindowMs;
+        const bool game_handoff = first_foreground_change_ && soon && game_minimized && c.pid != game_pid;
+        first_foreground_change_ = false;
+        if (game_handoff) {
+            ombra::Log::Info("OverlayHost: the minimized game handed the foreground to %ls (pid %lu); taking it back",
+                             c.what.c_str(), c.pid);
+            if (TakeForeground()) {
                 ombra::Log::Info("OverlayHost: foreground taken back");
-                return;
+                continue;
             }
             // Windows picked that app, not the user: Hide still restores the game.
             ombra::Log::Info("OverlayHost: couldn't take the foreground back; closing");
-            host->CloseOverlay();
+            CloseOverlay();
             return;
         }
-        host->prev_foreground_ = nullptr;
-        host->CloseOverlay();
-    });
+        ForegroundChange fc;
+        fc.event_ms = c.event_ms;
+        fc.shown_ms = static_cast<DWORD>(shown_at_ms_);
+        fc.switch_key_held = switch_key_held;
+        fc.has_switch_key = has_switch_key_;
+        fc.switch_key_ms = switch_key_ms_;
+        fc.has_own_input = has_own_input_;
+        fc.own_input_ms = own_input_ms_;
+        fc.system_input_ms = system_input_ms;
+        // Without the input time, who moved it is unknown: close, as before this check existed.
+        if (!have_input_time || UserMovedForeground(fc)) {
+            ombra::Log::Info("OverlayHost: the user moved the foreground to %ls (pid %lu); closing",
+                             c.what.c_str(), c.pid);
+            prev_foreground_ = nullptr;
+            CloseOverlay();
+            return;
+        }
+        if (foreground_retakes_ >= kMaxForegroundRetakes) {
+            ombra::Log::Info("OverlayHost: %ls (pid %lu) took the foreground again; staying open without it",
+                             c.what.c_str(), c.pid);
+            continue;
+        }
+        ++foreground_retakes_;
+        const bool taken = TakeForeground();
+        ombra::Log::Info("OverlayHost: %ls (pid %lu) took the foreground without user input; %s",
+                         c.what.c_str(), c.pid, taken ? "taken back" : "couldn't take it back, staying open");
+    }
 }
 
 LRESULT CALLBACK OverlayHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -2444,6 +2540,7 @@ LRESULT CALLBACK OverlayHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 LRESULT OverlayHost::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    NoteInput(msg, wp, lp);  // for UserMovedForeground, before any handler below returns early
     // A shortcut row is recording: every key goes to it, before Esc-closes-overlay and before
     // DefWindowProc turns Alt/F10 into menu activation or Alt+F4 into a close. Alt combos arrive as
     // WM_SYSKEYDOWN, never WM_KEYDOWN.
@@ -2791,6 +2888,10 @@ LRESULT OverlayHost::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
 
         case WM_TIMER:
+            if (wp == kForegroundTimerId) {
+                DecideForegroundChanges();
+                return 0;
+            }
             if (wp == kStatusTimerId) OnStatusTick();
             if (wp == kStatusTimerId && active_screen_ == ActiveScreen::Settings && settings_screen_)
                 settings_screen_->OnStatusTick();

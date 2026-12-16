@@ -6862,4 +6862,54 @@ TEST_CASE("ui: an end-aligned menu ends at its anchor's right edge") {
     CHECK(plain.bounds.left == doctest::Approx(anchor.left));
 }
 
+TEST_CASE("overlay: the user's switch closes it, an app's steal does not") {
+    ForegroundChange c;
+    c.shown_ms = 10000;
+    c.event_ms = 15000;
+    c.system_input_ms = 9990;  // the Alt+Z that opened it, nothing since
+    CHECK_FALSE(UserMovedForeground(c));  // a client raising itself with no input
+
+    // The user typed in the overlay; the app took the foreground right after.
+    c.has_own_input = true;
+    c.own_input_ms = 14900;
+    c.system_input_ms = 14900;
+    CHECK_FALSE(UserMovedForeground(c));
+    c.system_input_ms = 14910;  // the same input, stamped a few ms apart by the two clocks
+    CHECK_FALSE(UserMovedForeground(c));
+    c.system_input_ms = 14900;
+
+    // Alt pressed in the overlay just before (Alt+Tab, Alt+Esc), or Win released (Start).
+    ForegroundChange key = c;
+    key.has_switch_key = true;
+    key.switch_key_ms = 14700;
+    CHECK(UserMovedForeground(key));
+    key.switch_key_ms = 12000;  // long ago and released
+    CHECK_FALSE(UserMovedForeground(key));
+    key.switch_key_held = true;  // still held: Alt down, Tab a while later
+    CHECK(UserMovedForeground(key));
+
+    // Input the overlay never got: Tab under Alt+Z's Alt, a click on another monitor.
+    ForegroundChange elsewhere = c;
+    elsewhere.system_input_ms = 14950;
+    CHECK(UserMovedForeground(elsewhere));
+    elsewhere.event_ms = 17000;  // that input was seconds before the change
+    CHECK_FALSE(UserMovedForeground(elsewhere));
+
+    // No overlay input yet, Tab of an Alt held since Alt+Z.
+    ForegroundChange fresh;
+    fresh.shown_ms = 10000;
+    fresh.event_ms = 10600;
+    fresh.system_input_ms = 10500;
+    CHECK(UserMovedForeground(fresh));
+
+    // GetTickCount wraps every 49.7 days.
+    ForegroundChange wrap;
+    wrap.shown_ms = 0xFFFFFF00u;
+    wrap.event_ms = 0x00000100u;
+    wrap.system_input_ms = 0x00000080u;
+    CHECK(UserMovedForeground(wrap));
+    wrap.system_input_ms = 0xFFFFFE00u;  // before the show
+    CHECK_FALSE(UserMovedForeground(wrap));
+}
+
 }  // namespace ombra_ui::test

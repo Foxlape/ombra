@@ -307,6 +307,22 @@ private:
     // minimized, is taken back once instead of closing (OnForegroundChanged).
     bool first_foreground_change_ = false;
     ULONGLONG shown_at_ms_ = 0;  // GetTickCount64 at Show, for that take-back's time limit
+    // Foreground changes waiting for kForegroundTimerId, which runs after queued input so the
+    // input times below are current when UserMovedForeground reads them.
+    struct PendingForeground {
+        DWORD pid;
+        DWORD event_ms;
+        std::wstring what;  // class and exe, for the log
+    };
+    std::vector<PendingForeground> pending_foreground_;
+    void DecideForegroundChanges();
+    void NoteInput(UINT msg, WPARAM wp, LPARAM lp);
+    bool switch_key_down_ = false;  // an Alt/Win press reached this window, its release hasn't
+    bool has_switch_key_ = false;
+    DWORD switch_key_ms_ = 0;
+    bool has_own_input_ = false;
+    DWORD own_input_ms_ = 0;
+    int foreground_retakes_ = 0;  // apps' steals taken back since Show (capped: kMaxForegroundRetakes)
     // Makes hwnd_ the foreground window (attaching to the current one's input); true if it is.
     bool TakeForeground();
     RECT bounds_{};
@@ -412,6 +428,21 @@ private:
 // touches the GPU while a game may be running. Set once, before any InitGraphics.
 void SetSoftwareRendering(bool on);
 bool SoftwareRendering();
+
+// What the overlay knew when another app took the foreground. Times are GetTickCount values.
+struct ForegroundChange {
+    DWORD event_ms = 0;          // when the change happened
+    DWORD shown_ms = 0;          // when the overlay was shown
+    bool switch_key_held = false;  // Alt or Win is down, and the overlay got that key's press
+    bool has_switch_key = false;
+    DWORD switch_key_ms = 0;     // the overlay's last Alt/Win press or release (if has_switch_key)
+    bool has_own_input = false;
+    DWORD own_input_ms = 0;      // the newest key or mouse message the overlay handled
+    DWORD system_input_ms = 0;   // GetLastInputInfo: the newest input anywhere
+};
+// True when the user moved the foreground (Alt+Tab, Win, Ctrl+Shift+Esc, a click on another monitor
+// or the taskbar), false when an app took it on its own (a launcher starting, a client raising itself).
+bool UserMovedForeground(const ForegroundChange& c);
 
 int RunOverlayTest(const std::wstring& out_png_path, ActiveScreen screen = ActiveScreen::Home,
                    int settings_rail_index = 0, int width = 1920, int height = 1080,
