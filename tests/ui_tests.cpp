@@ -18,6 +18,7 @@
 #include "ombra-ui/toast_window.h"
 #include "ombra-ui/pipe_client.h"
 #include "ombra-ui/ui/attached_panel.h"
+#include "ombra-ui/ui/containers.h"
 #include "ombra-ui/ui/disk_location.h"
 #include "ombra-ui/ui/flex.h"
 #include "ombra-ui/ui/notes_sheet.h"
@@ -3409,6 +3410,31 @@ TEST_CASE("ui: every toast event sits on exactly one Notifications row, and the 
     CHECK(ombra::ToastPopupOn(c, L"buffer_on"));
     c.ui_toast_enabled = false;  // the master switch silences every row
     CHECK_FALSE(ombra::ToastPopupOn(c, L"buffer_on"));
+}
+
+TEST_CASE("ui: a toast card words an event's parameters as the popup does") {
+    ombra_ui::ToastCard card;
+    ombra::NoticeParams p;
+    p.app         = L"Tool";
+    p.last_resort = {L"D:\\Ombra", ombra::FolderRefusal::kFull};
+    REQUIRE(ombra_ui::ToastCardFor(L"save_elsewhere", p, &card));
+    CHECK(card.title == L"Clip saved to D:\\Ombra");
+    CHECK(card.detail == L"Output folder full");
+    CHECK(card.app == L"Tool");
+    CHECK(card.tone == ombra_ui::ToastCard::Tone::Warning);
+
+    ombra_ui::ToastCard failed;
+    p = {};
+    p.reason = L"Upload refused";
+    REQUIRE(ombra_ui::ToastCardFor(L"addon_failed", p, &failed));
+    CHECK(failed.note == L"Upload refused");
+    CHECK(failed.detail.empty());  // the add-on's sentence replaces the generic detail
+
+    ombra_ui::ToastCard plain;
+    REQUIRE(ombra_ui::ToastCardFor(L"save_failed", {}, &plain));
+    CHECK_FALSE(plain.title.empty());
+    CHECK(plain.note.empty());
+    CHECK_FALSE(ombra_ui::ToastCardFor(L"not_an_event", {}, &plain));
 }
 
 TEST_CASE("ui: a toast's sound follows its row's Sound switch, apart from its popup") {

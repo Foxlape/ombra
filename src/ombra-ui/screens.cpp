@@ -2810,7 +2810,7 @@ std::shared_ptr<ToastCornerControl> SettingsScreen::MakeToastCorner(const FieldS
     auto corner = std::make_shared<ToastCornerControl>();
     corner->id = spec.key;
     ToastCard& card = corner->card;
-    ToastCardFor(L"save_ok", &card);
+    ToastCardFor(L"save_ok", {}, &card);
     ombra::SaveToastInfo saved;
     saved.clips = 1;
     if (const auto* v = EffectiveConfigValue("buffer.seconds"); v && v->type == ombra::JsonValue::Type::Number)

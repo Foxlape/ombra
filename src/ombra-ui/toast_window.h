@@ -9,6 +9,8 @@
 // ombra::LoadConfig() disk read (for ui.accent) — never PipeClient/EnsureEngineRunningAndConnect.
 #pragma once
 
+#include "ombra/notice_log.h"
+
 #include <windows.h>
 
 #include <string>
@@ -18,9 +20,10 @@ namespace ombra_ui {
 
 class ToastCard;
 
-// `event`'s card as the popup draws it: headline, detail, icon, tone; no geometry and no ui.*
-// options. False for an unrecognized event. Settings' sample toast is a "save_ok".
-bool ToastCardFor(const std::wstring& event, ToastCard* out);
+// `event`'s card as the popup draws it with `params` filled in: headline, detail, app, note, icon,
+// tone; no geometry and no ui.* options. False for an unrecognized event. Settings' sample toast
+// is a "save_ok"; the Notifications panel words its Earlier entries (notice_log.h) with it.
+bool ToastCardFor(const std::wstring& event, const ombra::NoticeParams& params, ToastCard* out);
 
 // Every event the popup knows, for the test that each sits on a Settings row (ombra/toast_events.h).
 std::vector<std::wstring> ToastEventNames();

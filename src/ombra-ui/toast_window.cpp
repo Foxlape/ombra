@@ -16,6 +16,7 @@
 #include "ombra/config.h"
 #include "ombra/i18n.h"
 #include "ombra/log.h"
+#include "ombra/notice_log.h"
 #include "ombra/resource.h"
 #include "ombra/save_toast.h"
 #include "ombra/toast_events.h"
@@ -198,6 +199,20 @@ void ShowLastResort(ToastInfo* info, const std::wstring& event, const ombra::Las
     info->icon  = IconType::Alert;
     info->tone  = ToastTone::Warning;
     info->brand = false;
+}
+
+// The event's words once what happened is filled in (a recording's length, where a file went, an
+// add-on's own sentence as `note`): the popup and the Notifications panel word an event alike.
+void ApplyEventParams(const std::wstring& event, const ombra::NoticeParams& params, ToastInfo* info,
+                      std::wstring* note) {
+    if (event == L"record_saved") info->text = ombra::RecordingSavedText(params.seconds);
+    if (event == L"record_recovered") info->text = ombra::RecordingRecoveredText(params.seconds, params.count);
+    ShowLastResort(info, event, params.last_resort);
+    // The add-on's own sentence, under its name (the card's app), never in place of it.
+    if (event == L"addon_failed" && !params.reason.empty()) {
+        info->text.detail.clear();
+        *note = params.reason;
+    }
 }
 
 // Copied from overlay_window.cpp's anonymous-namespace SaveBgraToPng --
@@ -1017,9 +1032,12 @@ std::vector<std::wstring> ToastEventNames() {
     return names;
 }
 
-bool ToastCardFor(const std::wstring& event, ToastCard* out) {
+bool ToastCardFor(const std::wstring& event, const ombra::NoticeParams& params, ToastCard* out) {
     ToastInfo info{};
     if (!LookupToastInfo(event, &info)) return false;
+    out->note.clear();  // every field the card words is set, so a reused card keeps nothing stale
+    ApplyEventParams(event, params, &info, &out->note);
+    out->app = params.app;
     out->title = info.text.title;
     out->detail = info.text.detail;
     out->stat = info.text.stat;
@@ -1061,15 +1079,12 @@ int RunToast(const std::wstring& event, std::vector<HANDLE> save_waits, HANDLE s
     ToastWindow toast;
     toast.info = info;
     toast.SetSaveWaits(std::move(save_waits), save_info);
-    if (event == L"record_saved") toast.info.text = ombra::RecordingSavedText(toast.info_seconds);
-    if (event == L"record_recovered")
-        toast.info.text = ombra::RecordingRecoveredText(toast.info_seconds, toast.info_count);
-    ShowLastResort(&toast.info, event, toast.last_resort);
-    // The add-on's own sentence, under its name (the card's app), never in place of it.
-    if (event == L"addon_failed" && !toast.info_reason.empty()) {
-        toast.info.text.detail.clear();
-        toast.note = toast.info_reason;
-    }
+    ombra::NoticeParams params;
+    params.seconds     = toast.info_seconds;
+    params.count       = toast.info_count;
+    params.reason      = toast.info_reason;
+    params.last_resort = toast.last_resort;
+    ApplyEventParams(event, params, &toast.info, &toast.note);
     toast.SetSlideFromRight(from_right);
     toast.SetCompact(cfg.ui_toast_style == "compact");
     toast.SetDetails(cfg.ui_toast_details);
@@ -1143,13 +1158,15 @@ int RunToastTest(const std::wstring& out_png_path, const std::wstring& event, bo
         ombra::SetToastGame(saved, game);
         info.text = ombra::SavedToastText(saved);
     }
-    if (event == L"record_saved") info.text = ombra::RecordingSavedText(seconds);
-    if (event == L"record_recovered") info.text = ombra::RecordingRecoveredText(seconds, clips);
-    if (event == L"addon_failed" && !reason.empty()) info.text.detail.clear();  // as RunToast
+    ombra::NoticeParams params;
+    params.seconds = seconds;
+    params.count   = clips;
+    params.reason  = reason;
+    ToastWindow toast;
+    ApplyEventParams(event, params, &info, &toast.note);
+    toast.note = reason;  // any event's, for wording trials
     if (!title.empty()) info.text.title = title;
     if (!detail.empty()) info.text.detail = detail;
-    ToastWindow toast;
-    toast.note = reason;
     toast.info = info;
     toast.app = app;
     toast.SetCompact(compact);
