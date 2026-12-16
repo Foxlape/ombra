@@ -360,7 +360,7 @@ void RunMenuOnOwnDesktop(MenuRun* run, bool* registered) {
         // The engine's own pump after the menu: a dropped thread message must not still be queued.
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_HOTKEY) reg.DispatchWmHotkey(msg.wParam);
+            if (msg.message == WM_HOTKEY) reg.DispatchWmHotkey(msg.wParam, msg.lParam, msg.time);
             else DispatchMessageW(&msg);
         }
         run->reg = nullptr;
@@ -401,7 +401,7 @@ void PumpUntil(HotkeyManager& manager, Done done) {
     while (GetTickCount64() < end) {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_HOTKEY) manager.DispatchWmHotkey(msg.wParam);
+            if (msg.message == WM_HOTKEY) manager.DispatchWmHotkey(msg.wParam, msg.lParam, msg.time);
         }
         if (done()) return;
         Sleep(5);
@@ -467,6 +467,118 @@ TEST_CASE("hotkey manager: under auto a combo another registration holds falls b
         CHECK_FALSE(strict.Register(8, HotkeyBinding{"test", mods, VK_F21, [] {}}).ok);
     }
     UnregisterHotKey(nullptr, 0x7001);
+}
+
+TEST_CASE("press pairing: one press fires once whichever report comes first or alone") {
+    {
+        PressPairing p;  // delivered, then polled 20 ms later
+        CHECK(p.Delivered(1000));
+        CHECK_FALSE(p.Polled(1020));
+    }
+    {
+        PressPairing p;  // the poll read the key before WM_HOTKEY was posted
+        CHECK(p.Polled(1000));
+        CHECK_FALSE(p.Delivered(1001));
+    }
+    {
+        PressPairing p;  // a game keeps WM_HOTKEY away: every polled press fires
+        CHECK(p.Polled(1000));
+        CHECK(p.Polled(1150));
+        CHECK(p.Polled(1300));
+    }
+    {
+        PressPairing p;  // a tap too short for the poll: every delivered press fires
+        CHECK(p.Delivered(1000));
+        CHECK(p.Delivered(1100));
+    }
+    {
+        PressPairing p;  // two quick presses, both reported twice
+        CHECK(p.Delivered(1000));
+        CHECK_FALSE(p.Polled(1015));
+        CHECK(p.Delivered(1120));
+        CHECK_FALSE(p.Polled(1130));
+    }
+    {
+        PressPairing p;  // a report far from the last one is a new press
+        CHECK(p.Delivered(1000));
+        CHECK(p.Polled(1000 + PressPairing::kPollLagMs + 1));
+    }
+    {
+        PressPairing p;  // a polled press, then a separate one the game let through
+        CHECK(p.Polled(1000));
+        CHECK(p.Delivered(1000 + PressPairing::kPollLeadMs + 1));
+        CHECK_FALSE(p.Polled(1000 + PressPairing::kPollLeadMs + 20));  // ...whose poll it absorbs
+    }
+    {
+        PressPairing p;  // GetTickCount wraps
+        CHECK(p.Delivered(0xFFFFFFF0u));
+        CHECK_FALSE(p.Polled(0x10u));
+    }
+}
+
+// League of Legends lets RegisterHotKey succeed and keeps WM_HOTKEY away while it has the focus.
+TEST_CASE("hotkey manager: under auto a registered binding is polled only while a game is focused") {
+    MSG unused;
+    PeekMessageW(&unused, nullptr, 0, 0, PM_NOREMOVE);
+    HotkeyManager::SetKeyStateForTest(&FakeKeyState);
+    g_fake_combo_down = false;
+    {
+        int fired = 0;
+        HotkeyManager manager(HotkeyPolicy::kAuto);
+        const auto result = manager.Register(11, HotkeyBinding{"test", MOD_ALT, VK_F20, [&] { ++fired; }});
+        REQUIRE(result.ok);
+        REQUIRE_FALSE(result.via_polling);  // registered: nobody else holds Alt+F20
+        const auto pump = [&](DWORD ms) {
+            PumpUntil(manager, [end = GetTickCount64() + ms] { return GetTickCount64() >= end; });
+        };
+        const auto deliver = [&] {  // what Windows posts for a delivered press
+            REQUIRE(PostThreadMessageW(GetCurrentThreadId(), WM_HOTKEY, 11, MAKELPARAM(MOD_ALT, VK_F20)));
+        };
+
+        // No game: the poll thread sleeps, so a press it would see goes unseen.
+        const int polls_before = g_fake_combo_polls.load();
+        g_fake_combo_down = true;
+        pump(100);
+        CHECK(fired == 0);
+        CHECK(g_fake_combo_polls.load() == polls_before);
+
+        // The game takes the focus with the combo held: not a press.
+        manager.SetForegroundGame(L"Test Game");
+        PumpPolls(manager, 3);
+        CHECK(fired == 0);
+
+        // A press the game kept from WM_HOTKEY fires by polling, once.
+        g_fake_combo_down = false;
+        PumpPolls(manager, 2);
+        g_fake_combo_down = true;
+        PumpUntil(manager, [&] { return fired == 1; });
+        CHECK(fired == 1);
+        deliver();  // ...and its WM_HOTKEY, had it come late, adds nothing
+        pump(50);
+        CHECK(fired == 1);
+
+        // A delivered press fires at once; the poll seeing it adds nothing.
+        g_fake_combo_down = false;
+        PumpPolls(manager, 2);
+        deliver();
+        g_fake_combo_down = true;
+        PumpPolls(manager, 3);
+        CHECK(fired == 2);
+
+        // The focus leaves the game: polling stops again.
+        g_fake_combo_down = false;
+        PumpPolls(manager, 2);
+        manager.SetForegroundGame(L"");
+        pump(50);
+        const int polls_after = g_fake_combo_polls.load();
+        g_fake_combo_down = true;
+        pump(100);
+        CHECK(fired == 2);
+        CHECK(g_fake_combo_polls.load() == polls_after);
+        manager.UnregisterAll();
+    }
+    g_fake_combo_down = false;
+    HotkeyManager::SetKeyStateForTest(nullptr);
 }
 
 TEST_CASE("hotkey registry: an unknown method falls back to the default, auto") {

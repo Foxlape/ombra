@@ -13,18 +13,23 @@
 //                      ERROR_HOTKEY_ALREADY_REGISTERED) falls that one binding back to polling,
 //                      not the whole process to a fatal exit. Not to the LL hook: that puts this
 //                      process's pump thread in the path of every keystroke the game receives.
+//                      A registered binding is also polled while a game is focused
+//                      (SetForegroundGame): a game can let RegisterHotKey succeed and still keep
+//                      WM_HOTKEY from arriving while it has the focus (League of Legends does;
+//                      raw input's RIDEV_NOHOTKEYS has that effect), and nothing reports it. One
+//                      press then yields a WM_HOTKEY, a polled one or both; PressPairing fires
+//                      it once. Polling only while a game is focused keeps the thread idle
+//                      elsewhere; polling for the whole time it is, rather than until the first
+//                      delivered press, still covers a game that blocks only in some states.
 //   register_hotkey - RegisterHotKey only; a failure is reported to the caller, not silently
 //                      downgraded. Explicit user choice, fail loudly.
 //   ll_hook         - the LL hook only, skipping RegisterHotKey entirely.
 //   poll            - neither of the above: a dedicated thread polls GetAsyncKeyState for each
 //                      bound key (same mechanism OBS uses — libobs/obs-windows.c's vk_down(),
 //                      polled by a generic hotkey thread — rather than RegisterHotKey's
-//                      window-message delivery or WH_KEYBOARD_LL's hook callback). Exists because
-//                      some titles' anti-cheat is reported to let RegisterHotKey succeed
-//                      (the call returns TRUE) while still never delivering WM_HOTKEY, which is
-//                      silent and gives auto/register_hotkey nothing to fall back from. A plain state query claims no
-//                      combo and installs no hook/message registration, so there's nothing for
-//                      that class of interference to intercept. It costs a dedicated thread (at
+//                      window-message delivery or WH_KEYBOARD_LL's hook callback). A plain state
+//                      query claims no combo and installs no hook/message registration, so a game
+//                      that keeps WM_HOTKEY from arriving can't intercept it. It costs a dedicated thread (at
 //                      most ~0.4% of one core, measured), a tap shorter than a poll interval can be
 //                      missed, and the overlay key loses the foreground right (above).
 //
@@ -50,10 +55,14 @@
 #include <windows.h>
 
 #include <atomic>
+#include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -61,6 +70,38 @@
 namespace ombra {
 
 enum class HotkeyPolicy { kAuto, kRegisterHotKey, kLowLevelHook, kPolling };
+
+// One press of a registered binding that is also polled can be reported twice: by WM_HOTKEY and by
+// the poll thread. Each report that fires absorbs one report of the other kind from the same press,
+// so the press runs once whichever arrives first or alone. Times are the messages' GetTickCount
+// stamps (MSG.time): when WM_HOTKEY was posted and when the poll saw the press. The poll trails
+// WM_HOTKEY by up to kPollLagMs (one 15 ms interval plus a late wake-up under a busy game); it can
+// lead only by the instant between the system updating the key state and posting WM_HOTKEY, so
+// kPollLeadMs is short, and a polled press doesn't swallow a separate delivered one just after it.
+// Pump thread only.
+class PressPairing {
+public:
+    static constexpr int32_t kPollLagMs  = 500;
+    static constexpr int32_t kPollLeadMs = 50;
+    bool Delivered(DWORD time) {  // true: fire
+        if (polled_ && SamePress(*polled_, time)) return polled_.reset(), false;
+        delivered_ = time;
+        return true;
+    }
+    bool Polled(DWORD time) {
+        if (delivered_ && SamePress(time, *delivered_)) return delivered_.reset(), false;
+        polled_ = time;
+        return true;
+    }
+
+private:
+    static bool SamePress(DWORD polled, DWORD delivered) {
+        const int32_t lag = static_cast<int32_t>(polled - delivered);  // wraps with GetTickCount
+        return lag >= -kPollLeadMs && lag <= kPollLagMs;
+    }
+    std::optional<DWORD> delivered_;  // the last WM_HOTKEY that fired and nothing absorbed yet
+    std::optional<DWORD> polled_;
+};
 
 struct HotkeyBinding {
     std::string           name;  // for logging, e.g. "hotkeys.save_replay"
@@ -95,8 +136,14 @@ public:
     // (the LL-hook path doesn't need it, but shares the field so callers have one id space).
     RegisterResult Register(int id, HotkeyBinding binding);
 
-    // Call from the pump loop on every WM_HOTKEY.
-    void DispatchWmHotkey(WPARAM id);
+    // Call from the pump loop on every WM_HOTKEY, with the message's lParam and time (MSG.time, or
+    // GetMessageTime() in a window procedure). A polled press is posted with lParam 0; a real
+    // WM_HOTKEY's never is (its HIWORD is the vk).
+    void DispatchWmHotkey(WPARAM id, LPARAM lparam, DWORD time);
+
+    // Any thread. The focused game's name, empty when the focus isn't on a game. Under auto,
+    // registered bindings are polled too while it's set (the header comment). Kept across rebinds.
+    void SetForegroundGame(const std::wstring& name);
 
     void UnregisterAll();
 
@@ -110,7 +157,9 @@ private:
         HotkeyBinding  binding;
         bool           via_ll_hook    = false;
         bool           via_polling    = false;
+        bool           shadowed       = false;  // registered, and polled while a game is focused (auto)
         bool           pressed        = false;  // LL-hook/polling paths' own no-repeat edge tracking
+        PressPairing   pairing;                 // shadowed only; pump thread
     };
 
     bool EnsureHookInstalled();
@@ -129,6 +178,12 @@ private:
     std::thread                   poll_thread_;
     DWORD                         pump_thread_ = 0;  // where a polled press goes without a window
     std::atomic<bool>             poll_stop_{false};
+    // Under bindings_mutex_. The poll thread sleeps on poll_cv_ while it has nothing to poll;
+    // poll_generation_ counts what can change that (bindings, the game, stop).
+    std::condition_variable       poll_cv_;
+    uint64_t                      poll_generation_ = 0;
+    std::wstring                  foreground_game_;
+    std::set<std::wstring>        undelivered_logged_;  // pump thread: games already logged
 
     // SetWindowsHookEx's callback carries no user-data parameter, and there is only ever one
     // HotkeyManager per process — same reasoning as controller.h's self_for_hook_.
@@ -199,7 +254,9 @@ public:
     // Pump thread only.
     void ApplyPending();
     bool HandleWindowMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
-    void DispatchWmHotkey(WPARAM id) { manager_.DispatchWmHotkey(id); }
+    void DispatchWmHotkey(WPARAM id, LPARAM lparam, DWORD time) { manager_.DispatchWmHotkey(id, lparam, time); }
+    // Any thread (HotkeyManager::SetForegroundGame).
+    void SetForegroundGame(const std::wstring& name) { manager_.SetForegroundGame(name); }
     void Shutdown();
 
 private:

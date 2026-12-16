@@ -4,6 +4,8 @@
 
 #include "ombra/log.h"
 
+#include <algorithm>
+
 namespace ombra {
 
 HotkeyManager* HotkeyManager::s_active_for_hook_ = nullptr;
@@ -51,7 +53,9 @@ HotkeyManager::RegisterResult HotkeyManager::RegisterPolled(int id, HotkeyBindin
     {
         std::lock_guard<std::mutex> lock(bindings_mutex_);
         bindings_.push_back(std::move(rh));
+        ++poll_generation_;
     }
+    poll_cv_.notify_all();
     result.ok          = true;
     result.via_polling = true;
     return result;
@@ -65,15 +69,24 @@ HotkeyManager::RegisterResult HotkeyManager::Register(int id, HotkeyBinding bind
 
     if (policy_ != HotkeyPolicy::kLowLevelHook) {
         if (RegisterHotKey(target_, id, binding.mods | MOD_NOREPEAT, binding.vk)) {
-            Log::Info("hotkey %s -> RegisterHotKey (id=%d)", name.c_str(), id);
+            // auto also polls it while a game is focused (the header comment).
+            const bool shadowed = policy_ == HotkeyPolicy::kAuto && EnsurePollingStarted();
+            Log::Info("hotkey %s -> RegisterHotKey (id=%d)%s", name.c_str(), id,
+                      shadowed ? ", polled too while a game is focused" : "");
             RegisteredHotkey rh;
             rh.id          = id;
             rh.binding     = std::move(binding);
             rh.via_ll_hook = false;
+            rh.shadowed    = shadowed;
             {
                 std::lock_guard<std::mutex> lock(bindings_mutex_);
+                // Latched like a fallback binding: a rebind landing while the combo is held,
+                // with the poll already running for a focused game, must not fire.
+                if (shadowed) rh.pressed = HeldNow(rh.binding);
                 bindings_.push_back(std::move(rh));
+                ++poll_generation_;
             }
+            poll_cv_.notify_all();
             result.ok          = true;
             result.via_ll_hook = false;
             return result;
@@ -126,18 +139,41 @@ bool HotkeyManager::EnsureHookInstalled() {
     return true;
 }
 
-void HotkeyManager::DispatchWmHotkey(WPARAM id) {
+void HotkeyManager::DispatchWmHotkey(WPARAM id, LPARAM lparam, DWORD time) {
     std::function<void()> action;
+    std::string  undelivered_name;  // set when a polled press of a registered binding fires
+    std::wstring undelivered_game;
     {
         std::lock_guard<std::mutex> lock(bindings_mutex_);
-        for (const auto& rh : bindings_) {
-            if (!rh.via_ll_hook && rh.id == static_cast<int>(id)) {
-                action = rh.binding.action;
-                break;
+        for (auto& rh : bindings_) {
+            if (rh.via_ll_hook || rh.id != static_cast<int>(id)) continue;
+            if (rh.shadowed) {
+                const bool polled = lparam == 0;
+                if (!(polled ? rh.pairing.Polled(time) : rh.pairing.Delivered(time))) break;
+                if (polled && !foreground_game_.empty() && undelivered_logged_.insert(foreground_game_).second) {
+                    undelivered_name = rh.binding.name;
+                    undelivered_game = foreground_game_;
+                }
             }
+            action = rh.binding.action;
+            break;
         }
     }
+    // Once per game. Nearly always the game kept WM_HOTKEY away; rarely the poll was first by a hair.
+    if (!undelivered_name.empty())
+        Log::Info("hotkey %s: fired by polling while %ls was focused (no WM_HOTKEY came first)",
+                  undelivered_name.c_str(), undelivered_game.c_str());
     if (action) action();
+}
+
+void HotkeyManager::SetForegroundGame(const std::wstring& name) {
+    {
+        std::lock_guard<std::mutex> lock(bindings_mutex_);
+        if (foreground_game_ == name) return;
+        foreground_game_ = name;
+        ++poll_generation_;
+    }
+    poll_cv_.notify_all();
 }
 
 // static
@@ -206,31 +242,75 @@ void HotkeyManager::PollLoop() {
     // OnLowLevelKeyEvent's: `pressed` latches on an exact-modifier-match down state and clears the
     // moment that state stops holding, so a held key doesn't repeat-fire. A press is posted, not
     // run: the action belongs on the pump thread, like every other backend's (header comment).
+    // With nothing to poll (only registered bindings, no game focused) it sleeps on poll_cv_: no
+    // wake-ups outside games.
     constexpr DWORD kPollIntervalMs = 15;
+    const auto cpu_ms = [] {
+        FILETIME create{}, exit{}, kernel{}, user{};
+        GetThreadTimes(GetCurrentThread(), &create, &exit, &kernel, &user);
+        const auto ticks = [](const FILETIME& f) { return (static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
+        return static_cast<double>(ticks(kernel) + ticks(user)) / 10000.0;
+    };
+    std::wstring shadowing;  // the game registered bindings are being polled for; empty when not
+    double       shadow_cpu_at = 0;
+    ULONGLONG    shadow_since  = 0;
+    const auto end_shadowing = [&] {
+        if (shadowing.empty()) return;
+        Log::Info("hotkeys: polled for %.0f s while %ls was focused, %.1f ms CPU",
+                  static_cast<double>(GetTickCount64() - shadow_since) / 1000.0, shadowing.c_str(),
+                  cpu_ms() - shadow_cpu_at);
+        shadowing.clear();
+    };
+    std::unique_lock<std::mutex> lock(bindings_mutex_);
     while (!poll_stop_.load(std::memory_order_relaxed)) {
-        std::vector<int> fire;
-        {
-            std::lock_guard<std::mutex> lock(bindings_mutex_);
-            const UINT mods = CurrentModifierMask();
-            for (auto& rh : bindings_) {
-                if (!rh.via_polling) continue;
-                if (KeyDown(static_cast<int>(rh.binding.vk)) && rh.binding.mods == mods) {
-                    if (!rh.pressed) {
-                        rh.pressed = true;
-                        fire.push_back(rh.id);
-                    }
-                } else {
-                    rh.pressed = false;
-                }
+        const bool any_shadowed = std::any_of(bindings_.begin(), bindings_.end(),
+                                              [](const RegisteredHotkey& rh) { return rh.shadowed; });
+        const std::wstring& want = any_shadowed ? foreground_game_ : std::wstring();
+        if (want != shadowing) {
+            end_shadowing();
+            if (!want.empty()) {
+                shadowing     = want;
+                shadow_cpu_at = cpu_ms();
+                shadow_since  = GetTickCount64();
+                // A combo held as the game takes the focus (Alt from Alt+Tab, say) isn't a press.
+                for (auto& rh : bindings_)
+                    if (rh.shadowed) rh.pressed = HeldNow(rh.binding);
             }
         }
+        const bool any_polled = !shadowing.empty() ||
+            std::any_of(bindings_.begin(), bindings_.end(), [](const RegisteredHotkey& rh) { return rh.via_polling; });
+        if (!any_polled) {
+            const uint64_t generation = poll_generation_;
+            poll_cv_.wait(lock, [&] {
+                return poll_stop_.load(std::memory_order_relaxed) || poll_generation_ != generation;
+            });
+            continue;
+        }
+
+        std::vector<int> fire;
+        const UINT mods = CurrentModifierMask();
+        for (auto& rh : bindings_) {
+            if (!rh.via_polling && !(rh.shadowed && !shadowing.empty())) continue;
+            if (KeyDown(static_cast<int>(rh.binding.vk)) && rh.binding.mods == mods) {
+                if (!rh.pressed) {
+                    rh.pressed = true;
+                    fire.push_back(rh.id);
+                }
+            } else {
+                rh.pressed = false;
+            }
+        }
+        lock.unlock();
+        // lParam 0 marks a polled press (DispatchWmHotkey); its MSG.time is when it was seen.
         for (const int id : fire) {
             const BOOL posted = target_ ? PostMessageW(target_, WM_HOTKEY, id, 0)
                                         : PostThreadMessageW(pump_thread_, WM_HOTKEY, id, 0);
             if (!posted) Log::Error("hotkey id %d: could not reach the pump thread (err=%lu)", id, GetLastError());
         }
         Sleep(kPollIntervalMs);
+        lock.lock();
     }
+    end_shadowing();
 }
 
 void HotkeyManager::UnregisterAll() {
@@ -246,7 +326,13 @@ void HotkeyManager::UnregisterAll() {
     }
     if (s_active_for_hook_ == this) s_active_for_hook_ = nullptr;
     if (poll_thread_.joinable()) {
-        poll_stop_.store(true, std::memory_order_relaxed);
+        {
+            // Under the mutex: stored between the poll thread's predicate check and its wait,
+            // the notify would be lost.
+            std::lock_guard<std::mutex> lock(bindings_mutex_);
+            poll_stop_.store(true, std::memory_order_relaxed);
+        }
+        poll_cv_.notify_all();
         poll_thread_.join();
     }
 }
@@ -371,10 +457,10 @@ void HotkeyRegistry::ApplyPending() {
     status_ = std::move(status);
 }
 
-bool HotkeyRegistry::HandleWindowMessage(HWND, UINT msg, WPARAM wparam, LPARAM) {
+bool HotkeyRegistry::HandleWindowMessage(HWND, UINT msg, WPARAM wparam, LPARAM lparam) {
     // Only a modal loop gets here (the tray menu): the engine's pump dispatches WM_HOTKEY itself.
     if (msg == WM_HOTKEY) {
-        DispatchWmHotkey(wparam);
+        DispatchWmHotkey(wparam, lparam, static_cast<DWORD>(GetMessageTime()));
         return true;
     }
     if (msg == kNotifyMessage || (msg == WM_TIMER && wparam == kLeaseTimerId)) {

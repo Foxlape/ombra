@@ -153,6 +153,11 @@ public:
     // Set before Start.
     using GameSessionSink = std::function<void(const std::wstring& exe_path, const std::wstring& name, int64_t qpc)>;
     void SetGameSessionSink(GameSessionSink sink) { game_sink_ = std::move(sink); }
+    // Called on the worker thread, in every mode, when the focused window's program starts or stops
+    // being a game (GameLibrary::GameFilter): its name, or empty. The hotkeys poll while one is
+    // focused (hotkeys.h). Set before Start.
+    using ForegroundGameSink = std::function<void(const std::wstring& name)>;
+    void SetForegroundGameSink(ForegroundGameSink sink) { foreground_game_sink_ = std::move(sink); }
     // Called once per change, on whichever thread made it: the Instant Replay switch (UserEnabled),
     // and whether footage is being kept (the supervisors' armed state). Set before Start.
     using ChangeSink = std::function<void(bool on)>;
@@ -199,6 +204,7 @@ private:
     void Wake(HWND foreground);
     void WorkerLoop();
     bool ScoreForeground(HWND hwnd, bool rescore);
+    void PublishForegroundGame(HWND hwnd);
     void Evaluate(const Settings& s);
     std::function<std::vector<WindowCandidate>()> window_snapshot_;  // SetWindowSnapshotForTest
     void ApplyArmed(bool armed);
@@ -235,6 +241,10 @@ private:
     ArmState               arm_;
     uint64_t               game_window_ = 0;  // the game window last named
     GameSessionSink        game_sink_;
+    ForegroundGameSink     foreground_game_sink_;
+    std::wstring           foreground_game_;  // what foreground_game_sink_ was last told
+    bool                   foreground_seen_ = false;  // the first pass looks without an event
+    HWND                   foreground_game_window_ = nullptr;  // the focused game's window, while one is
     ChangeSink             replay_sink_;
     ChangeSink             buffering_sink_;
     ReachSink              reach_sink_;

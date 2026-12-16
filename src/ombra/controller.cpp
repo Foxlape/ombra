@@ -437,9 +437,37 @@ void BufferController::WorkerLoop() {
                 scored_window_ = nullptr;
             }
         }
+        // After scoring, so a heuristic hit counts at once. A game already focused at start sends
+        // no foreground event, nor does one that closes and leaves no window focused: a later pass
+        // checks the focus is still its (in Always + displays only a wake gets here, so until then
+        // the hotkeys keep polling).
+        if (foreground) {
+            PublishForegroundGame(foreground);
+        } else if (!foreground_seen_ || foreground_game_window_) {
+            const HWND now = GetForegroundWindow();
+            if (!foreground_seen_ || now != foreground_game_window_) PublishForegroundGame(now);
+        }
 
         Evaluate(s);
     }
+}
+
+// One exe lookup per focus change; the list's copy (GameFilter) is taken only then too.
+void BufferController::PublishForegroundGame(HWND hwnd) {
+    foreground_seen_ = true;
+    if (!foreground_game_sink_) return;
+    std::wstring name;
+    if (hwnd && games_) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        const std::wstring exe = ResolveExeImagePath(pid);
+        games_->RescanIfOlderThan(kGameRescanAge);
+        if (!exe.empty() && games_->GameFilter()(exe)) name = ResolveGameName(exe);
+    }
+    foreground_game_window_ = name.empty() ? nullptr : hwnd;
+    if (name == foreground_game_) return;
+    foreground_game_ = name;
+    foreground_game_sink_(name);
 }
 
 // True when there's nothing more to learn from this window: the list knows it, it's ours, or it armed.

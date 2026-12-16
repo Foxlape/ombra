@@ -214,6 +214,27 @@ constexpr UINT kTrayCallbackMessage = WM_APP + 1;
 std::atomic<bool> g_display_off{false};
 std::atomic<BufferController*> g_controller_for_display{nullptr};
 HPOWERNOTIFY      g_display_notify = nullptr;
+
+// The focused game, from the controller's worker to the hotkeys (HotkeyManager::SetForegroundGame).
+// The controller starts before the hotkeys exist and stops after they are gone, so the last name
+// waits here for them.
+struct ForegroundGameRelay {
+    std::mutex      mutex;
+    std::wstring    name;
+    HotkeyRegistry* hotkeys = nullptr;
+
+    void Publish(const std::wstring& game) {
+        std::lock_guard<std::mutex> lock(mutex);
+        name = game;
+        if (hotkeys) hotkeys->SetForegroundGame(name);
+    }
+    void Attach(HotkeyRegistry* registry) {
+        std::lock_guard<std::mutex> lock(mutex);
+        hotkeys = registry;
+        if (hotkeys) hotkeys->SetForegroundGame(name);
+    }
+};
+ForegroundGameRelay g_foreground_game;
 // {6FE69556-704A-47A0-8F24-C28D936FDA47}; spelled out so this file doesn't need INITGUID.
 constexpr GUID kConsoleDisplayStateGuid = {0x6fe69556, 0x704a, 0x47a0,
                                            {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
@@ -1463,6 +1484,7 @@ int RunEngine(int argc, wchar_t** argv) {
             open_game = {exe_path.empty() ? std::string() : NarrowUtf8(exe_path.substr(slash == std::wstring::npos ? 0 : slash + 1)),
                          crash_upload::GameSessionGroup(entry_key), now, total_saves()};
         });
+    controller.SetForegroundGameSink([](const std::wstring& name) { g_foreground_game.Publish(name); });
     controller.Start();
     // On the pump thread, the one the window procedure runs on, so no change is missed between these.
     controller.SetDisplayOff(g_display_off.load(std::memory_order_relaxed));
@@ -1964,6 +1986,7 @@ int RunEngine(int argc, wchar_t** argv) {
         else      std::printf("  hotkey         %-22s %s FAILED to register\n", b.key.c_str(), b.spec.c_str());
     }
     if (hwnd && !Instance().isolated) g_hotkeys_for_engine = &hotkeys;
+    g_foreground_game.Attach(&hotkeys);
 
     // timedtest only: a timer thread ends the run after total_seconds, keeping [total_seconds]
     // usable as a scriptable test harness even though the pump thread is blocked in GetMessage
@@ -1998,7 +2021,7 @@ int RunEngine(int argc, wchar_t** argv) {
     }
     while (GetMessage(&msg, nullptr, 0, 0)) {
         if (msg.message == WM_HOTKEY) {
-            hotkeys.DispatchWmHotkey(msg.wParam);
+            hotkeys.DispatchWmHotkey(msg.wParam, msg.lParam, msg.time);
         } else if (msg.message == WM_TIMER && msg.hwnd == nullptr) {
             // Only timedtest's thread timer; window timers (the hotkey lease) go to their window.
             std::printf("\r  %u frames, %.1f MB", frames.load(),
@@ -2045,6 +2068,7 @@ int RunEngine(int argc, wchar_t** argv) {
     g_updater_for_engine = nullptr;
     if (updater) updater->Stop();
     g_hotkeys_for_engine = nullptr;
+    g_foreground_game.Attach(nullptr);
     hotkeys.Shutdown();
     if (resident) SetConsoleCtrlHandler(EngineConsoleCtrlHandler, FALSE);
     // Dropped here, not left to tray's own destructor further down: the message pump has already
