@@ -122,6 +122,12 @@
 //                                     a recording an earlier run left unfinished (a crash, a
 //                                     power cut), made playable at this engine's start; status
 //                                     lists it for the rest of the run
+//                        encoder     {"preset":string|null (as status "encoder_preset"; null: no
+//                                     encoder runs), "auto":bool (encode.preset "auto" picked it),
+//                                     "keeping_up":bool (false: status lists preset_slow or
+//                                     frames_dropped for it)}
+//                                     the preset the encoder runs changed, who picks it, or
+//                                     whether it keeps up
 //                        exiting     {}                    the engine is shutting down
 //                      A connection more than kMaxQueuedEvents behind, or one whose events can't
 //                      be written within 5 s, is closed (catch up with status after reconnecting).

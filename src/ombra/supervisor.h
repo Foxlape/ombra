@@ -126,6 +126,12 @@ public:
     using RingStorageLostCallback = std::function<void()>;
     void SetRingStorageLostCallback(RingStorageLostCallback cb) { ring_storage_lost_cb_ = std::move(cb); }
 
+    // Called on the watchdog thread when RunningPreset(), PresetAuto() or PresetOverloaded() changed
+    // (preset 0 and not overloaded while no encoder runs). Set before Start(). The engine raises the
+    // "encoder" event.
+    using EncoderStateCallback = std::function<void(int running_preset, bool is_auto, bool overloaded)>;
+    void SetEncoderStateCallback(EncoderStateCallback cb) { encoder_state_cb_ = std::move(cb); }
+
     // A hardware encoder that fails to open this many builds in a row is replaced by the CPU one for
     // the build that fails next; at startup, the first failure falls back. Every later full build
     // tries the hardware encoder again first (a fault, an arm, a settings change). Exposed for tests.
@@ -333,6 +339,12 @@ private:
                                                                          VideoCodec planned) const;
     // Reopen at a new resolution without tearing down the capture device or the ring.
     bool ReopenForResolution(uint32_t w, uint32_t h);
+    // Reopens the encoder (and its scaler) on the same capture, size unchanged; Recreate()s the
+    // capture first when `w` and `h` are given. Cuts a ring barrier.
+    bool ReopenEncodeStage(const char* context, uint32_t w = 0, uint32_t h = 0);
+    // A wanted preset the running encoder refused live (PresetChange other than kApplied): only a
+    // reopen applies it. Under reconfig_mutex_.
+    bool PresetWaitsForReopen(const Pacer& pacer) const;
     // Moves the current Pacer out, joins it, and records its per-generation counters.
     std::unique_ptr<Pacer> DetachAndStopPacer();
     // Capture::TryOpen + the encoder + RegisterSlot*kSlots + StartSegment. Throws
@@ -352,6 +364,8 @@ private:
     // Judges the pacer's encode times over each window (auto_preset.h): Auto steps preset_ faster,
     // an explicit preset (or Auto at p1) raises preset_overloaded_. Watchdog thread, reconfig_mutex_ held.
     void JudgePreset(const Pacer& pacer);
+    // Tells encoder_state_cb_ when the running preset or the verdict changed. Watchdog thread.
+    void TellEncoderState();
     // Pacer::Stop (joined) -> Encoder::Close -> Capture::Close. `out_fault`, if non-null, is
     // filled with why the generation was unhealthy — read here (after Pacer::Stop()'s join, before
     // the generation's objects are destroyed) because encoder.h's FaultReason() contract requires
@@ -386,6 +400,9 @@ private:
     int              judged_preset_ = 0;          // the preset_ the streaks below judged
     int              judged_over_ = 0;            // consecutive over-budget windows
     int              judged_clean_ = 0;           // consecutive windows within budget
+    int              told_preset_ = 0;            // what encoder_state_cb_ last heard
+    bool             told_overloaded_ = false;
+    bool             told_auto_ = false;
     std::chrono::steady_clock::time_point judged_since_;
     int              opened_preset_ = 0;         // watchdog thread / under reconfig_mutex_: the last Open's
     uint32_t         preset_logged_seq_ = 0;      // under reconfig_mutex_: the current pacer's last PresetReport::seq logged
@@ -442,6 +459,7 @@ private:
     std::optional<LUID>      EffectiveGameGpu() const;
     EncoderFallbackCallback  encoder_fallback_cb_;
     RingStorageLostCallback  ring_storage_lost_cb_;
+    EncoderStateCallback     encoder_state_cb_;
     EncoderLeakCallback      encoder_leak_cb_;
     int                      hw_open_failures_ = 0;  // watchdog thread only; see kHwOpenFailuresBeforeCpu
     bool                     on_cpu_fallback_  = false;  // watchdog thread only

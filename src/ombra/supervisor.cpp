@@ -629,6 +629,12 @@ void PipelineSupervisor::StartSegment(ICaptureSource& capture, IVideoEncoder& en
 // rebuild -- pending_barrier_qpc_ is already latched by then, so that rebuild drops the same
 // barrier this one would have.
 bool PipelineSupervisor::ReopenForResolution(uint32_t w, uint32_t h) {
+    if (!ReopenEncodeStage("resolution reopen", w, h)) return false;
+    resolution_change_count_.fetch_add(1, std::memory_order_release);
+    return true;
+}
+
+bool PipelineSupervisor::ReopenEncodeStage(const char* context, uint32_t w, uint32_t h) {
     std::unique_ptr<IVideoEncoder> old_encoder;
     std::unique_ptr<FrameScaler>   old_scaler;
     {
@@ -651,13 +657,14 @@ bool PipelineSupervisor::ReopenForResolution(uint32_t w, uint32_t h) {
     // new one (this generation's pacer has not started yet) -- the cut is genuinely empty. Before
     // Recreate, so the fallback rebuild after a failed one still drops it.
     pending_barrier_qpc_ = QpcNow();
-    if (!capture->Recreate(w, h)) return false;
+    if (w && h && !capture->Recreate(w, h)) return false;
 
     // Same adapter as the capture device that survives this reopen (CurrentEncodeAdapter), and a
-    // new scaler: Recreate replaced the slot textures its views pointed at.
+    // new scaler: the old one went with the encoder that registered its output (and Recreate
+    // replaced the slot textures its views pointed at).
     std::unique_ptr<IVideoEncoder> encoder;
     std::unique_ptr<FrameScaler>   scaler;
-    if (!OpenEncodeStage(*capture, /*fatal_open=*/false, "resolution reopen", encoder, scaler)) return false;
+    if (!OpenEncodeStage(*capture, /*fatal_open=*/false, context, encoder, scaler)) return false;
 
     IVideoEncoder* enc = encoder.get();
     FrameScaler*   scl = scaler.get();
@@ -667,8 +674,13 @@ bool PipelineSupervisor::ReopenForResolution(uint32_t w, uint32_t h) {
         encoder_ = std::move(encoder);
     }
     StartSegment(*capture, *enc, scl);
-    resolution_change_count_.fetch_add(1, std::memory_order_release);
     return true;
+}
+
+bool PipelineSupervisor::PresetWaitsForReopen(const Pacer& pacer) const {
+    const Pacer::PresetReport r = pacer.LastPresetChange();
+    return r.seq != 0 && r.result != IVideoEncoder::PresetChange::kApplied && r.preset != opened_preset_ &&
+           r.preset == preset_.load(std::memory_order_relaxed);
 }
 
 // Moves the current Pacer out, stops (joins) it and records its per-generation counters. Both
@@ -763,8 +775,17 @@ void PipelineSupervisor::LogPresetChange(const Pacer& pacer) {
     using PC = IVideoEncoder::PresetChange;
     Log::Info("encoder preset  %s %s", PresetName(r.preset).c_str(),
               r.result == PC::kApplied       ? "applied live"
-              : r.result == PC::kUnsupported ? "waits for the next encoder start (can't change live)"
-                                             : "failed live -- waits for the next encoder start");
+              : r.result == PC::kUnsupported ? "can't change live -- the encoder reopens"
+                                             : "failed live -- the encoder reopens");
+}
+
+void PipelineSupervisor::TellEncoderState() {
+    const int  preset = running_preset_.load(std::memory_order_relaxed);
+    const bool over   = preset_overloaded_.load(std::memory_order_relaxed);
+    const bool is_auto = preset_auto_.load(std::memory_order_relaxed);
+    if (preset == told_preset_ && over == told_overloaded_ && is_auto == told_auto_) return;
+    told_preset_ = preset, told_overloaded_ = over, told_auto_ = is_auto;
+    if (encoder_state_cb_) encoder_state_cb_(preset, is_auto, over);
 }
 
 void PipelineSupervisor::JudgePreset(const Pacer& pacer) {
@@ -1101,6 +1122,7 @@ void PipelineSupervisor::WatchdogLoop() {
             judged_pacer_ = nullptr;  // no encoder: no preset running, nothing overloaded
             preset_overloaded_.store(false, std::memory_order_relaxed);
             running_preset_.store(0, std::memory_order_relaxed);
+            TellEncoderState();
             if (ring_ && ring_->ReleaseIfIdle(QpcNow())) {
                 Log::Info("pipeline disarmed for a whole buffer length -- ring memory released");
                 if (on_ring_released_) on_ring_released_();
@@ -1162,6 +1184,7 @@ void PipelineSupervisor::WatchdogLoop() {
             preset_overloaded_.store(false, std::memory_order_relaxed);
             running_preset_.store(0, std::memory_order_relaxed);
         }
+        TellEncoderState();
         if (encoder != late_encoder_) late_encoder_ = encoder, late_logged_ = 0;
         // A rebuilt encoder can reuse the old one's address; its count starts lower, so resync quietly.
         if (const uint64_t late = encoder->LateFrames(); late < late_logged_) {
@@ -1237,6 +1260,26 @@ void PipelineSupervisor::WatchdogLoop() {
             // Withdrawn (PendingResize) or none: the same size coming back later settles from zero.
             resize_debounce_w_ = 0;
             resize_debounce_h_ = 0;
+            // An encoder that can't change its preset live gets it now, the user's or Auto's: waiting
+            // for some later reopen left a Save doing nothing and Auto stalled after one step.
+            if (pacer_ && PresetWaitsForReopen(*pacer_)) {
+                const int want = preset_.load(std::memory_order_relaxed);
+                Log::Info("encoder preset  reopening the encoder at p%d", want);
+                if (ReopenEncodeStage("preset reopen")) {
+                    healthy_since = std::chrono::steady_clock::now();
+                    continue;
+                }
+                Log::Warn("preset reopen failed -- falling back to a full pipeline rebuild");
+                rebuilding_.store(true, std::memory_order_release);
+                TeardownGeneration();
+                const int attempt = static_cast<int>(rebuild_count_.load(std::memory_order_acquire)) + 1;
+                if (!RebuildWithBackoff(attempt, backoff_index)) {
+                    if (!running_.load(std::memory_order_acquire)) return;
+                    continue;
+                }
+                healthy_since = std::chrono::steady_clock::now();
+                continue;
+            }
             if (target_.mode != CaptureTarget::Mode::Monitor && MaybeSwitchWindow(*capture, backoff_index)) {
                 if (!running_.load(std::memory_order_acquire)) return;
                 healthy_since = std::chrono::steady_clock::now();

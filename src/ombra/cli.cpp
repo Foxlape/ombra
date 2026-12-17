@@ -624,6 +624,12 @@ std::wstring DescribeEvent(const JsonValue& ev) {
     if (name == "game_start") return text + L"Game started: " + Wide(StrField(ev, "game"));
     if (name == "game_end") return text + L"Game ended: " + Wide(StrField(ev, "game"));
     if (name == "exiting") return text + L"" OMBRA_PRODUCT_NAME " is exiting";
+    if (name == "encoder") {
+        const std::string preset = StrField(ev, "preset");
+        if (preset.empty()) return text + L"Encoder stopped";
+        text += L"Encoder preset " + Wide(preset) + (flag("auto") ? L" (Auto)" : L"");
+        return text + (flag("keeping_up") ? L"" : L", can't keep up");
+    }
     if (name == "clip_saved") {
         const std::string app = StrField(ev, "app");
         text += L"Clip saved" + (app.empty() ? std::wstring() : L" for " + Wide(app));

@@ -755,6 +755,79 @@ private:
 };
 }  // namespace
 
+namespace {
+// x264 (no live preset change: IVideoEncoder's kUnsupported default) that notes each preset it opens at.
+class PresetSpyEncoder final : public IVideoEncoder {
+public:
+    PresetSpyEncoder(std::mutex& m, std::vector<std::string>& seen)
+        : inner_(CreateVideoEncoder(EncoderBackend::X264)), m_(m), seen_(seen) {}
+    bool Open(ID3D11Device* d, uint32_t w, uint32_t h, uint32_t fps, uint32_t kbps, uint32_t key, const EncoderOptions& o) override {
+        Note(o);
+        return inner_->Open(d, w, h, fps, kbps, key, o);
+    }
+    bool TryOpen(ID3D11Device* d, uint32_t w, uint32_t h, uint32_t fps, uint32_t kbps, uint32_t key, const EncoderOptions& o) override {
+        Note(o);
+        return inner_->TryOpen(d, w, h, fps, kbps, key, o);
+    }
+    VideoCodec                  Codec() const override { return inner_->Codec(); }
+    VideoCodec                  CodecFor(VideoCodec) const override { return VideoCodec::H264; }
+    const std::vector<uint8_t>& SequenceParams() const override { return inner_->SequenceParams(); }
+    bool RegisterSlot(ID3D11Texture2D* t, uint32_t w, uint32_t h) override { return inner_->RegisterSlot(t, w, h); }
+    AccessUnit EncodeSlot(uint32_t a, uint32_t b, uint32_t c, uint64_t d) override { return inner_->EncodeSlot(a, b, c, d); }
+    void               UnlockLast() override { inner_->UnlockLast(); }
+    bool               Faulted() const override { return inner_->Faulted(); }
+    const std::string& FaultReason() const override { return inner_->FaultReason(); }
+    std::string        FaultCode() const override { return inner_->FaultCode(); }
+    void               Close() override { inner_->Close(); }
+
+private:
+    void Note(const EncoderOptions& o) {
+        std::lock_guard<std::mutex> lock(m_);
+        seen_.push_back(o.preset);
+    }
+    std::unique_ptr<IVideoEncoder> inner_;
+    std::mutex&                    m_;
+    std::vector<std::string>&      seen_;
+};
+}  // namespace
+
+// AMF, Quick Sync and x264 can't change the preset on an open encoder: a Save (or Auto's step) must
+// reopen it at once, not wait for some later rebuild.
+TEST_CASE("gpu: an encoder that can't change its preset live is reopened at the new one" * doctest::test_suite("gpu")) {
+    std::mutex               m;
+    std::vector<std::string> opened;
+    const auto               opens = [&] {
+        std::lock_guard<std::mutex> lock(m);
+        return opened;
+    };
+    EncoderOptions opts;
+    opts.preset = "p6";
+    PipelineRig rig(L"preset-reopen", opts);
+    rig.supervisor.SetEncoderFactory([&](EncoderBackend) -> std::unique_ptr<IVideoEncoder> {
+        return std::make_unique<PresetSpyEncoder>(m, opened);
+    });
+    rig.Start();
+    std::this_thread::sleep_for(1000ms);
+    REQUIRE(opens() == std::vector<std::string>{"p6"});
+    const uint64_t rebuilds = rig.supervisor.RebuildCount();
+
+    PipelineSupervisor::SupervisorReconfigParams req;
+    req.tier                = ApplyTier::Free;
+    req.encoder_opts        = opts;
+    req.encoder_opts.preset = "p2";
+    REQUIRE(rig.supervisor.RequestReconfigure(req));
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (opens().size() < 2 && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(20ms);
+    CHECK(opens() == std::vector<std::string>{"p6", "p2"});
+    CHECK(rig.supervisor.RebuildCount() == rebuilds);  // the encoder alone, not a fault rebuild
+
+    // Applied once: no reopen loop, and the reopened encoder records.
+    std::this_thread::sleep_for(3500ms);
+    CHECK(opens().size() == 2);
+    CHECK(rig.supervisor.RunningPreset() == 2);
+    REQUIRE(rig.Save(QpcNow()) == SaveOutcome::kSaved);
+}
+
 // H.264 past 4096 wide, or a tiny window: the GPU encoder is opened again at the size scaled into
 // its range, not swapped for x264.
 TEST_CASE("gpu: a size the hardware encoder refuses is scaled into its range, not sent to the CPU" *
@@ -1448,15 +1521,13 @@ TEST_CASE("gpu: each live-apply tier on a running pipeline leaves saves working"
         CHECK(res.tier == ApplyTier::Free);
         CHECK_FALSE(res.buffer_dropped);
         CHECK(rig.supervisor.RebuildCount() == rebuilds);
-        // The pacer hands it to the running encoder between two ticks; whether that encoder could
-        // change it live depends on the GPU, so only the attempt is checked.
+        // The running encoder takes it between two ticks, or (one that can't change it live) is
+        // reopened at it: either way it runs p3 within a few watchdog polls.
         const auto deadline = std::chrono::steady_clock::now() + 2s;
-        while (rig.supervisor.CurrentPresetChange().seq == 0 && std::chrono::steady_clock::now() < deadline)
+        while (rig.supervisor.RunningPreset() != 3 && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(20ms);
-        const Pacer::PresetReport report = rig.supervisor.CurrentPresetChange();
-        CHECK(report.seq == 1);
-        CHECK(report.preset == 3);
-        CHECK(report.result != IVideoEncoder::PresetChange::kFailed);
+        CHECK(rig.supervisor.RunningPreset() == 3);
+        CHECK(rig.supervisor.RebuildCount() == rebuilds);
         std::this_thread::sleep_for(1000ms);
         save_now();
     }

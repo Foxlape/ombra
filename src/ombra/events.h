@@ -23,7 +23,7 @@ namespace ombra {
 // The events this engine raises, in the order `subscribe` lists them.
 inline constexpr const char* kEventNames[] = {"replay", "buffering", "game_start", "game_end",
                                               "clip_saved", "recording_started", "recording_stopped",
-                                              "recording_recovered", "exiting"};
+                                              "recording_recovered", "encoder", "exiting"};
 // A connection this far behind is dropped (it catches up with `status` when it comes back).
 inline constexpr size_t kMaxQueuedEvents = 64;
 

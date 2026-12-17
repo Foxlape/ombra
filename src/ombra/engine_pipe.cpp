@@ -1485,9 +1485,11 @@ JsonValue PipeRequest::OnGetStatus() {
     // before the first pipeline build.
     if (const auto params = supervisor.CurrentParams(); params.width > 0)
         resp.Set("encoder_codec", JsonValue::MakeStr(VideoCodecName(params.codec)));
-    // The preset the encoder runs (under encode.preset "auto", the one it picked); absent with no pipeline.
-    if (const int preset = supervisor.RunningPreset(); preset > 0)
+    // The preset the encoder runs, and whether Auto picked it; both absent with no pipeline.
+    if (const int preset = supervisor.RunningPreset(); preset > 0) {
         resp.Set("encoder_preset", JsonValue::MakeStr(PresetName(preset)));
+        resp.Set("encoder_preset_auto", JsonValue::MakeBool(supervisor.PresetAuto()));
+    }
     if (HotkeyRegistry* hk = g_hotkeys_for_engine.load()) {
         const HotkeyStatus hs = hk->Status();
         JsonValue o = JsonValue::MakeObject();

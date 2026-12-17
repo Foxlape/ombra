@@ -1370,6 +1370,14 @@ int RunEngine(int argc, wchar_t** argv) {
                 if (EngineSelfRestart("encoder_leaks")) problem(L"engine_restart_gpu_hang");
             });
         }
+        // Rare (a preset change, a verdict held for windows), so the watchdog may raise it.
+        mp->supervisor->SetEncoderStateCallback([&events](int preset, bool is_auto, bool overloaded) {
+            events.PublishIfActive("encoder", [&](JsonValue& f, JsonValue&) {
+                f.Set("preset", preset > 0 ? JsonValue::MakeStr(PresetName(preset)) : JsonValue{});
+                f.Set("auto", JsonValue::MakeBool(is_auto));
+                f.Set("keeping_up", JsonValue::MakeBool(!overloaded));
+            });
+        });
         mp->supervisor->SetRingReleaseCallbacks(
             [audio_gate] {
                 std::lock_guard<std::mutex> lock(audio_gate->mutex);
