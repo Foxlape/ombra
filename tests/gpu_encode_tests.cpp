@@ -591,8 +591,12 @@ TEST_CASE("gpu: every NVENC preset gives one frame out for one frame in" * docte
 // A live preset change keeps the stream headers and the GOP, and carries Open's overrides: p7 with
 // H.264's own lookahead back on would fault every frame with NEED_MORE_INPUT. HEVC's presets differ
 // in reference count, so its change is undone and waits for the next Open.
-TEST_CASE("gpu: NVENC changes preset live without new headers or a key frame" * doctest::test_suite("gpu")) {
-    const EncodeAdapter adapter = NvidiaAdapter();
+namespace {
+// Opens each codec at p4, encodes, then switches to p7 and p1 between frames: `want(codec)` is the
+// result each switch must give, and the stream keeps its headers with no key frame after the first.
+// p7 and p1 land on different presets for every backend (AMF maps p1..p7 onto three).
+void LivePresetChanges(const EncodeAdapter& adapter,
+                       IVideoEncoder::PresetChange (*want)(VideoCodec)) {
     winrt::com_ptr<ID3D11Device>        device;
     winrt::com_ptr<ID3D11DeviceContext> context;
     std::string                         error;
@@ -630,12 +634,10 @@ TEST_CASE("gpu: NVENC changes preset live without new headers or a key frame" * 
             }
         };
         encode(0);
-        const auto want = codec == VideoCodec::HEVC ? IVideoEncoder::PresetChange::kUnsupported
-                                                    : IVideoEncoder::PresetChange::kApplied;
         uint64_t next = 4;
         for (const char* preset : {"p7", "p1"}) {
             INFO(preset);
-            CHECK(encoder->SetPreset(preset) == want);
+            CHECK(encoder->SetPreset(preset) == want(codec));
             CHECK_FALSE(encoder->Faulted());
             CHECK(encoder->SequenceParams() == headers);
             encode(next);
@@ -643,6 +645,24 @@ TEST_CASE("gpu: NVENC changes preset live without new headers or a key frame" * 
         }
         encoder->Close();
     }
+}
+}  // namespace
+
+TEST_CASE("gpu: NVENC changes preset live without new headers or a key frame" * doctest::test_suite("gpu")) {
+    // HEVC's presets differ in reference count, so NVENC refuses that change (nvenc_impl.inl).
+    LivePresetChanges(NvidiaAdapter(), [](VideoCodec codec) {
+        return codec == VideoCodec::HEVC ? IVideoEncoder::PresetChange::kUnsupported
+                                         : IVideoEncoder::PresetChange::kApplied;
+    });
+}
+
+TEST_CASE("gpu: AMF changes preset live in every codec without a key frame" * doctest::test_suite("gpu")) {
+    const auto amd = AmdAdapter();
+    if (!amd) {
+        MESSAGE("no AMD adapter: skipped");
+        return;
+    }
+    LivePresetChanges(*amd, [](VideoCodec) { return IVideoEncoder::PresetChange::kApplied; });
 }
 
 TEST_CASE("x264 on WARP round-trips solid colours, tags BT.709 limited, flags key frames") {

@@ -538,10 +538,47 @@ bool AmfEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fps
     // it here. AV1's is a sequence header OBU, which the mux parses itself.
     if (!av1 && !IsAnnexB(sequence_params_)) return OpenFailed("ExtraData is not Annex B parameter sets", AMF_OK);
 
+    preset_        = options.preset;
     pts_per_frame_ = AMF_SECOND / static_cast<int64_t>(fps ? fps : 60);
     Log::Info("amf encoder       %s %ux%u @%u  %s  %u kbps  preset %s", VideoCodecName(codec_), w, h, fps,
               options.rate_control.c_str(), bitrate_kbps, options.preset.c_str());
     return true;
+}
+
+// The quality preset is a property the encoder takes between two submits. On a 780M (runtime
+// 1.5.2) a change between p1 and p7 applies from the next frame for H.264, HEVC and AV1: encode time
+// follows it, no key frame, the in-band parameter sets stay byte-identical and the frames after it
+// decode clean (ombra-encbench with OMBRA_ENCBENCH_SWITCH, 2026-12-18). A driver that refuses it,
+// or reads back another value, is left as it was and the preset waits for a reopen. Not logged:
+// this runs on the pacer thread, and the caller logs the result.
+IVideoEncoder::PresetChange AmfEncoder::SetPreset(const std::string& preset) {
+    if (!encoder_ || faulted_.load(std::memory_order_acquire)) return PresetChange::kFailed;
+    if (preset == preset_) return PresetChange::kApplied;
+    const wchar_t* name = codec_ == VideoCodec::AV1  ? AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET
+                        : codec_ == VideoCodec::HEVC ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET
+                                                     : AMF_VIDEO_ENCODER_QUALITY_PRESET;
+    const amf_int64 want = codec_ == VideoCodec::AV1  ? AmfAv1QualityPresetFor(preset)
+                         : codec_ == VideoCodec::HEVC ? AmfHevcQualityPresetFor(preset)
+                                                      : AmfQualityPresetFor(preset);
+    amf_int64 old = -1;
+    if (encoder_->GetProperty(name, &old) != AMF_OK) return PresetChange::kUnsupported;
+    if (old == want) {  // p1..p7 map onto three AMF presets: nothing to change
+        preset_ = preset;
+        return PresetChange::kApplied;
+    }
+    amf_int64 now = -1;
+    if (encoder_->SetProperty(name, want) == AMF_OK && encoder_->GetProperty(name, &now) == AMF_OK && now == want) {
+        preset_ = preset;
+        return PresetChange::kApplied;
+    }
+    // Put back what the encoder had; one that won't take its own value back can't be trusted.
+    AMF_RESULT res = encoder_->SetProperty(name, old);
+    if (res == AMF_OK) res = encoder_->GetProperty(name, &now);
+    if (res != AMF_OK || now != old) {
+        ReportFault("restoring the quality preset after a refused change", res);
+        return PresetChange::kFailed;
+    }
+    return PresetChange::kUnsupported;
 }
 
 bool AmfEncoder::RegisterSlot(ID3D11Texture2D* tex, uint32_t, uint32_t) {

@@ -95,6 +95,7 @@ public:
     void Close() override;
     uint64_t LateFrames() const override { return late_frames_.load(std::memory_order_relaxed); }
     int64_t  LongestWaitMs() const override { return longest_wait_ms_.load(std::memory_order_relaxed); }
+    PresetChange SetPreset(const std::string& preset) override;
 
     AmfEncoder() = default;
     AmfEncoder(const AmfEncoder&) = delete;
@@ -121,6 +122,7 @@ private:
     VideoCodec                    codec_ = VideoCodec::H264;
     std::optional<SizeRange>      size_limits_;  // the component's input caps, read in Open
     std::vector<uint8_t>          sequence_params_;
+    std::string                   preset_;
     // Frames SubmitInput took that QueryOutput hasn't returned. One frame in, one out keeps it at
     // 0 between ticks; a timed-out QueryOutput leaves 1. Pacer thread, then Close after its join.
     uint32_t                      in_flight_ = 0;
