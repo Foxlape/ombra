@@ -158,7 +158,7 @@ TEST_CASE("migration: a config from before Record's default keeps its keys; a cu
     CHECK(sparse_cfg.hotkeys_toggle_record.empty());
 
     // A file that has the Record key (written since it existed), even empty, stays as it is.
-    JsonValue cur_root = ParseJson(R"({"config_version": 1, "hotkeys": {"toggle_buffer": "Alt+F9", "toggle_record": ""}})");
+    JsonValue cur_root = ParseJson(R"({"config_version": 2, "hotkeys": {"toggle_buffer": "Alt+F9", "toggle_record": ""}})");
     CHECK_FALSE(MigrateLegacyConfig(cur_root));
     Config cur_cfg;
     CHECK(ApplyConfigPatch(cur_cfg, cur_root).rejected.empty());
@@ -180,7 +180,7 @@ TEST_CASE("migration: the old poll default becomes auto once; a later choice of 
 
     // A migrated (or new) file, with the user picking poll afterwards: left alone.
     JsonValue chosen_root =
-        ParseJson(R"({"config_version": 1, "hotkeys": {"backend": "poll", "toggle_record": ""}})");
+        ParseJson(R"({"config_version": 2, "hotkeys": {"backend": "poll", "toggle_record": ""}})");
     CHECK_FALSE(MigrateLegacyConfig(chosen_root));
     Config chosen_cfg;
     CHECK(ApplyConfigPatch(chosen_cfg, chosen_root).rejected.empty());
@@ -200,6 +200,28 @@ TEST_CASE("migration: the old poll default becomes auto once; a later choice of 
     Config ll_cfg;
     CHECK(ApplyConfigPatch(ll_cfg, ll_root).rejected.empty());
     CHECK(ll_cfg.hotkeys_backend == "ll_hook");
+}
+
+TEST_CASE("migration: the old p4 default becomes auto once; a later choice of p4 stays") {
+    JsonValue old_root = ParseJson(R"({"config_version": 1, "encode": {"preset": "p4"}, "hotkeys": {"toggle_record": ""}})");
+    CHECK(MigrateLegacyConfig(old_root));
+    Config old_cfg;
+    CHECK(ApplyConfigPatch(old_cfg, old_root).rejected.empty());
+    CHECK(old_cfg.encode_preset == "auto");
+
+    JsonValue chosen_root = ParseJson(R"({"config_version": 2, "encode": {"preset": "p4"}, "hotkeys": {"toggle_record": ""}})");
+    CHECK_FALSE(MigrateLegacyConfig(chosen_root));
+    Config chosen_cfg;
+    CHECK(ApplyConfigPatch(chosen_cfg, chosen_root).rejected.empty());
+    CHECK(chosen_cfg.encode_preset == "p4");
+
+    JsonValue other_root = ParseJson(R"({"config_version": 1, "encode": {"preset": "p2"}, "hotkeys": {"toggle_record": ""}})");
+    CHECK(MigrateLegacyConfig(other_root));
+    Config other_cfg;
+    CHECK(ApplyConfigPatch(other_cfg, other_root).rejected.empty());
+    CHECK(other_cfg.encode_preset == "p2");
+
+    CHECK(Config{}.encode_preset == "auto");
 }
 
 TEST_CASE("hotkey registry: an action with no shortcut is neither bound nor reported") {

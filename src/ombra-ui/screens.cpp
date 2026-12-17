@@ -196,6 +196,7 @@ const OptionLabel kOptionLabels[] = {
     { "encode.rate_control",   "vbr",      N_(L"Variable (VBR)") },
     { "encode.rate_control",   "cbr",      N_(L"Constant (CBR)") },
     { "encode.rate_control",   "cqp",      N_(L"Constant quality") },
+    { "encode.preset",         "auto",     N_(L"Auto") },
     { "encode.preset",         "p1",       N_(L"P1 - fastest") },
     { "encode.preset",         "p2",       L"P2" },
     { "encode.preset",         "p3",       L"P3" },

@@ -1165,7 +1165,7 @@ JsonValue UsageSettings(const JsonValue& flat) {
             std::string&           s = value.str;
             if (k == "ui.accent" && s.rfind('#', 0) == 0) s = "custom";
             else if (k == "ui.theme" && s.rfind("user", 0) == 0) s = "user";
-            else if (k == "encode.preset" && !(s.size() == 2 && s[0] == 'p' && s[1] >= '1' && s[1] <= '7')) s = "other";
+            else if (k == "encode.preset" && s != "auto" && !(s.size() == 2 && s[0] == 'p' && s[1] >= '1' && s[1] <= '7')) s = "other";
         }
         out.Set(key, std::move(value));
     }

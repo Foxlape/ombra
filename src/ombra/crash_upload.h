@@ -259,7 +259,7 @@ inline constexpr const char* kUsageSettingsNever[] = {"output.root",      "buffe
                                                       "addons"};
 
 // The allow-listed part of SerializeConfigFlat's output: kUsageSettingsSent as they are, except
-// ui.accent's #rrggbb as "custom", ui.theme's user<n> as "user" and an encode.preset outside p1-p7
+// ui.accent's #rrggbb as "custom", ui.theme's user<n> as "user" and an encode.preset outside auto and p1-p7
 // as "other"; kUsageSettingsChangedOnly as booleans. Anything else is dropped.
 JsonValue UsageSettings(const JsonValue& flat);
 

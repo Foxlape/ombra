@@ -39,11 +39,12 @@ constexpr auto kHealthyResetThreshold = std::chrono::seconds(10);
 
 constexpr auto kWatchdogPollInterval = std::chrono::milliseconds(200);
 
-// encode.preset as the PresetIndex an encoder opens with; p4 (the default) for a hand-edited value.
+// encode.preset as the PresetIndex an encoder opens with; Auto's start for a hand-edited value.
 int WantedPreset(const std::string& preset) {
     if (const int index = PresetIndex(preset)) return index;
-    Log::Warn("encode.preset \"%s\" isn't p1-p7 -- encoding at p4", preset.c_str());
-    return 4;
+    if (!IsAutoPreset(preset))
+        Log::Warn("encode.preset \"%s\" isn't auto or p1-p7 -- encoding at p%d", preset.c_str(), kAutoStartPreset);
+    return kAutoStartPreset;
 }
 
 // A resolution reopen must not fire until the pending size has held
@@ -1240,7 +1241,7 @@ void PipelineSupervisor::WatchdogLoop() {
 bool PipelineSupervisor::RequestReconfigure(const SupervisorReconfigParams& req) {
     // Every accepted tier stores the preset: the running pacer applies it, or the next Open does
     // (Pacer::SetPresetSource). Quiet: the constructor already warned about a hand-edited value.
-    const int preset = PresetIndex(req.encoder_opts.preset) ? PresetIndex(req.encoder_opts.preset) : 4;
+    const int preset = PresetIndex(req.encoder_opts.preset) ? PresetIndex(req.encoder_opts.preset) : kAutoStartPreset;
     if (req.tier == ApplyTier::Free) {
         preset_.store(preset, std::memory_order_relaxed);
         capture_cursor_ = req.capture_cursor;

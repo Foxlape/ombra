@@ -420,7 +420,9 @@ void InsertNested(JsonValue& root, const std::string& dotted_key, JsonValue valu
 // that choice on every start.
 //   1: hotkeys.backend "poll" -> "auto" (the default moved; the default config wrote every key).
 constexpr const char* kConfigVersionKey = "config_version";
-constexpr int         kConfigVersion    = 1;
+//   2: encode.preset "p4" -> "auto" (the default moved; p4 was the old default, so a file can't tell it
+//      from a chosen p4).
+constexpr int         kConfigVersion    = 2;
 
 // Keys this build deleted. Old config.json files still carry them (the default config wrote
 // every key): validation skips them quietly and SaveConfig drops them from the file.
@@ -1442,6 +1444,14 @@ bool MigrateLegacyConfig(JsonValue& root) {
             backend->str = "auto";
             Log::Info("config  hotkeys.backend poll -> auto: the default changed, and a file from "
                       "before it can't tell a chosen poll from the old default");
+        }
+    }
+    if (version < 2) {
+        if (JsonValue* preset = FindConfigKey(root, "encode.preset");
+            preset && preset->type == JsonValue::Type::String && preset->str == "p4") {
+            preset->str = "auto";
+            Log::Info("config  encode.preset p4 -> auto: the default changed, and a file from "
+                      "before it can't tell a chosen p4 from the old default");
         }
     }
     if (version < kConfigVersion || version_malformed) {

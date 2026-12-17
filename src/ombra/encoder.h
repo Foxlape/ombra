@@ -42,6 +42,10 @@ inline int PresetIndex(const std::string& preset) {
 }
 inline std::string PresetName(int index) { return std::string{'p', static_cast<char>('0' + index)}; }
 
+// encode.preset "auto": the engine picks the preset itself. It starts at kAutoStartPreset.
+inline bool IsAutoPreset(const std::string& preset) { return preset == "auto"; }
+constexpr int kAutoStartPreset = 4;
+
 // Test seam: makes every encoder treat AV1 as unsupported, so the H.264 fallback can be exercised
 // on a GPU that has AV1.
 void SetAv1UnsupportedForTest(bool unsupported);

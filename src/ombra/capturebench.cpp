@@ -378,9 +378,11 @@ AutotuneRecommendation RecommendPreset(const std::string& current_preset, uint32
         return rec;
     }
 
+    // Auto encodes at its start preset until it steps, which is what this run measured.
+    const std::string measured = current_preset == "auto" ? PresetName(kAutoStartPreset) : current_preset;
     int idx = -1;
     for (size_t i = 0; i < std::size(kPresetOrder); ++i) {
-        if (current_preset == kPresetOrder[i]) { idx = static_cast<int>(i); break; }
+        if (measured == kPresetOrder[i]) { idx = static_cast<int>(i); break; }
     }
     if (idx <= 0) {
         rec.reason = "using most of the frame budget even at the fastest preset — try a lower "
