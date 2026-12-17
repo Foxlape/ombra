@@ -284,6 +284,27 @@ TEST_CASE("conditions: frames are judged only when a clip would stutter, and say
     CHECK(JudgeFrames({120, 0, 0, 0}, 60, true).kind == K::None);
 }
 
+TEST_CASE("conditions: a slow explicit preset replaces the frame condition it causes") {
+    using K = FrameCondition::Kind;
+    // Its drops' severity carries over; one entry, not two.
+    const FrameCounts dropping{120, 6800, 40, 400};
+    FrameCondition c = WithSlowPreset(JudgeFrames(dropping, 60, true), dropping, 7);
+    CHECK(c.kind == K::PresetSlow);
+    CHECK(c.preset == 7);
+    CHECK(c.severity == ConditionSeverity::Danger);
+    CHECK(c.dropped_pct == doctest::Approx(5.556).epsilon(0.01));
+    CHECK(c.seconds == 120);
+    // No drops yet: still there, as a warning.
+    const FrameCounts clean{120, 7200, 300, 0};
+    c = WithSlowPreset(JudgeFrames(clean, 60, true), clean, 5);
+    CHECK(c.kind == K::PresetSlow);
+    CHECK(c.severity == ConditionSeverity::Warning);
+    CHECK(c.dropped_pct == 0);
+    // A slow game's condition gives way to it too.
+    const FrameCounts slow_game{120, 7200, 1560, 0};
+    CHECK(WithSlowPreset(JudgeFrames(slow_game, 60, true), slow_game, 6).kind == K::PresetSlow);
+}
+
 TEST_CASE("engine pipe api: status answers, internal commands don't exist there") {
     HandlerRig rig;
     const JsonValue status = rig.ApiRequest("status");

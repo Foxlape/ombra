@@ -1340,17 +1340,20 @@ static JsonValue FrameHealthJson(const FrameCounts& c) {
 // get_status.conditions' entry for `c`, null for None. Numbers unrounded: a client rounds to show
 // them, and "dropped none" needs an exact 0.
 static JsonValue FrameConditionJson(const FrameCondition& c) {
-    if (c.kind == FrameCondition::Kind::None) return JsonValue{};
-    const bool dropped = c.kind == FrameCondition::Kind::FramesDropped;
+    using K = FrameCondition::Kind;
+    if (c.kind == K::None) return JsonValue{};
     JsonValue o = JsonValue::MakeObject();
-    o.Set("kind", JsonValue::MakeStr(dropped ? "frames_dropped" : "source_fps"));
+    o.Set("kind", JsonValue::MakeStr(c.kind == K::FramesDropped ? "frames_dropped"
+                                     : c.kind == K::SourceFps   ? "source_fps"
+                                                                : "preset_slow"));
     o.Set("severity", JsonValue::MakeStr(c.severity == ConditionSeverity::Danger ? "danger" : "warning"));
     o.Set("seconds", JsonValue::MakeNum(c.seconds));
     o.Set("dropped_pct", JsonValue::MakeNum(c.dropped_pct));
-    if (!dropped) {
+    if (c.kind == K::SourceFps) {
         o.Set("sent_fps", JsonValue::MakeNum(c.sent_fps));
         o.Set("fps", JsonValue::MakeNum(c.fps));
     }
+    if (c.kind == K::PresetSlow) o.Set("preset", JsonValue::MakeStr(PresetName(c.preset)));
     return o;
 }
 
@@ -1443,7 +1446,13 @@ JsonValue PipeRequest::OnGetStatus() {
         resp.Set("frames", FrameHealthJson(counts));
         if (supervisor.Armed() && !controller.CurrentExclusiveGame()) {
             const bool judge_source = cfg.capture_target == "game" && !game.empty();
-            JsonValue c = FrameConditionJson(JudgeFrames(counts, save_ctx.fps.load(), judge_source));
+            FrameCondition frames = JudgeFrames(counts, save_ctx.fps.load(), judge_source);
+            // "Use Auto" is the fix, so only a preset Auto could beat: not Auto itself, nor p1, the
+            // fastest (overloaded there, the drops stay frames_dropped).
+            if (const int running = supervisor.RunningPreset();
+                running > 1 && supervisor.PresetOverloaded() && !supervisor.PresetAuto())
+                frames = WithSlowPreset(frames, counts, running);
+            JsonValue c = FrameConditionJson(frames);
             if (c.type == JsonValue::Type::Object) conditions.arr.push_back(std::move(c));
         }
     }
@@ -1476,6 +1485,9 @@ JsonValue PipeRequest::OnGetStatus() {
     // before the first pipeline build.
     if (const auto params = supervisor.CurrentParams(); params.width > 0)
         resp.Set("encoder_codec", JsonValue::MakeStr(VideoCodecName(params.codec)));
+    // The preset the encoder runs (under encode.preset "auto", the one it picked); absent with no pipeline.
+    if (const int preset = supervisor.RunningPreset(); preset > 0)
+        resp.Set("encoder_preset", JsonValue::MakeStr(PresetName(preset)));
     if (HotkeyRegistry* hk = g_hotkeys_for_engine.load()) {
         const HotkeyStatus hs = hk->Status();
         JsonValue o = JsonValue::MakeObject();

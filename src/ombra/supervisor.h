@@ -261,6 +261,10 @@ public:
     // True while the encoder can't keep up at the preset in use and nothing faster is left to try
     // automatically: an explicit preset, or Auto at p1.
     bool PresetOverloaded() const { return preset_overloaded_.load(std::memory_order_relaxed); }
+    // The preset the running encoder uses (PresetIndex), 0 with no pipeline. Under Auto, what it picked.
+    int RunningPreset() const { return running_preset_.load(std::memory_order_relaxed); }
+    // encode.preset "auto" as the supervisor last applied it (it may trail the config by a reconfigure).
+    bool PresetAuto() const { return preset_auto_.load(std::memory_order_relaxed); }
     // The current generation's last live preset change (Pacer::LastPresetChange); seq 0 for none.
     Pacer::PresetReport CurrentPresetChange() const;
 
@@ -375,10 +379,13 @@ private:
     // running pacer applies it live (Pacer::SetPresetSource) and every Open reads it.
     std::atomic<int> preset_{4};
     std::atomic<bool> preset_auto_{false};        // encode.preset "auto": the watchdog may step preset_
-    std::atomic<bool> preset_overloaded_{false};  // the last window's encodes used most of a frame period
+    std::atomic<bool> preset_overloaded_{false};  // PresetOverloadedAfter's verdict (auto_preset.h)
+    std::atomic<int>  running_preset_{0};         // RunningPreset(); JudgePreset publishes it
     const Pacer*     judged_pacer_ = nullptr;     // JudgePreset's: the pacer its window belongs to
     TickCounters     judged_base_;
+    int              judged_preset_ = 0;          // the preset_ the streaks below judged
     int              judged_over_ = 0;            // consecutive over-budget windows
+    int              judged_clean_ = 0;           // consecutive windows within budget
     std::chrono::steady_clock::time_point judged_since_;
     int              opened_preset_ = 0;         // watchdog thread / under reconfig_mutex_: the last Open's
     uint32_t         preset_logged_seq_ = 0;      // under reconfig_mutex_: the current pacer's last PresetReport::seq logged

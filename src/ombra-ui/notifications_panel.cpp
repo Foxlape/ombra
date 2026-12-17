@@ -69,7 +69,8 @@ std::wstring FrameConditionText(const ombra::JsonValue& c) {
     const std::wstring span = seconds >= 90 ? ombra::TrF(L"Last {0} min", {text(std::round(seconds / 60))})
                                             : ombra::TrF(L"Last {0} s", {text(seconds)});
     const std::string kind = str("kind");
-    if (kind == "frames_dropped")
+    // preset_slow stands for the drops it causes: it replaces their frames_dropped entry.
+    if (kind == "frames_dropped" || (kind == "preset_slow" && num("dropped_pct") > 1.0))
         return ombra::TrF(L"{0}: " OMBRA_PRODUCT_NAME " dropped {1}% of frames, so clips may stutter",
                           {span, text(num("dropped_pct"))});
     if (kind != "source_fps") return {};

@@ -14,12 +14,13 @@ enum class ConditionSeverity { Warning, Danger };
 // The one frame condition, or None. Drops win over a slow source: they're Ombra's own, and two
 // entries for one stutter would count twice.
 struct FrameCondition {
-    enum class Kind { None, FramesDropped, SourceFps } kind = Kind::None;
+    enum class Kind { None, FramesDropped, SourceFps, PresetSlow } kind = Kind::None;
     ConditionSeverity severity = ConditionSeverity::Warning;
     double seconds = 0;      // the span judged
-    double dropped_pct = 0;  // FramesDropped
+    double dropped_pct = 0;  // FramesDropped, PresetSlow
     double sent_fps = 0;     // SourceFps: new frames per second
     double fps = 0;          // SourceFps: the output rate
+    int    preset = 0;       // PresetSlow: the explicit preset (PresetIndex) that can't keep up
 };
 
 // `fps` is the output rate. `judge_source`: the source is a running game, whose repeated frames
@@ -45,6 +46,20 @@ inline FrameCondition JudgeFrames(const FrameCounts& in, double fps, bool judge_
     out.sent_fps = sent;
     out.fps = fps;
     out.dropped_pct = dropped_pct;  // under 1%: "dropped none" only when it is 0
+    return out;
+}
+
+// `frames` (JudgeFrames') once an explicit preset `preset` can't keep up (the supervisor's verdict,
+// auto_preset.h): the slow preset replaces it, whatever it was. It is the cause with a fix ("Use
+// Auto"), and one stutter must not make two entries. It stands with no drops yet too: encodes near the
+// frame period are one hitch from dropping. Auto, or p1, has nothing faster, so it never gets here.
+inline FrameCondition WithSlowPreset(const FrameCondition& frames, const FrameCounts& in, int preset) {
+    FrameCondition out;
+    out.kind = FrameCondition::Kind::PresetSlow;
+    out.preset = preset;
+    out.seconds = in.seconds;
+    out.dropped_pct = in.frames > 0 ? in.dropped * 100.0 / (in.frames + in.dropped) : 0;
+    out.severity = frames.kind == FrameCondition::Kind::FramesDropped ? frames.severity : ConditionSeverity::Warning;
     return out;
 }
 

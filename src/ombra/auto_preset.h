@@ -27,5 +27,17 @@ inline bool EncoderOverBudget(const TickCounters& window, double fps) {
 // Auto only speeds up, after two over-budget windows in a row (the supervisor's); a slower preset
 // would be tried against the same load that forced the step. The stepped preset holds across encoder
 // rebuilds until encode.preset changes.
+constexpr int kPresetOverWindows  = 2;
+// Clean windows in a row that clear an overloaded verdict: a load near the line must not make the
+// status condition come and go every window.
+constexpr int kPresetClearWindows = 5;
+
+// The overloaded verdict after a window. `stuck`: nothing faster is in reach (an explicit preset, or
+// Auto at p1) and the encoder runs the preset asked for. Streaks count windows in a row.
+inline bool PresetOverloadedAfter(bool was, int over_streak, int clean_streak, bool stuck) {
+    if (!stuck) return false;
+    if (over_streak >= kPresetOverWindows) return true;
+    return was && clean_streak < kPresetClearWindows;
+}
 
 }  // namespace ombra

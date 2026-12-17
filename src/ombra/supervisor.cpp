@@ -769,11 +769,19 @@ void PipelineSupervisor::LogPresetChange(const Pacer& pacer) {
 
 void PipelineSupervisor::JudgePreset(const Pacer& pacer) {
     const auto now = std::chrono::steady_clock::now();
+    // What the encoder runs: the last Open's preset, or the last live change that applied. A step the
+    // encoder can only take at its next start is still pending, and stepping again would pile on it.
+    int running = opened_preset_;
+    const Pacer::PresetReport r = pacer.LastPresetChange();
+    if (r.seq != 0 && r.result == IVideoEncoder::PresetChange::kApplied) running = r.preset;
+    running_preset_.store(running, std::memory_order_relaxed);
+
     if (&pacer != judged_pacer_) {  // a new generation: its counters start at zero
         judged_pacer_ = &pacer;
         judged_base_  = {};
         judged_since_ = now;
         judged_over_  = 0;
+        judged_clean_ = 0;
         return;
     }
     if (now - judged_since_ < std::chrono::duration<double>(kPresetWindowSeconds)) return;
@@ -784,26 +792,36 @@ void PipelineSupervisor::JudgePreset(const Pacer& pacer) {
 
     const bool over = EncoderOverBudget(window, fps_);
     const int  wanted = preset_.load(std::memory_order_relaxed);
-    // What the encoder runs: the last Open's preset, or the last live change that applied. A step the
-    // encoder can only take at its next start is still pending, and stepping again would pile on it.
-    int running = opened_preset_;
-    const Pacer::PresetReport r = pacer.LastPresetChange();
-    if (r.seq != 0 && r.result == IVideoEncoder::PresetChange::kApplied) running = r.preset;
+    // A preset change (the user's, or Auto's step) starts both streaks over: they judged another preset.
+    if (wanted != judged_preset_) judged_preset_ = wanted, judged_over_ = 0, judged_clean_ = 0;
+    // (The streaks still judge this window: it ran mostly at the new preset when the change applied live.)
 
     // Two windows in a row: one load spike (a loading screen, a hitch) must not cost quality for good.
-    judged_over_ = over ? judged_over_ + 1 : 0;
+    judged_over_  = over ? judged_over_ + 1 : 0;
+    judged_clean_ = over ? 0 : judged_clean_ + 1;
     const bool can_step = preset_auto_.load(std::memory_order_relaxed) && wanted > 1;
     int expected = wanted;
-    if (over && judged_over_ >= 2 && can_step && running == wanted &&
+    if (over && judged_over_ >= kPresetOverWindows && can_step && running == wanted &&
         preset_.compare_exchange_strong(expected, wanted - 1, std::memory_order_relaxed)) {
-        judged_over_ = 0;
+        judged_preset_ = wanted - 1, judged_over_ = 0, judged_clean_ = 0;
         Log::Info("encoder preset  auto: p%d used most of a frame period, trying p%d", wanted, wanted - 1);
         if (Telemetry::Enabled()) Telemetry::Event("preset_auto_step", "from=p%d to=p%d", wanted, wanted - 1);
         preset_overloaded_.store(false, std::memory_order_relaxed);
         return;
     }
     // Pending steps wait for the encoder's next start; overloaded means nothing faster is in reach.
-    preset_overloaded_.store(over && (!can_step || wanted <= 1) && running == wanted, std::memory_order_relaxed);
+    const bool was = preset_overloaded_.load(std::memory_order_relaxed);
+    const bool stuck = !can_step && running == wanted;
+    const bool now_over = PresetOverloadedAfter(was, judged_over_, judged_clean_, stuck);
+    if (now_over != was) {
+        // A clear by a preset change says nothing about the encoder: log only one it measured.
+        if (now_over)
+            Log::Info("encoder preset  p%d used most of a frame period for %d windows, and Auto won't step it",
+                      running, judged_over_);
+        else if (stuck)
+            Log::Info("encoder preset  p%d within its frame period for %d windows", running, judged_clean_);
+        preset_overloaded_.store(now_over, std::memory_order_relaxed);
+    }
 }
 
 uint64_t PipelineSupervisor::CurrentTicksSubmitted() const {
@@ -1080,6 +1098,9 @@ void PipelineSupervisor::WatchdogLoop() {
                 pending_barrier_qpc_ = QpcNow();
                 rebuilding_.store(false, std::memory_order_release);
             }
+            judged_pacer_ = nullptr;  // no encoder: no preset running, nothing overloaded
+            preset_overloaded_.store(false, std::memory_order_relaxed);
+            running_preset_.store(0, std::memory_order_relaxed);
             if (ring_ && ring_->ReleaseIfIdle(QpcNow())) {
                 Log::Info("pipeline disarmed for a whole buffer length -- ring memory released");
                 if (on_ring_released_) on_ring_released_();
@@ -1139,6 +1160,7 @@ void PipelineSupervisor::WatchdogLoop() {
         } else {
             judged_pacer_ = nullptr;  // a new pacer may reuse the address; its window starts fresh
             preset_overloaded_.store(false, std::memory_order_relaxed);
+            running_preset_.store(0, std::memory_order_relaxed);
         }
         if (encoder != late_encoder_) late_encoder_ = encoder, late_logged_ = 0;
         // A rebuilt encoder can reuse the old one's address; its count starts lower, so resync quietly.

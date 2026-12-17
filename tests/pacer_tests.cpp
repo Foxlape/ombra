@@ -292,3 +292,25 @@ TEST_CASE("auto preset: steps faster only when the slow tail uses most of a fram
     // 30 fps: the same 15 ms encodes are comfortable.
     CHECK_FALSE(EncoderOverBudget(EncodeWindow(200, 15.0), 30));
 }
+
+TEST_CASE("auto preset: the overloaded verdict needs two windows and holds through a borderline load") {
+    // Feeds windows (true = over budget) and returns the verdict after each.
+    const auto run = [](std::initializer_list<bool> windows, bool stuck = true) {
+        std::string out;
+        bool was = false;
+        int over = 0, clean = 0;
+        for (const bool w : windows) {
+            over = w ? over + 1 : 0;
+            clean = w ? 0 : clean + 1;
+            was = PresetOverloadedAfter(was, over, clean, stuck);
+            out += was ? '1' : '0';
+        }
+        return out;
+    };
+    CHECK(run({true}) == "0");                                       // one spike: nothing
+    CHECK(run({true, true}) == "01");                                // two in a row: overloaded
+    CHECK(run({true, false, true}) == "000");                        // not in a row
+    CHECK(run({true, true, false, true, false}) == "01111");          // borderline: holds
+    CHECK(run({true, true, false, false, false, false, false}) == "0111110");  // five clean clear it
+    CHECK(run({true, true, true}, /*stuck=*/false) == "000");        // something faster in reach
+}
