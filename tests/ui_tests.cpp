@@ -352,6 +352,23 @@ TEST_CASE("ui: an edit made while a Save is on its way stays staged") {
     CHECK_FALSE(screen.SettingsBarForTest().failed);
 }
 
+// The Now card's Use Auto saves encode.preset itself: a preset still staged here must not undo it.
+TEST_CASE("ui: a value saved outside Settings drops the edit staged for it") {
+    FakeScreenHost host;
+    SettingsScreen screen(&host);
+    const auto specs  = RealSpecs();
+    const auto config = DefaultConfigJson();
+    screen.InitSchema(specs, &config);
+    screen.SetActiveRail(kRailAdvanced);
+    screen.Layout(D2D1::RectF(0, 0, 1280, 800), 1.0f);
+    screen.ApplySettingChangeForTest("encode.preset", JsonValue::MakeStr("p7"));
+    REQUIRE(screen.HasPendingChangesForTest());
+    screen.AdoptSavedValue("encode.preset", JsonValue::MakeStr("auto"));
+    screen.Layout(D2D1::RectF(0, 0, 1280, 800), 1.0f);
+    CHECK_FALSE(screen.HasPendingChangesForTest());
+    CHECK_FALSE(screen.SettingsBarForTest().visible);
+}
+
 TEST_CASE("ui: an edit put back to the saved value while a Save is on its way isn't lost") {
     FakeScreenHost host;
     host.defer_set_config_replies = true;

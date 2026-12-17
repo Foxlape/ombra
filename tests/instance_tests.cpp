@@ -982,9 +982,11 @@ TEST_CASE("overlay events: subscribes, hears batched events, and reconnects afte
         s.hub.Publish("replay", on);
         s.hub.Publish("recording_started", JsonValue::MakeObject());
         s.hub.Publish("game_end", JsonValue::MakeObject());
-        REQUIRE(sink.WaitFor(EngineEvent::kGame));
+        s.hub.Publish("encoder", JsonValue::MakeObject());  // Auto's pick, for the preset labels
+        REQUIRE(sink.WaitFor(EngineEvent::kEncoder));
         CHECK(sink.seen == std::vector<EngineEvent>{EngineEvent::kConnected, EngineEvent::kReplay,
-                                                    EngineEvent::kRecording, EngineEvent::kGame});
+                                                    EngineEvent::kRecording, EngineEvent::kGame,
+                                                    EngineEvent::kEncoder});
         s.server_.Stop();
         CHECK(sink.WaitFor(EngineEvent::kLost));
     }

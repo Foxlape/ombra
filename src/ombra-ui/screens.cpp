@@ -722,9 +722,26 @@ std::wstring HomeScreen::RecordingSubject() const {
     return display_label_.empty() ? std::wstring(ombra::Tr(L"Your display")) : display_label_;
 }
 
+std::wstring PresetLabel(const std::string& preset) {
+    std::wstring out;
+    for (const char ch : preset) out += static_cast<wchar_t>(std::towupper(static_cast<unsigned char>(ch)));
+    return out;
+}
+
+void HomeScreen::ComposeLiveStats() {
+    if (stats_enc_.empty()) return;  // no status yet
+    std::wstring enc = stats_enc_;
+    // The preset the encoder runs; under Auto, the one it picked. Not with no encoder ("None").
+    if (!preset_now_.empty() && enc != ombra::Tr(L"None"))
+        enc = preset_auto_ ? ombra::TrF(L"{0}, Auto ({1})", {enc, PresetLabel(preset_now_)})
+                           : ombra::TrF(L"{0}, {1}", {enc, PresetLabel(preset_now_)});
+    live_stats_str_ = ombra::TrF(L"Buffer: {0}%  •  RAM: {1} MB  •  Encoder: {2}", {stats_fill_, stats_ram_, enc});
+}
+
 void HomeScreen::MarkEngineUnavailable() {
     engine_unavailable_ = true;
     live_stats_str_.clear();
+    stats_enc_.clear();
     exclusive_ = {};
     RefreshOfferButtons();
     my_recording_ = false;  // nothing to stop; the next status says otherwise
@@ -770,7 +787,14 @@ void HomeScreen::UpdateState(const ombra::JsonValue* status_resp, const ombra::J
             wchar_t fill[16], ram[16];
             swprintf(fill, std::size(fill), L"%.0f", v->num);
             swprintf(ram, std::size(ram), L"%.0f", private_mb);
-            live_stats_str_ = ombra::TrF(L"Buffer: {0}%  •  RAM: {1} MB  •  Encoder: {2}", {fill, ram, enc_info});
+            stats_fill_ = fill;
+            stats_ram_  = ram;
+            stats_enc_  = enc_info;
+            const auto* preset = status_resp->Find("encoder_preset");  // absent with no pipeline
+            preset_now_ = preset && preset->type == ombra::JsonValue::Type::String ? preset->str : std::string();
+            const auto* is_auto = status_resp->Find("encoder_preset_auto");
+            preset_auto_ = is_auto && is_auto->type == ombra::JsonValue::Type::Bool && is_auto->b;
+            ComposeLiveStats();
         }
         UpdateRecording(*status_resp, 0);
     }
@@ -1472,6 +1496,22 @@ void SettingsScreen::ApplyRunStatus(const ombra::JsonValue& status) {
     run_mode_ = str("mode");
     const auto* on = status.Find("enabled");
     run_enabled_ = on && on->type == ombra::JsonValue::Type::Bool && on->b;
+    TakeEncoderStatus(status);  // the callers rebuild
+}
+
+bool SettingsScreen::TakeEncoderStatus(const ombra::JsonValue& status) {
+    const auto* preset = status.Find("encoder_preset");
+    const auto* is_auto = status.Find("encoder_preset_auto");
+    std::string now = preset && preset->type == ombra::JsonValue::Type::String ? preset->str : std::string();
+    const bool auto_now = is_auto && is_auto->type == ombra::JsonValue::Type::Bool && is_auto->b;
+    if (now == preset_now_ && auto_now == preset_auto_) return false;
+    preset_now_ = std::move(now);
+    preset_auto_ = auto_now;
+    return true;
+}
+
+void SettingsScreen::ApplyEncoderStatus(const ombra::JsonValue& status) {
+    if (TakeEncoderStatus(status)) RebuildGroupRows(current_dpi_scale_);
 }
 
 void SettingsScreen::SeedRunStatusForSnapshot(const ombra::JsonValue& status) {
@@ -1889,6 +1929,14 @@ void SettingsScreen::SeedAudioForSnapshot(float scroll_y, bool per_app) {
 
 void SettingsScreen::UpdateConfigValue(const std::string& key, const ombra::JsonValue& val) {
     current_config_.Set(key, val);
+}
+
+void SettingsScreen::AdoptSavedValue(const std::string& key, const ombra::JsonValue& val) {
+    current_config_.Set(key, val);
+    pending_changes_.erase(key);
+    RecomputePendingWorstApply();
+    RebuildGroupRows(current_dpi_scale_);
+    if (host_) host_->RequestRepaint();
 }
 
 size_t SettingsScreen::TotalWiredControls() const {
@@ -4034,7 +4082,12 @@ void SettingsScreen::BuildAdvancedEncoderPage() {
             card->rows.push_back(row_of(L"Rate control", help, std::move(controls)));
         }
         if (const FieldSpec* spec = FindSpecIn(specs_, "encode.preset")) {
-            auto sel = MakeSelect(*spec, [key = spec->key](const std::string& v) { return OptionLabelFor(key, v); });
+            // Auto names the preset it picked once the engine runs Auto: not for an Auto only staged,
+            // nor from a status taken before Auto was saved.
+            auto sel = MakeSelect(*spec, [key = spec->key, now = preset_auto_ ? preset_now_ : std::string()](const std::string& v) -> std::wstring {
+                if (v == "auto" && !now.empty()) return ombra::TrF(L"Auto ({0})", {PresetLabel(now)});
+                return OptionLabelFor(key, v);
+            });
             sel->width_dip = 184.0f;
             std::vector<std::shared_ptr<Widget>> controls{sel};
             // Auto-Tune measures this encoder and can only recommend a faster preset, so it sits

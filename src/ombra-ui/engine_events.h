@@ -23,6 +23,7 @@ enum class EngineEvent : WPARAM {
     kBuffering,  // footage started or stopped being kept
     kRecording,  // a recording started or stopped
     kGame,       // a game started or ended
+    kEncoder,    // the encoder's preset changed, or whether it keeps up
 };
 
 class EngineEvents {

@@ -697,6 +697,7 @@ void OverlayHost::RefreshStatusNow() {
         if (status_frozen_ || !hwnd_) return;
         if (resp) {
             if (home_screen_) home_screen_->UpdateState(&*resp, nullptr);
+            if (settings_screen_) settings_screen_->ApplyEncoderStatus(*resp);
             ApplyStatus(*resp, sent);
         } else {
             rec_pills_.SetEntries({});  // no engine, no recordings to stop
@@ -1019,6 +1020,28 @@ void OverlayHost::OpenNotifications() {
     panel->on_now_action = [this](NowAction action) {
         // The panel has closed itself; the sheet opens on its own.
         if (action == NowAction::ExclusiveHowTo && home_screen_) home_screen_->OpenExclusiveFix();
+        if (action == NowAction::UseAutoPreset && client_) {
+            // Applied live like Settings' Save of the same key (a Free-tier change): no rebuild, and
+            // the condition leaves the next status.
+            ombra::JsonValue req = ombra::JsonValue::MakeObject();
+            req.Set("type", ombra::JsonValue::MakeStr("set_config"));
+            ombra::JsonValue patch = ombra::JsonValue::MakeObject();
+            patch.Set("encode.preset", ombra::JsonValue::MakeStr("auto"));
+            req.Set("config", std::move(patch));
+            RequestAsync(std::move(req), 3000, [this](std::optional<ombra::JsonValue> set) {
+                if (!hwnd_) return;
+                const auto* ok = set ? set->Find("ok") : nullptr;
+                if (!ok || ok->type != ombra::JsonValue::Type::Bool || !ok->b) {
+                    ombra::Log::Warn("now: Use Auto was refused");
+                    return;  // the condition stays, and so does its button
+                }
+                // Settings loaded the config when the overlay opened: it would still show the old
+                // preset, and a preset edit staged there would undo this on its Save.
+                if (settings_screen_) settings_screen_->AdoptSavedValue("encode.preset", ombra::JsonValue::MakeStr("auto"));
+                // The "encoder" event brings the preset Auto picks and the condition's end.
+                RefreshStatusNow();
+            });
+        }
     };
     ShowPopup(std::move(panel), bell_btn_.bounds);
     LoadNotices();

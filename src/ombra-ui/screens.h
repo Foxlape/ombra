@@ -88,6 +88,9 @@ struct ExclusiveView {
     bool paused = false;    // recording waits for the game. Recording displays goes on, without the game
 };
 ExclusiveView ParseExclusiveView(const ombra::JsonValue& status);
+
+// An encoder preset as the UI names it: "p3" -> "P3".
+std::wstring PresetLabel(const std::string& preset);
 // The card's status line, and whether it reports a failure. `now_unix` for "checked 2 hours ago".
 std::wstring UpdateStatusLine(const UpdateView& u, bool auto_install, int64_t now_unix, bool* is_error);
 
@@ -435,7 +438,11 @@ private:
     bool engine_unavailable_ = false;  // the last status request got no reply
     std::wstring active_text_;
     uint64_t     set_armed_generation_ = 0;
-    std::wstring live_stats_str_;
+    std::wstring live_stats_str_;  // ComposeLiveStats', from the parts below
+    std::wstring stats_fill_, stats_ram_, stats_enc_;  // get_status's; stats_enc_ empty before the first
+    std::string  preset_now_;                          // get_status.encoder_preset: "p3"
+    bool         preset_auto_ = false;                 // get_status.encoder_preset_auto: Auto picked it
+    void ComposeLiveStats();
     // A newer release (HomeUpdateOffer): a plate under the others, whose buttons open the notes
     // since this copy (OpenWhatsNew), where it is installed or downloaded. update_status is asked
     // with get_status, at most every 30 s (every 2 s while the engine checks or downloads).
@@ -565,6 +572,9 @@ public:
     void SeedGamesForSnapshot();
     // get_status's run fields (current_game, target, mode, enabled), for --drive and tests.
     void SeedRunStatusForSnapshot(const ombra::JsonValue& status);
+    // The overlay's own get_status (an engine event asked it): the preset Auto picked, which the
+    // preset dropdown names. Rebuilds the page only when that changed.
+    void ApplyEncoderStatus(const ombra::JsonValue& status);
     // The Updates card in one state (update_status's fields), for --drive and tests.
     void SeedUpdateForSnapshot(const std::string& state, const std::string& kind);
     // A list_games reply, as FetchGamesAsync applies it. Public for tests.
@@ -614,6 +624,9 @@ public:
     void SeedDisplayFpsForSnapshot(int fps) { preview_display_fps_ = fps; }
     void SeedSourceSizeForSnapshot(uint32_t w, uint32_t h) { preview_source_w_ = w; preview_source_h_ = h; }
     void UpdateConfigValue(const std::string& key, const ombra::JsonValue& val);
+    // `key` was saved outside this page (a Now card's fix): it becomes the committed value, and an
+    // edit of it still staged here is dropped, so a later Save can't undo the fix.
+    void AdoptSavedValue(const std::string& key, const ombra::JsonValue& val);
     void Layout(const D2D1_RECT_F& bounds, float dpi_scale);
     void Draw(ID2D1DeviceContext* dc, const Theme& theme, float dpi_scale);
 
@@ -1336,9 +1349,12 @@ private:
     std::shared_ptr<CardContainer> BuildDisplaysCard(std::shared_ptr<TileControl> game_tile);
     std::shared_ptr<TileControl> MakeGameTile(bool recording_now);
     void ApplyRunStatus(const ombra::JsonValue& status);
+    bool TakeEncoderStatus(const ombra::JsonValue& status);  // true: preset_now_/preset_auto_ changed
     // What the engine is running, from get_status; empty until a reply lands.
     std::wstring running_game_;
     std::string run_target_, run_mode_;
+    std::string preset_now_;    // get_status.encoder_preset: "p3", "" with no pipeline
+    bool        preset_auto_ = false;  // get_status.encoder_preset_auto: Auto picked it
     bool run_enabled_ = false;
     // Its icon, picture-sized, so kept apart from game_icons_ (list-row-sized).
     std::shared_ptr<const FileIcon> running_game_icon_;

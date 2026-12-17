@@ -24,7 +24,7 @@ namespace ombra_ui {
 enum class NoticeAction { None, ShowLog, OpenFolder };
 
 // What a Now card's buttons do. The host carries it out once the panel has closed.
-enum class NowAction { None, ExclusiveHowTo };
+enum class NowAction { None, ExclusiveHowTo, UseAutoPreset };
 
 struct NowItem {
     std::wstring title, detail;

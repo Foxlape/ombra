@@ -57,6 +57,8 @@
 //     (frames:30,1800,600,0 shows the stutter notice).
 //     exclusive:user|machine|none|fixed in its place: the game runs in exclusive fullscreen, with
 //     that flag ("waiting" for a game target, which pauses)
+//     slow:PRESET,PCT in its place: the explicit PRESET (p7) can't keep up, PCT% of frames dropped.
+//     Otherwise the encoder runs Auto at P3.
 //   fixture homeupdate STATE [KIND] [long]: Home's update plate as if update_status said STATE
 //     (ready|available|...) for KIND (installer|portable|scoop), 0.2.7 -> 0.2.9 with two releases'
 //     notes (long: seven, to scroll); after `fixture home` for the rest of Home. Its buttons
@@ -874,7 +876,27 @@ private:
         // SECONDS given (the demo video): that buffer length and a same-GPU encode, no "(cross-GPU)".
         status.Set("gpu_topology", JsonValue::MakeStr(seconds.empty() ? "T2" : "T1"));
         status.Set("fps", JsonValue::MakeNum(60));
-        if (frames.rfind("exclusive:", 0) == 0) {
+        // Auto having picked P3, unless slow: sets an explicit preset.
+        std::string preset_cfg = "auto";
+        status.Set("encoder_preset", JsonValue::MakeStr("p3"));
+        status.Set("encoder_preset_auto", JsonValue::MakeBool(frames.rfind("slow:", 0) != 0));
+        if (frames.rfind("slow:", 0) == 0) {
+            char preset[8] = {};
+            double dropped = 0;
+            if (sscanf_s(frames.c_str(), "slow:%7[^,],%lf", preset, static_cast<unsigned>(std::size(preset)), &dropped) != 2)
+                return Fail("fixture home: slow:PRESET,DROPPED_PCT");
+            preset_cfg = preset;
+            status.Set("encoder_preset", JsonValue::MakeStr(preset));
+            JsonValue e = JsonValue::MakeObject();  // as engine_pipe.cpp's FrameConditionJson
+            e.Set("kind", JsonValue::MakeStr("preset_slow"));
+            e.Set("severity", JsonValue::MakeStr(dropped > 5 ? "danger" : "warning"));
+            e.Set("seconds", JsonValue::MakeNum(120));
+            e.Set("dropped_pct", JsonValue::MakeNum(dropped));
+            e.Set("preset", JsonValue::MakeStr(preset));
+            JsonValue list = JsonValue::MakeArray();
+            list.arr.push_back(std::move(e));
+            status.Set("conditions", std::move(list));
+        } else if (frames.rfind("exclusive:", 0) == 0) {
             const std::string flag = frames.substr(10);
             JsonValue e = JsonValue::MakeObject();
             e.Set("game", JsonValue::MakeStr(kind == "game" ? name : "Counter-Strike 2"));
@@ -914,6 +936,7 @@ private:
         cfg.Set("hotkeys.save_replay", JsonValue::MakeStr("Alt+F10"));
         cfg.Set("hotkeys.toggle_buffer", JsonValue::MakeStr("Ctrl+Shift+F9"));
         cfg.Set("output.root", JsonValue::MakeStr("D:\\Recordings\\Ombra Clips"));
+        cfg.Set("encode.preset", JsonValue::MakeStr(preset_cfg));
         if (kind == "window") cfg.Set("capture.target_window", JsonValue::MakeStr(name));
         if (kind == "displays") {
             JsonValue monitors = JsonValue::MakeArray();

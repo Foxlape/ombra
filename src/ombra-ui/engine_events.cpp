@@ -17,10 +17,10 @@ constexpr DWORD kReplyTimeoutMs = 3000;
 constexpr DWORD kRetryMs = 1000;
 constexpr size_t kMaxLineBytes = 64 * 1024;  // an event line is a few hundred bytes
 
-// What the overlay hears: the switch, footage, recordings and games. clip_saved is left out: no
-// screen shows anything it would change while the overlay is open.
+// What the overlay hears: the switch, footage, recordings, games and the encoder's preset. clip_saved
+// is left out: no screen shows anything it would change while the overlay is open.
 constexpr const char* kSubscribed[] = {"replay", "buffering", "game_start", "game_end",
-                                       "recording_started", "recording_stopped"};
+                                       "recording_started", "recording_stopped", "encoder"};
 
 // One overlapped connection whose every wait also ends on `stop`.
 class Connection {
@@ -117,6 +117,7 @@ bool EngineEvents::Classify(const std::string& name, EngineEvent& out) {
     else if (name == "buffering") out = EngineEvent::kBuffering;
     else if (name == "recording_started" || name == "recording_stopped") out = EngineEvent::kRecording;
     else if (name == "game_start" || name == "game_end") out = EngineEvent::kGame;
+    else if (name == "encoder") out = EngineEvent::kEncoder;
     else return false;
     return true;
 }

@@ -1070,6 +1070,81 @@ msgid_plural "+{0} more"
 msgstr[0] ""
 msgstr[1] ""
 
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/notifications_panel.cpp
+msgid "Last {0} min"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/notifications_panel.cpp
+msgid "Last {0} s"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/notifications_panel.cpp
+msgid "Encoder preset {0} can't keep up"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/notifications_panel.cpp
+msgid "{0}: Ombra dropped {1}% of frames, so clips may stutter"
+msgstr ""
+
+#: src/ombra-ui/notifications_panel.cpp
+msgctxt "frame notice: the {1}"
+msgid "game"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/notifications_panel.cpp
+msgid "{0}: the {1} sent {2} of {3} fps; Ombra dropped none"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/notifications_panel.cpp
+msgid "{0}: the {1} sent {2} of {3} fps"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/notifications_panel.cpp
+#: src/ombra-ui/screens.cpp
+msgid "Restart {0} to record it"
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/notifications_panel.cpp
+#: src/ombra-ui/screens.cpp
+msgid "{0} can't be recorded in this fullscreen mode"
+msgstr ""
+
+#: src/ombra-ui/notifications_panel.cpp
+#: src/ombra-ui/screens.cpp
+msgid "It takes effect the next time you start the game."
+msgstr ""
+
+#: src/ombra-ui/notifications_panel.cpp
+#: src/ombra-ui/screens.cpp
+msgid "It runs in exclusive fullscreen."
+msgstr ""
+
+#. {0}, {1}... are filled in; keep them, in any order
+#: src/ombra-ui/notifications_panel.cpp
+msgid "Encoding fell behind and Ombra dropped {0}% of frames. Auto switches to a faster preset when that happens."
+msgstr ""
+
+#: src/ombra-ui/notifications_panel.cpp
+msgid "Encoding takes most of each frame's time, so a busy scene can stutter. Auto switches to a faster preset when that happens."
+msgstr ""
+
+#: src/ombra-ui/notifications_panel.cpp
+#: src/ombra-ui/screens.cpp
+msgid "How to fix"
+msgstr ""
+
+#: src/ombra-ui/notifications_panel.cpp
+msgid "Use Auto"
+msgstr ""
+
 #: src/ombra-ui/notifications_panel.cpp
 #: src/ombra-ui/toast_window.cpp
 msgid "See the log"
@@ -1429,6 +1504,10 @@ msgid "Constant quality"
 msgstr ""
 
 #: src/ombra-ui/screens.cpp
+msgid "Auto"
+msgstr ""
+
+#: src/ombra-ui/screens.cpp
 msgid "P1 - fastest"
 msgstr ""
 
@@ -1568,29 +1647,23 @@ msgstr[1] ""
 msgid "Your display"
 msgstr ""
 
-#. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/screens.cpp
-msgid "Last {0} min"
+msgid "None"
 msgstr ""
 
 #. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/screens.cpp
-msgid "Last {0} s"
+msgid "{0}, Auto ({1})"
 msgstr ""
 
 #. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/screens.cpp
-msgid "{0}: Ombra dropped {1}% of frames, so clips may stutter"
+msgid "{0}, {1}"
 msgstr ""
 
 #. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/screens.cpp
-msgid "{0}: the {1} sent {2} of {3} fps; Ombra dropped none"
-msgstr ""
-
-#. {0}, {1}... are filled in; keep them, in any order
-#: src/ombra-ui/screens.cpp
-msgid "{0}: the {1} sent {2} of {3} fps"
+msgid "Buffer: {0}%  •  RAM: {1} MB  •  Encoder: {2}"
 msgstr ""
 
 #: src/ombra-ui/screens.cpp
@@ -1601,23 +1674,9 @@ msgstr ""
 msgid "Waiting for the window"
 msgstr ""
 
-#: src/ombra-ui/screens.cpp
-msgid "None"
-msgstr ""
-
 #. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/screens.cpp
 msgid "{0} (cross-GPU)"
-msgstr ""
-
-#. {0}, {1}... are filled in; keep them, in any order
-#: src/ombra-ui/screens.cpp
-msgid "Buffer: {0}%  •  RAM: {1} MB  •  Encoder: {2}"
-msgstr ""
-
-#: src/ombra-ui/screens.cpp
-msgctxt "frame notice: the {1}"
-msgid "game"
 msgstr ""
 
 #. {0}, {1}... are filled in; keep them, in any order
@@ -1631,16 +1690,6 @@ msgid "Press {0} to save the last {1} second"
 msgid_plural "Press {0} to save the last {1} seconds"
 msgstr[0] ""
 msgstr[1] ""
-
-#. {0}, {1}... are filled in; keep them, in any order
-#: src/ombra-ui/screens.cpp
-msgid "Restart {0} to record it"
-msgstr ""
-
-#. {0}, {1}... are filled in; keep them, in any order
-#: src/ombra-ui/screens.cpp
-msgid "{0} can't be recorded in this fullscreen mode"
-msgstr ""
 
 #. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/screens.cpp
@@ -1661,10 +1710,6 @@ msgid "This game can't be recorded in this fullscreen mode"
 msgstr ""
 
 #: src/ombra-ui/screens.cpp
-msgid "How to fix"
-msgstr ""
-
-#: src/ombra-ui/screens.cpp
 msgid "Update now"
 msgstr ""
 
@@ -1675,10 +1720,6 @@ msgstr ""
 #. {0}, {1}... are filled in; keep them, in any order
 #: src/ombra-ui/screens.cpp
 msgid "{0} can't be recorded right now"
-msgstr ""
-
-#: src/ombra-ui/screens.cpp
-msgid "It runs in exclusive fullscreen."
 msgstr ""
 
 #: src/ombra-ui/screens.cpp
@@ -1708,10 +1749,6 @@ msgstr ""
 
 #: src/ombra-ui/screens.cpp
 msgid "The game stays fullscreen. Only the way Windows shows it changes."
-msgstr ""
-
-#: src/ombra-ui/screens.cpp
-msgid "It takes effect the next time you start the game."
 msgstr ""
 
 #. {0}, {1}... are filled in; keep them, in any order
@@ -2356,10 +2393,6 @@ msgstr ""
 
 #: src/ombra-ui/screens.cpp
 msgid "Edit list"
-msgstr ""
-
-#: src/ombra-ui/screens.cpp
-msgid "Auto"
 msgstr ""
 
 #: src/ombra-ui/screens.cpp
