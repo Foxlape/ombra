@@ -39,6 +39,13 @@ constexpr auto kHealthyResetThreshold = std::chrono::seconds(10);
 
 constexpr auto kWatchdogPollInterval = std::chrono::milliseconds(200);
 
+// encode.preset as the PresetIndex an encoder opens with; p4 (the default) for a hand-edited value.
+int WantedPreset(const std::string& preset) {
+    if (const int index = PresetIndex(preset)) return index;
+    Log::Warn("encode.preset \"%s\" isn't p1-p7 -- encoding at p4", preset.c_str());
+    return 4;
+}
+
 // A resolution reopen must not fire until the pending size has held
 // steady across at least this long -- see supervisor.h's resize_debounce_* comment. Two poll
 // intervals: long enough that a mid-drag-resize (which reports a new ContentSize on nearly every
@@ -56,7 +63,7 @@ PipelineSupervisor::PipelineSupervisor(uint32_t fps, uint32_t bitrate_kbps, uint
                                         Ring* ring, const EncoderOptions& encoder_opts,
                                         bool capture_cursor, const CaptureTarget& target)
     : fps_(fps), bitrate_kbps_(bitrate_kbps), keyframe_sec_(keyframe_sec), ring_(ring),
-      encoder_opts_(encoder_opts), capture_cursor_(capture_cursor),
+      encoder_opts_(encoder_opts), preset_(WantedPreset(encoder_opts.preset)), capture_cursor_(capture_cursor),
       target_(target),
       // "DISPLAY1" from "\\.\DISPLAY1", or "primary".
       flight_(target.monitor_device.rfind("\\\\.\\", 0) == 0 ? target.monitor_device.c_str() + 4
@@ -392,6 +399,8 @@ bool PipelineSupervisor::OpenEncodeStage(ICaptureSource& capture, bool fatal_ope
                   context, wanted.width, wanted.height, adapter.av1_align_w, adapter.av1_align_h,
                   opts.av1_unaligned.c_str(), VideoCodecName(plan.codec), out.width, out.height);
     opts.codec = plan.codec;
+    opened_preset_ = preset_.load(std::memory_order_relaxed);
+    opts.preset    = PresetName(opened_preset_);
     // Null at the source size; else a scaler from the capture's slots to `size`.
     const auto open_scaler = [&](VideoSize size) {
         scaler.reset();
@@ -600,6 +609,8 @@ void PipelineSupervisor::StartSegment(ICaptureSource& capture, IVideoEncoder& en
 
     auto pacer = std::make_unique<Pacer>();
     pacer->SetFlightRecorder(&flight_);
+    pacer->SetPresetSource(&preset_, opened_preset_);
+    preset_logged_seq_ = 0;
     pacer->Start(capture, encoder, fps_, cb_, pre_encode_cb_, scaler);
     std::lock_guard<std::mutex> lock(gen_mutex_);
     pacer_ = std::move(pacer);
@@ -667,6 +678,7 @@ std::unique_ptr<Pacer> PipelineSupervisor::DetachAndStopPacer() {
     }
     if (!pacer) return pacer;
     pacer->Stop();
+    LogPresetChange(*pacer);  // one made since the last watchdog poll would go with this pacer
     std::lock_guard<std::mutex> lock(stats_mutex_);
     last_stats_.ticks_submitted = pacer->TicksSubmitted();
     last_stats_.duplicate_ticks = pacer->DuplicateTicks();
@@ -741,9 +753,25 @@ TickCounters PipelineSupervisor::LifetimeCounters() const {
     return total;
 }
 
+void PipelineSupervisor::LogPresetChange(const Pacer& pacer) {
+    const Pacer::PresetReport r = pacer.LastPresetChange();
+    if (r.seq == preset_logged_seq_) return;
+    preset_logged_seq_ = r.seq;
+    using PC = IVideoEncoder::PresetChange;
+    Log::Info("encoder preset  %s %s", PresetName(r.preset).c_str(),
+              r.result == PC::kApplied       ? "applied live"
+              : r.result == PC::kUnsupported ? "waits for the next encoder start (can't change live)"
+                                             : "failed live -- waits for the next encoder start");
+}
+
 uint64_t PipelineSupervisor::CurrentTicksSubmitted() const {
     std::lock_guard<std::mutex> lock(gen_mutex_);
     return pacer_ ? pacer_->TicksSubmitted() : 0;
+}
+
+Pacer::PresetReport PipelineSupervisor::CurrentPresetChange() const {
+    std::lock_guard<std::mutex> lock(gen_mutex_);
+    return pacer_ ? pacer_->LastPresetChange() : Pacer::PresetReport{};
 }
 
 EncodeAdapter PipelineSupervisor::CurrentEncodeAdapter() const {
@@ -1063,6 +1091,7 @@ void PipelineSupervisor::WatchdogLoop() {
             if (Telemetry::Enabled()) Telemetry::Event("ring_storage_lost", "");
             if (ring_storage_lost_cb_) ring_storage_lost_cb_();
         }
+        if (pacer_) LogPresetChange(*pacer_);  // assigned and detached only under reconfig_mutex_, held here
         if (encoder != late_encoder_) late_encoder_ = encoder, late_logged_ = 0;
         // A rebuilt encoder can reuse the old one's address; its count starts lower, so resync quietly.
         if (const uint64_t late = encoder->LateFrames(); late < late_logged_) {
@@ -1209,7 +1238,11 @@ void PipelineSupervisor::WatchdogLoop() {
 }
 
 bool PipelineSupervisor::RequestReconfigure(const SupervisorReconfigParams& req) {
+    // Every accepted tier stores the preset: the running pacer applies it, or the next Open does
+    // (Pacer::SetPresetSource). Quiet: the constructor already warned about a hand-edited value.
+    const int preset = PresetIndex(req.encoder_opts.preset) ? PresetIndex(req.encoder_opts.preset) : 4;
     if (req.tier == ApplyTier::Free) {
+        preset_.store(preset, std::memory_order_relaxed);
         capture_cursor_ = req.capture_cursor;
         std::lock_guard<std::mutex> lock(gen_mutex_);
         if (capture_) {
@@ -1226,6 +1259,7 @@ bool PipelineSupervisor::RequestReconfigure(const SupervisorReconfigParams& req)
         }
         my_realloc_seq = realloc_seq_.fetch_add(1, std::memory_order_acq_rel) + 1;
     }
+    preset_.store(preset, std::memory_order_relaxed);
 
     // Tell RebuildWithBackoff (running on the watchdog thread, possibly holding reconfig_mutex_ for
     // up to its full 30s-capped backoff sleep while it retries a now-stale target) to abandon that

@@ -239,7 +239,7 @@ struct SettingMeta {
 // field, key, default, tier, group, presets, unit, apply, implemented, title, help, tradeoff
 #define OMBRA_CONFIG_STRINGS(X) \
     X(encode_preset, "encode.preset", "p4", Tier::Advanced, "Encoder", \
-      "p1|p2|p3|p4|p5|p6|p7", "", ApplyTier::Rebuild, true, \
+      "p1|p2|p3|p4|p5|p6|p7", "", ApplyTier::Free, true, \
       "Encoder preset", "p1 (fastest) through p7 (slowest, best quality). AMD GPUs map these onto " \
       "three steps: p1-p3 speed, p4-p5 balanced, p6-p7 quality.", "") \
     /* buffer.file_path uses a folder browser with a derived filename; capture.target_window uses a

@@ -1445,6 +1445,27 @@ TEST_CASE("gpu: each live-apply tier on a running pipeline leaves saves working"
         patch.Set("encode.preset", JsonValue::MakeStr("p3"));
         const LiveApplyResult res = apply(std::move(patch));
         CHECK(res.ok);
+        CHECK(res.tier == ApplyTier::Free);
+        CHECK_FALSE(res.buffer_dropped);
+        CHECK(rig.supervisor.RebuildCount() == rebuilds);
+        // The pacer hands it to the running encoder between two ticks; whether that encoder could
+        // change it live depends on the GPU, so only the attempt is checked.
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (rig.supervisor.CurrentPresetChange().seq == 0 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(20ms);
+        const Pacer::PresetReport report = rig.supervisor.CurrentPresetChange();
+        CHECK(report.seq == 1);
+        CHECK(report.preset == 3);
+        CHECK(report.result != IVideoEncoder::PresetChange::kFailed);
+        std::this_thread::sleep_for(1000ms);
+        save_now();
+    }
+    {
+        const uint64_t rebuilds = rig.supervisor.RebuildCount();
+        JsonValue      patch    = JsonValue::MakeObject();
+        patch.Set("encode.keyframe_sec", JsonValue::MakeNum(2.0));
+        const LiveApplyResult res = apply(std::move(patch));
+        CHECK(res.ok);
         CHECK(res.tier == ApplyTier::Rebuild);
         CHECK_FALSE(res.buffer_dropped);
         CHECK(rig.supervisor.RebuildCount() > rebuilds);

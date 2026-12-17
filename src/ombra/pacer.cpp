@@ -104,7 +104,25 @@ void Pacer::Run(ICaptureSource* capture, IVideoEncoder* encoder, uint32_t fps, A
     bool       waiting_for_first_frame = true;
     bool       first_record = true;
 
+    uint32_t preset_seq = 0;
     while (running_.load(std::memory_order_relaxed)) {
+        // Between two encodes and before the wait, so the change (0.1-0.6 ms on NVENC) comes out of
+        // the tick's slack, not its encode time. Tried once per new value: a refused one waits for
+        // the next Open, which reads the same wanted preset.
+        if (preset_wanted_) {
+            const int want = preset_wanted_->load(std::memory_order_relaxed);
+            if (want != preset_tried_ && want >= 1 && want <= 7) {
+                preset_tried_ = want;
+                const auto result = encoder->SetPreset(PresetName(want));
+                preset_report_.store(++preset_seq << 8 | static_cast<uint32_t>(want) << 4 | static_cast<uint32_t>(result),
+                                     std::memory_order_release);
+                if (encoder->Faulted()) {
+                    running_.store(false, std::memory_order_release);
+                    break;
+                }
+            }
+        }
+
         FlightRecord rec;  // this tick's line in the flight recorder, pushed once it's encoded
         const auto now = clock::now();
         if (now > next_tick) {
@@ -234,6 +252,11 @@ PacerLatencyStats Pacer::ComputeLatencyStats() const {
     stats.encode_p50_ms         = encode.Percentile(0.50);
     stats.encode_p99_ms         = encode.Percentile(0.99);
     return stats;
+}
+
+Pacer::PresetReport Pacer::LastPresetChange() const {
+    const uint32_t v = preset_report_.load(std::memory_order_acquire);
+    return {v >> 8, static_cast<int>(v >> 4 & 0xF), static_cast<IVideoEncoder::PresetChange>(v & 0xF)};
 }
 
 TickCounters Pacer::ReadCounters() const {

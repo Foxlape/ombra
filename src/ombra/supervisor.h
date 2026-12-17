@@ -258,6 +258,8 @@ public:
     // completing) — tests use this to confirm the pipeline is actually ticking again after
     // a rebuild, not just that RebuildCount() incremented.
     uint64_t CurrentTicksSubmitted() const;
+    // The current generation's last live preset change (Pacer::LastPresetChange); seq 0 for none.
+    Pacer::PresetReport CurrentPresetChange() const;
 
     // The most recently torn-down generation's Pacer counters/latency stats, captured at teardown
     // time (either the final Stop() or a fault-triggered rebuild) since the Pacer object itself is
@@ -337,6 +339,9 @@ private:
     // Window-mode re-resolve, run from the watchdog's healthy branch. True when it tore the
     // generation down to switch windows (the caller restarts its loop).
     bool MaybeSwitchWindow(ICaptureSource& capture, int& backoff_index);
+    // Logs the current pacer's latest live preset change, once each. Under reconfig_mutex_, or from
+    // Stop() once the watchdog has gone.
+    void LogPresetChange(const Pacer& pacer);
     // Pacer::Stop (joined) -> Encoder::Close -> Capture::Close. `out_fault`, if non-null, is
     // filled with why the generation was unhealthy — read here (after Pacer::Stop()'s join, before
     // the generation's objects are destroyed) because encoder.h's FaultReason() contract requires
@@ -359,7 +364,12 @@ private:
     uint32_t        bitrate_kbps_;
     uint32_t        keyframe_sec_;
     Ring*           ring_;
-    EncoderOptions  encoder_opts_;
+    EncoderOptions  encoder_opts_;  // its preset is unused: preset_ is the one the encoder opens with
+    // encode.preset as PresetIndex. A Free-tier reconfigure stores it without reconfig_mutex_; the
+    // running pacer applies it live (Pacer::SetPresetSource) and every Open reads it.
+    std::atomic<int> preset_{4};
+    int              opened_preset_ = 0;          // watchdog thread / under reconfig_mutex_: the last Open's
+    uint32_t         preset_logged_seq_ = 0;      // under reconfig_mutex_: the current pacer's last PresetReport::seq logged
     std::atomic<bool> capture_cursor_{true};  // a Free-tier reconfigure writes it without reconfig_mutex_
     CaptureTarget   target_;
     std::string     capture_resolution_ = "native";  // watchdog thread / under reconfig_mutex_, like fps_

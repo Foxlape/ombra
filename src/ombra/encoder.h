@@ -36,6 +36,12 @@ struct EncoderOptions {
     std::optional<VideoCodec> preset_bitrate_codec;
 };
 
+// encode.preset's "p1" (fastest) .. "p7" (slowest) as 1..7; 0 for any other string.
+inline int PresetIndex(const std::string& preset) {
+    return preset.size() == 2 && preset[0] == 'p' && preset[1] >= '1' && preset[1] <= '7' ? preset[1] - '0' : 0;
+}
+inline std::string PresetName(int index) { return std::string{'p', static_cast<char>('0' + index)}; }
+
 // Test seam: makes every encoder treat AV1 as unsupported, so the H.264 fallback can be exercised
 // on a GPU that has AV1.
 void SetAv1UnsupportedForTest(bool unsupported);

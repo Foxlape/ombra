@@ -214,11 +214,11 @@ LiveApplyResult ApplyLiveConfig(Config& live_cfg, const JsonValue& patch_json,
         PipelineSupervisor::SupervisorReconfigParams req;
         req.tier = preview.apply_tier;
         req.capture_cursor = working.capture_capture_cursor;
+        req.encoder_opts = EncoderOptionsFor(working);  // a Free tier reads its preset only
         if (preview.apply_tier != ApplyTier::Free) {
             req.fps = fps;
             req.bitrate_kbps = static_cast<uint32_t>(working.encode_bitrate_kbps);
             req.keyframe_sec = static_cast<uint32_t>(working.encode_keyframe_sec);
-            req.encoder_opts = EncoderOptionsFor(working);
             req.encoder_opts.preset_bitrate_codec = PresetBitrateCodec(working, dw, dh, gpus);
             req.capture_target_mode   = working.capture_target;
             req.capture_target_window = working.capture_target_window;

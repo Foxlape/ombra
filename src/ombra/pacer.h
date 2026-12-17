@@ -84,6 +84,22 @@ public:
     // and keeps alive past Stop(). Null (the default) records nothing.
     void SetFlightRecorder(FlightRecorder* recorder) { recorder_ = recorder; }
 
+    // Before Start(): `wanted` (PresetIndex 1..7, owned by the caller and outliving Stop()) is read
+    // once a tick; when it differs from the last preset tried, starting at `opened`, the tick hands
+    // it to IVideoEncoder::SetPreset before it waits. Null (the default) never changes the preset.
+    void SetPresetSource(const std::atomic<int>* wanted, int opened) {
+        preset_wanted_ = wanted;
+        preset_tried_  = opened;
+    }
+    // The last SetPreset this pacer made, for the caller to log off the tick path: `seq` counts
+    // them (0 = none yet), `preset` is its PresetIndex.
+    struct PresetReport {
+        uint32_t                    seq    = 0;
+        int                         preset = 0;
+        IVideoEncoder::PresetChange result = IVideoEncoder::PresetChange::kUnsupported;
+    };
+    PresetReport LastPresetChange() const;
+
     // Diagnostics: how many ticks re-submitted the same slot as the previous tick (i.e. the source
     // had nothing new — expected and harmless, not an error); how many ticks were already past
     // their deadline when picked up (a real pacing miss);
@@ -117,6 +133,10 @@ private:
     void WaitUntilNextTick(std::chrono::steady_clock::time_point target);
 
     FlightRecorder*   recorder_ = nullptr;
+    const std::atomic<int>* preset_wanted_ = nullptr;
+    int                     preset_tried_  = 0;  // pacer thread only after Start()
+    // seq << 8 | preset << 4 | PresetChange: one atomic, so a reader never sees a torn report.
+    std::atomic<uint32_t>   preset_report_{0};
     std::thread       thread_;
     std::atomic<bool> running_{false};
 
