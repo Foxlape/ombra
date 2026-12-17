@@ -1,4 +1,5 @@
 // The pacer's first-frame hold, headless: a fake source and a fake encoder, no device.
+#include "ombra/auto_preset.h"
 #include "ombra/latency.h"
 #include "ombra/pacer.h"
 
@@ -268,4 +269,26 @@ TEST_CASE("LatencyHistogram: stalls past 100 ms keep their size") {
     h.Record(500.0);
     CHECK(h.Read().Percentile(0.5) == doctest::Approx(1.25));
     CHECK(h.Read().Percentile(1.0) == doctest::Approx(800.0));
+}
+
+namespace {
+TickCounters EncodeWindow(int count, double ms, int slow = 0, double slow_ms = 0) {
+    LatencyHistogram h;
+    for (int i = 0; i < count; ++i) h.Record(ms);
+    for (int i = 0; i < slow; ++i) h.Record(slow_ms);
+    TickCounters c;
+    c.encode = h.Read();
+    return c;
+}
+}  // namespace
+
+TEST_CASE("auto preset: steps faster only when the slow tail uses most of a frame period") {
+    // 60 fps: budget 16.7 ms, 80% = 13.3 ms.
+    CHECK_FALSE(EncoderOverBudget(EncodeWindow(400, 8.0), 60));             // p95 8 ms: fine
+    CHECK(EncoderOverBudget(EncodeWindow(400, 8.0, 40, 15.0), 60));         // 9% at 15 ms: over
+    CHECK_FALSE(EncoderOverBudget(EncodeWindow(400, 8.0, 5, 15.0), 60));    // 1% tail: a hitch, not load
+    CHECK_FALSE(EncoderOverBudget(EncodeWindow(30, 15.0), 60));             // too little footage
+    CHECK_FALSE(EncoderOverBudget(EncodeWindow(400, 15.0), 0));             // no rate, no verdict
+    // 30 fps: the same 15 ms encodes are comfortable.
+    CHECK_FALSE(EncoderOverBudget(EncodeWindow(200, 15.0), 30));
 }

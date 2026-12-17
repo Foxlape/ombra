@@ -1,5 +1,6 @@
 #include "ombra/supervisor.h"
 
+#include "ombra/auto_preset.h"
 #include "ombra/av1.h"
 #include "ombra/capture.h"
 #include "ombra/crash.h"
@@ -64,7 +65,8 @@ PipelineSupervisor::PipelineSupervisor(uint32_t fps, uint32_t bitrate_kbps, uint
                                         Ring* ring, const EncoderOptions& encoder_opts,
                                         bool capture_cursor, const CaptureTarget& target)
     : fps_(fps), bitrate_kbps_(bitrate_kbps), keyframe_sec_(keyframe_sec), ring_(ring),
-      encoder_opts_(encoder_opts), preset_(WantedPreset(encoder_opts.preset)), capture_cursor_(capture_cursor),
+      encoder_opts_(encoder_opts), preset_(WantedPreset(encoder_opts.preset)),
+      preset_auto_(encoder_opts.preset_auto), capture_cursor_(capture_cursor),
       target_(target),
       // "DISPLAY1" from "\\.\DISPLAY1", or "primary".
       flight_(target.monitor_device.rfind("\\\\.\\", 0) == 0 ? target.monitor_device.c_str() + 4
@@ -765,6 +767,45 @@ void PipelineSupervisor::LogPresetChange(const Pacer& pacer) {
                                              : "failed live -- waits for the next encoder start");
 }
 
+void PipelineSupervisor::JudgePreset(const Pacer& pacer) {
+    const auto now = std::chrono::steady_clock::now();
+    if (&pacer != judged_pacer_) {  // a new generation: its counters start at zero
+        judged_pacer_ = &pacer;
+        judged_base_  = {};
+        judged_since_ = now;
+        judged_over_  = 0;
+        return;
+    }
+    if (now - judged_since_ < std::chrono::duration<double>(kPresetWindowSeconds)) return;
+    const TickCounters total = pacer.ReadCounters();
+    const TickCounters window = total.Since(judged_base_);
+    judged_base_  = total;
+    judged_since_ = now;
+
+    const bool over = EncoderOverBudget(window, fps_);
+    const int  wanted = preset_.load(std::memory_order_relaxed);
+    // What the encoder runs: the last Open's preset, or the last live change that applied. A step the
+    // encoder can only take at its next start is still pending, and stepping again would pile on it.
+    int running = opened_preset_;
+    const Pacer::PresetReport r = pacer.LastPresetChange();
+    if (r.seq != 0 && r.result == IVideoEncoder::PresetChange::kApplied) running = r.preset;
+
+    // Two windows in a row: one load spike (a loading screen, a hitch) must not cost quality for good.
+    judged_over_ = over ? judged_over_ + 1 : 0;
+    const bool can_step = preset_auto_.load(std::memory_order_relaxed) && wanted > 1;
+    int expected = wanted;
+    if (over && judged_over_ >= 2 && can_step && running == wanted &&
+        preset_.compare_exchange_strong(expected, wanted - 1, std::memory_order_relaxed)) {
+        judged_over_ = 0;
+        Log::Info("encoder preset  auto: p%d used most of a frame period, trying p%d", wanted, wanted - 1);
+        if (Telemetry::Enabled()) Telemetry::Event("preset_auto_step", "from=p%d to=p%d", wanted, wanted - 1);
+        preset_overloaded_.store(false, std::memory_order_relaxed);
+        return;
+    }
+    // Pending steps wait for the encoder's next start; overloaded means nothing faster is in reach.
+    preset_overloaded_.store(over && (!can_step || wanted <= 1) && running == wanted, std::memory_order_relaxed);
+}
+
 uint64_t PipelineSupervisor::CurrentTicksSubmitted() const {
     std::lock_guard<std::mutex> lock(gen_mutex_);
     return pacer_ ? pacer_->TicksSubmitted() : 0;
@@ -1092,7 +1133,13 @@ void PipelineSupervisor::WatchdogLoop() {
             if (Telemetry::Enabled()) Telemetry::Event("ring_storage_lost", "");
             if (ring_storage_lost_cb_) ring_storage_lost_cb_();
         }
-        if (pacer_) LogPresetChange(*pacer_);  // assigned and detached only under reconfig_mutex_, held here
+        if (pacer_) {  // assigned and detached only under reconfig_mutex_, held here
+            LogPresetChange(*pacer_);
+            JudgePreset(*pacer_);
+        } else {
+            judged_pacer_ = nullptr;  // a new pacer may reuse the address; its window starts fresh
+            preset_overloaded_.store(false, std::memory_order_relaxed);
+        }
         if (encoder != late_encoder_) late_encoder_ = encoder, late_logged_ = 0;
         // A rebuilt encoder can reuse the old one's address; its count starts lower, so resync quietly.
         if (const uint64_t late = encoder->LateFrames(); late < late_logged_) {
@@ -1242,8 +1289,11 @@ bool PipelineSupervisor::RequestReconfigure(const SupervisorReconfigParams& req)
     // Every accepted tier stores the preset: the running pacer applies it, or the next Open does
     // (Pacer::SetPresetSource). Quiet: the constructor already warned about a hand-edited value.
     const int preset = PresetIndex(req.encoder_opts.preset) ? PresetIndex(req.encoder_opts.preset) : kAutoStartPreset;
+    // Auto staying Auto keeps the preset it learned; any other change takes the request's.
+    const bool keep_learned = req.encoder_opts.preset_auto && preset_auto_.load(std::memory_order_relaxed);
     if (req.tier == ApplyTier::Free) {
-        preset_.store(preset, std::memory_order_relaxed);
+        if (!keep_learned) preset_.store(preset, std::memory_order_relaxed);
+        preset_auto_.store(req.encoder_opts.preset_auto, std::memory_order_relaxed);
         capture_cursor_ = req.capture_cursor;
         std::lock_guard<std::mutex> lock(gen_mutex_);
         if (capture_) {
@@ -1260,7 +1310,8 @@ bool PipelineSupervisor::RequestReconfigure(const SupervisorReconfigParams& req)
         }
         my_realloc_seq = realloc_seq_.fetch_add(1, std::memory_order_acq_rel) + 1;
     }
-    preset_.store(preset, std::memory_order_relaxed);
+    if (!keep_learned) preset_.store(preset, std::memory_order_relaxed);
+    preset_auto_.store(req.encoder_opts.preset_auto, std::memory_order_relaxed);
 
     // Tell RebuildWithBackoff (running on the watchdog thread, possibly holding reconfig_mutex_ for
     // up to its full 30s-capped backoff sleep while it retries a now-stale target) to abandon that

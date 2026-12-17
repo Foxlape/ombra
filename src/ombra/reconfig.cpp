@@ -19,6 +19,7 @@ EncoderOptions EncoderOptionsFor(const Config& cfg) {
     EncoderOptions o;
     // Encoders get a concrete pN: "auto" opens at its start preset (the supervisor overrides it live).
     o.preset           = PresetIndex(cfg.encode_preset) ? cfg.encode_preset : PresetName(kAutoStartPreset);
+    o.preset_auto      = IsAutoPreset(cfg.encode_preset);
     o.rate_control     = cfg.encode_rate_control;
     o.cq               = static_cast<uint32_t>(cfg.encode_cq);
     o.max_bitrate_kbps = static_cast<uint32_t>(cfg.encode_max_bitrate_kbps);

@@ -19,6 +19,7 @@ namespace ombra {
 
 struct EncoderOptions {
     std::string preset = "p4";
+    bool        preset_auto = false;  // encode.preset "auto": `preset` is where it starts
     std::string rate_control = "vbr";
     uint32_t    cq = 20;
     uint32_t    max_bitrate_kbps = 0;

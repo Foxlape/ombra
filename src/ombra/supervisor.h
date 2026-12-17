@@ -258,6 +258,9 @@ public:
     // completing) — tests use this to confirm the pipeline is actually ticking again after
     // a rebuild, not just that RebuildCount() incremented.
     uint64_t CurrentTicksSubmitted() const;
+    // True while the encoder can't keep up at the preset in use and nothing faster is left to try
+    // automatically: an explicit preset, or Auto at p1.
+    bool PresetOverloaded() const { return preset_overloaded_.load(std::memory_order_relaxed); }
     // The current generation's last live preset change (Pacer::LastPresetChange); seq 0 for none.
     Pacer::PresetReport CurrentPresetChange() const;
 
@@ -342,6 +345,9 @@ private:
     // Logs the current pacer's latest live preset change, once each. Under reconfig_mutex_, or from
     // Stop() once the watchdog has gone.
     void LogPresetChange(const Pacer& pacer);
+    // Judges the pacer's encode times over each window (auto_preset.h): Auto steps preset_ faster,
+    // an explicit preset (or Auto at p1) raises preset_overloaded_. Watchdog thread, reconfig_mutex_ held.
+    void JudgePreset(const Pacer& pacer);
     // Pacer::Stop (joined) -> Encoder::Close -> Capture::Close. `out_fault`, if non-null, is
     // filled with why the generation was unhealthy — read here (after Pacer::Stop()'s join, before
     // the generation's objects are destroyed) because encoder.h's FaultReason() contract requires
@@ -368,7 +374,13 @@ private:
     // encode.preset as PresetIndex. A Free-tier reconfigure stores it without reconfig_mutex_; the
     // running pacer applies it live (Pacer::SetPresetSource) and every Open reads it.
     std::atomic<int> preset_{4};
-    int              opened_preset_ = 0;          // watchdog thread / under reconfig_mutex_: the last Open's
+    std::atomic<bool> preset_auto_{false};        // encode.preset "auto": the watchdog may step preset_
+    std::atomic<bool> preset_overloaded_{false};  // the last window's encodes used most of a frame period
+    const Pacer*     judged_pacer_ = nullptr;     // JudgePreset's: the pacer its window belongs to
+    TickCounters     judged_base_;
+    int              judged_over_ = 0;            // consecutive over-budget windows
+    std::chrono::steady_clock::time_point judged_since_;
+    int              opened_preset_ = 0;         // watchdog thread / under reconfig_mutex_: the last Open's
     uint32_t         preset_logged_seq_ = 0;      // under reconfig_mutex_: the current pacer's last PresetReport::seq logged
     std::atomic<bool> capture_cursor_{true};  // a Free-tier reconfigure writes it without reconfig_mutex_
     CaptureTarget   target_;
