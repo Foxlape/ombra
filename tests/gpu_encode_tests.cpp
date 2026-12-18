@@ -592,8 +592,42 @@ TEST_CASE("gpu: every NVENC preset gives one frame out for one frame in" * docte
 // H.264's own lookahead back on would fault every frame with NEED_MORE_INPUT. HEVC's presets differ
 // in reference count, so its change is undone and waits for the next Open.
 namespace {
+// The parameter sets in an Annex-B buffer (H.264 SPS/PPS, HEVC VPS/SPS/PPS), sorted: AMF's HEVC
+// ExtraData and its key frames carry the same three in different orders.
+std::vector<std::vector<uint8_t>> ParameterSets(const uint8_t* p, size_t n, VideoCodec codec) {
+    std::vector<size_t> starts;  // first byte after each start code
+    for (size_t i = 0; i + 3 <= n; ++i)
+        if (p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1) starts.push_back(i + 3);
+    std::vector<std::vector<uint8_t>> sets;
+    for (size_t k = 0; k < starts.size(); ++k) {
+        size_t end = k + 1 < starts.size() ? starts[k + 1] - 3 : n;
+        while (end > starts[k] && p[end - 1] == 0) --end;  // a 4-byte start code's leading zero
+        if (end == starts[k]) continue;
+        const uint8_t head = p[starts[k]];
+        const int     type = codec == VideoCodec::HEVC ? (head >> 1) & 0x3F : head & 0x1F;
+        const bool    param = codec == VideoCodec::HEVC ? type >= 32 && type <= 34 : type == 7 || type == 8;
+        if (param) sets.emplace_back(p + starts[k], p + end);
+    }
+    std::sort(sets.begin(), sets.end());
+    return sets;
+}
+
+// A key frame's in-band headers are what SequenceParams() hands the mux for avcC/hvcC/av1C: AMF's
+// right after Init once lacked the H.264 VUI and part of the AV1 sequence header.
+void CheckInBandHeaders(VideoCodec codec, const IVideoEncoder::AccessUnit& au, const std::vector<uint8_t>& params) {
+    REQUIRE(!params.empty());
+    if (codec == VideoCodec::AV1) {
+        CHECK(std::search(au.data, au.data + au.size, params.begin(), params.end()) != au.data + au.size);
+        return;
+    }
+    const auto in_band = ParameterSets(au.data, au.size, codec);
+    CHECK(!in_band.empty());
+    CHECK(in_band == ParameterSets(params.data(), params.size(), codec));
+}
+
 // Opens each codec at p4, encodes, then switches to p7 and p1 between frames: `want(codec)` is the
-// result each switch must give, and the stream keeps its headers with no key frame after the first.
+// result each switch must give, and the stream keeps its headers with no key frame until the GOP's
+// second one (1 s), whose in-band headers still match SequenceParams(), as the first's do.
 // p7 and p1 land on different presets for every backend (AMF maps p1..p7 onto three).
 void LivePresetChanges(const EncodeAdapter& adapter,
                        IVideoEncoder::PresetChange (*want)(VideoCodec)) {
@@ -621,28 +655,34 @@ void LivePresetChanges(const EncodeAdapter& adapter,
         EncoderOptions opts;
         opts.codec  = codec;
         opts.preset = "p4";
-        REQUIRE_MESSAGE(encoder->TryOpen(device.get(), kW, kH, 30, 2000, 10, opts), encoder->FaultReason());
+        constexpr uint32_t kFps = 30;  // a key frame every second: t = 0 and t = 30
+        REQUIRE_MESSAGE(encoder->TryOpen(device.get(), kW, kH, kFps, 2000, 1, opts), encoder->FaultReason());
         REQUIRE_MESSAGE(encoder->RegisterSlot(texture.get(), kW, kH), encoder->FaultReason());
         const std::vector<uint8_t> headers = encoder->SequenceParams();
-        const auto encode = [&](uint64_t from) {
-            for (uint64_t t = from; t < from + 4; ++t) {
+        const auto encode = [&](uint64_t from, uint64_t to) {
+            for (uint64_t t = from; t < to; ++t) {
                 const auto au = encoder->EncodeSlot(0, kW, kH, t);
                 REQUIRE_MESSAGE(au.ok, encoder->FaultReason());
                 CHECK(au.size > 0);
-                CHECK(au.is_keyframe == (t == 0));
+                CHECK(au.is_keyframe == (t % kFps == 0));
+                if (au.is_keyframe) {
+                    INFO("key frame at " << t);
+                    CheckInBandHeaders(encoder->Codec(), au, headers);
+                }
                 encoder->UnlockLast();
             }
         };
-        encode(0);
+        encode(0, 4);
         uint64_t next = 4;
         for (const char* preset : {"p7", "p1"}) {
             INFO(preset);
             CHECK(encoder->SetPreset(preset) == want(codec));
             CHECK_FALSE(encoder->Faulted());
             CHECK(encoder->SequenceParams() == headers);
-            encode(next);
+            encode(next, next + 4);
             next += 4;
         }
+        encode(next, kFps + 1);
         encoder->Close();
     }
 }

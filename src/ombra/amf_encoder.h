@@ -110,6 +110,7 @@ private:
     void ReportFault(const char* what, AMF_RESULT res);
     std::string ResultText(AMF_RESULT res) const;
     HRESULT AwaitOutstanding();
+    bool PrimeSequenceParams(ID3D11Device* device, uint32_t w, uint32_t h);
 
     bool                          nonfatal_open_ = false;
     const AmfRuntime*             runtime_ = nullptr;
@@ -126,6 +127,8 @@ private:
     // Frames SubmitInput took that QueryOutput hasn't returned. One frame in, one out keeps it at
     // 0 between ticks; a timed-out QueryOutput leaves 1. Pacer thread, then Close after its join.
     uint32_t                      in_flight_ = 0;
+    // The next submit must be a key frame carrying its headers: Open encoded a scratch frame.
+    bool                          force_key_ = false;
 
     std::atomic<bool>     faulted_{false};
     std::atomic<uint64_t> late_frames_{0};      // AUs that came back after the first QueryOutput timed out

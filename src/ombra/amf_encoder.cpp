@@ -522,6 +522,9 @@ bool AmfEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fps
         Log::Info("amf               AV1 alignment mode %lld, caps align %lldx%lld", mode, wa, ha);
     }
 
+    force_key_ = false;
+    if (!hevc && !PrimeSequenceParams(device, w, h)) return false;
+
     amf::AMFVariant extradata;
     res = encoder_->GetProperty(av1    ? AMF_VIDEO_ENCODER_AV1_EXTRA_DATA
                                 : hevc ? AMF_VIDEO_ENCODER_HEVC_EXTRADATA
@@ -542,6 +545,54 @@ bool AmfEncoder::Open(ID3D11Device* device, uint32_t w, uint32_t h, uint32_t fps
     pts_per_frame_ = AMF_SECOND / static_cast<int64_t>(fps ? fps : 60);
     Log::Info("amf encoder       %s %ux%u @%u  %s  %u kbps  preset %s", VideoCodecName(codec_), w, h, fps,
               options.rate_control.c_str(), bitrate_kbps, options.preset.c_str());
+    return true;
+}
+
+// H.264 and AV1 hand back an incomplete header right after Init: no VUI (aspect ratio, BT.709
+// colour, timing) in the SPS, a shorter sequence header for AV1. One encoded frame completes it,
+// byte-identical to what every later key frame carries in-band; no property set before Init does
+// (780M, runtime 1.5.2: H.264 28 -> 46 bytes, AV1 15 -> 27; HEVC is complete at once). So Open
+// encodes one scratch frame, drops its output, and the first real frame is forced to a key frame.
+bool AmfEncoder::PrimeSequenceParams(ID3D11Device* device, uint32_t w, uint32_t h) {
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width            = w;
+    td.Height           = h;
+    td.MipLevels        = 1;
+    td.ArraySize        = 1;
+    td.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage            = D3D11_USAGE_DEFAULT;
+    td.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;  // as Capture's stage slots
+    ID3D11Texture2D* scratch = nullptr;
+    if (const HRESULT hr = device->CreateTexture2D(&td, nullptr, &scratch); FAILED(hr)) {
+        char text[64];
+        std::snprintf(text, sizeof(text), "CreateTexture2D(scratch frame) 0x%08lX", static_cast<unsigned long>(hr));
+        return OpenFailed(text, AMF_OK);
+    }
+    AMF_RESULT res;
+    {
+        amf::AMFSurfacePtr surface;
+        res = context_->CreateSurfaceFromDX11Native(scratch, &surface, nullptr);
+        if (res == AMF_OK) res = encoder_->SubmitInput(surface);
+    }
+    amf::AMFDataPtr data;
+    const bool      submitted = res == AMF_OK;
+    if (submitted) {
+        ++in_flight_;  // so Close waits it out, as for a real frame that never returns
+        const int64_t asked = QpcNow();
+        res = encoder_->QueryOutput(&data);  // blocks up to kQueryTimeoutMs
+        for (int64_t waited_ms = 0; !data && res == AMF_REPEAT && waited_ms < kLateFrameBudgetMs;) {
+            if (waited_ms < kQueryTimeoutMs / 2) Sleep(1);  // a driver that returns at once: don't spin
+            res       = encoder_->QueryOutput(&data);
+            waited_ms = (QpcNow() - asked) * 1000 / QpcFrequency();
+        }
+        if (data) --in_flight_;
+    }
+    // A frame still in flight may yet read the texture: leak it (once, on a failed Open) rather than
+    // free it under the encoder.
+    if (data || !submitted) scratch->Release();
+    if (!data) return OpenFailed("encoding the scratch frame", res == AMF_OK ? AMF_REPEAT : res);
+    force_key_ = true;
     return true;
 }
 
@@ -605,6 +656,16 @@ IVideoEncoder::AccessUnit AmfEncoder::EncodeSlot(uint32_t slot, uint32_t, uint32
     }
     surface->SetPts(static_cast<int64_t>(timestamp) * pts_per_frame_);
     surface->SetProperty(kTickProperty, static_cast<amf_int64>(timestamp));
+    if (force_key_) {
+        if (codec_ == VideoCodec::AV1) {
+            surface->SetProperty(AMF_VIDEO_ENCODER_AV1_FORCE_FRAME_TYPE, amf_int64(AMF_VIDEO_ENCODER_AV1_FORCE_FRAME_TYPE_KEY));
+            surface->SetProperty(AMF_VIDEO_ENCODER_AV1_FORCE_INSERT_SEQUENCE_HEADER, true);
+        } else {
+            surface->SetProperty(AMF_VIDEO_ENCODER_FORCE_PICTURE_TYPE, amf_int64(AMF_VIDEO_ENCODER_PICTURE_TYPE_IDR));
+            surface->SetProperty(AMF_VIDEO_ENCODER_INSERT_SPS, true);
+            surface->SetProperty(AMF_VIDEO_ENCODER_INSERT_PPS, true);
+        }
+    }
 
     res = encoder_->SubmitInput(surface);
     if (res != AMF_OK) {
@@ -614,6 +675,7 @@ IVideoEncoder::AccessUnit AmfEncoder::EncodeSlot(uint32_t slot, uint32_t, uint32
         return AccessUnit{.ok = false};
     }
     ++in_flight_;
+    force_key_ = false;
 
     amf::AMFDataPtr data;
     const int64_t   asked = QpcNow();
