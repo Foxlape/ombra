@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 namespace ombra {
 
@@ -88,14 +89,46 @@ AudioTrackHub::~AudioTrackHub() {
     if (wake_) CloseHandle(wake_);
 }
 
+int64_t ScaleRounded(int64_t value, int64_t num, int64_t den) {
+    // Split into whole units and remainder so value * num cannot overflow int64_t (a +497.1 day
+    // WASAPI QPC jump overflowed d * 48000 past INT64_MAX).
+    const bool     neg = value < 0;
+    const uint64_t uv  = neg ? (0u - static_cast<uint64_t>(value)) : static_cast<uint64_t>(value);
+    const uint64_t un  = static_cast<uint64_t>(num);
+    const uint64_t ud  = static_cast<uint64_t>(den);
+    const uint64_t cap = static_cast<uint64_t>((std::numeric_limits<int64_t>::max)() / 2);
+    const uint64_t q   = uv / ud;
+    const uint64_t r   = uv % ud;
+    if (q > cap / un) return neg ? -static_cast<int64_t>(cap) : static_cast<int64_t>(cap);
+    const uint64_t whole = q * un;
+    const uint64_t frac  = (r * un + ud / 2) / ud;
+    if (frac > cap - whole) return neg ? -static_cast<int64_t>(cap) : static_cast<int64_t>(cap);
+    const uint64_t mag = whole + frac;
+    return neg ? -static_cast<int64_t>(mag) : static_cast<int64_t>(mag);
+}
+
+int64_t ScaleFloor(int64_t value, int64_t num, int64_t den) {
+    const bool     neg = value < 0;
+    const uint64_t uv  = neg ? (0u - static_cast<uint64_t>(value)) : static_cast<uint64_t>(value);
+    const uint64_t un  = static_cast<uint64_t>(num);
+    const uint64_t ud  = static_cast<uint64_t>(den);
+    const uint64_t cap = static_cast<uint64_t>((std::numeric_limits<int64_t>::max)() / 2);
+    const uint64_t q   = uv / ud;
+    const uint64_t r   = uv % ud;
+    if (q > cap / un) return neg ? -static_cast<int64_t>(cap) : static_cast<int64_t>(cap);
+    const uint64_t whole = q * un;
+    const uint64_t frac  = neg ? (r * un + ud - 1) / ud : (r * un) / ud;
+    if (frac > cap - whole) return neg ? -static_cast<int64_t>(cap) : static_cast<int64_t>(cap);
+    const uint64_t mag = whole + frac;
+    return neg ? -static_cast<int64_t>(mag) : static_cast<int64_t>(mag);
+}
+
 int64_t AudioTrackHub::FrameAt(int64_t qpc) const {
-    const int64_t d = qpc - origin_qpc_;
-    const int64_t n = d * kSampleRate;  // QPC deltas here are hours at most: no overflow
-    return n >= 0 ? (n + qpc_freq_ / 2) / qpc_freq_ : -((-n + qpc_freq_ / 2) / qpc_freq_);
+    return ScaleRounded(qpc - origin_qpc_, kSampleRate, qpc_freq_);
 }
 
 int64_t AudioTrackHub::QpcAt(int64_t frame) const {
-    return origin_qpc_ + FloorDiv(frame * qpc_freq_, kSampleRate);
+    return origin_qpc_ + ScaleFloor(frame, qpc_freq_, kSampleRate);
 }
 
 std::vector<size_t> AudioTrackHub::SetSources(const std::vector<AudioTrackSource>& sources,

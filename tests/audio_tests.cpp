@@ -9,6 +9,7 @@
 
 #include "ombra/audio.h"
 
+#include <limits>
 #include <string>
 
 namespace ombra::test {
@@ -234,6 +235,51 @@ TEST_CASE("loopback stamp repair: a true stamp later in the same pass caps the r
     CHECK(got[0] == now - 5 * kTenMs);
     CHECK(got[1] == now - 4 * kTenMs);
     CHECK(got[2] == now - 3 * kTenMs);
+}
+
+TEST_CASE("loopback stamp repair: future stamps (+497 days, or INT64_MAX) are restamped to the pass") {
+    LoopbackStampRepair  repair = RepairWith200msBuffer();
+    std::vector<int64_t> got;
+    const auto           emit = [&](const PcmPacket& p) { got.push_back(p.qpc_ticks); };
+    // The 2026-12-17 MCHOSE V9 PRO shape: stamps jumped ahead by 2^32 * 10 ms (497.1 days) and
+    // stayed there, one 10 ms packet per pass.
+    constexpr int64_t kJump = int64_t{4294967296} * kTenMs;
+    const int64_t     now   = 700'000'000 * kTenMs;
+    for (int i = 0; i < 20; ++i) {
+        repair.BeginPass(now + i * kTenMs);
+        repair.Push(TenMsPacket(now + kJump + (i - 1) * kTenMs), emit);
+        repair.EndPass(emit);
+        REQUIRE(got.size() == size_t(i + 1));
+        CHECK(got.back() == now + (i - 1) * kTenMs);
+    }
+    // A normal stamp ends the run and reports a negative raw_age_ticks (ahead).
+    repair.BeginPass(now + 20 * kTenMs);
+    repair.Push(TenMsPacket(now + 19 * kTenMs), emit);
+    repair.EndPass(emit);
+    LoopbackStampRepair::Run run;
+    REQUIRE(repair.TakeFinishedRun(run));
+    CHECK(run.packets == 20);
+    CHECK(run.passes == 20);
+    CHECK(run.raw_age_ticks == -(kJump - kTenMs));
+
+    // A burst shifted into the future is laid back to back ending at the pass; INT64_MAX does not overflow.
+    got.clear();
+    repair.BeginPass(now + 30 * kTenMs);
+    repair.Push(TenMsPacket((std::numeric_limits<int64_t>::max)()), emit);
+    repair.Push(TenMsPacket(now + kJump), emit);
+    repair.EndPass(emit);
+    REQUIRE(got.size() == 2);
+    CHECK(got[0] == now + 28 * kTenMs);
+    CHECK(got[1] == now + 29 * kTenMs);
+
+    // Small clock jitter slightly ahead of pass_qpc_ passes through untouched.
+    got.clear();
+    const int64_t jitter = now + 40 * kTenMs + kTenMs / 2;
+    repair.BeginPass(now + 40 * kTenMs);
+    repair.Push(TenMsPacket(jitter), emit);
+    repair.EndPass(emit);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0] == jitter);
 }
 
 TEST_CASE("loopback stamp repair: unknown buffer capacity leaves every stamp alone") {

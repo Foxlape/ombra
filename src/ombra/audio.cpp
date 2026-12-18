@@ -20,6 +20,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace ombra {
 
@@ -61,8 +62,11 @@ int64_t Qpc100nsToRawTicks(uint64_t qpc_100ns, int64_t qpc_freq) {
     // 100ns units are always base-10,000,000/sec by definition of the unit, independent of
     // qpc_freq — do the multiply-before-divide in double to avoid the 64-bit overflow a very long
     // uptime could hit doing it in pure integer math, precision loss here is well under a sample.
-    return static_cast<int64_t>(
-        static_cast<double>(qpc_100ns) * static_cast<double>(qpc_freq) / 10'000'000.0);
+    const double ticks =
+        static_cast<double>(qpc_100ns) * static_cast<double>(qpc_freq) / 10'000'000.0;
+    if (ticks >= static_cast<double>((std::numeric_limits<int64_t>::max)()))
+        return (std::numeric_limits<int64_t>::max)();
+    return static_cast<int64_t>(ticks);
 }
 
 // "Audio device changes are unhandled" fix: a minimal IMMNotificationClient that only cares about
@@ -260,6 +264,15 @@ void SetRepairCapacity(LoopbackStampRepair& repair, IAudioClient* client, uint32
 void LogRepairedRun(LoopbackStampRepair& repair, const char* what, int64_t qpc_freq) {
     LoopbackStampRepair::Run r;
     if (!repair.TakeFinishedRun(r)) return;
+    if (r.raw_age_ticks < 0) {
+        const double ahead_ms =
+            -static_cast<double>(r.raw_age_ticks) * 1000.0 / static_cast<double>(qpc_freq);
+        Log::Info("audio: %s: restamped %lld ms in %d packets over %d passes %lld ms apart (their own "
+                  "stamps were %.0f ms ahead)",
+                  what, static_cast<long long>(r.frames * 1000 / 48000), r.packets, r.passes,
+                  static_cast<long long>(r.span_ticks * 1000 / qpc_freq), ahead_ms);
+        return;
+    }
     Log::Info("audio: %s: restamped %lld ms in %d packets over %d passes %lld ms apart (their own "
               "stamps were %lld ms old)",
               what, static_cast<long long>(r.frames * 1000 / 48000), r.packets, r.passes,
@@ -805,9 +818,11 @@ TargetWatcherState NextTargetWatcherState(AudioTargetCapture want, DWORD want_pi
 
 void LoopbackStampRepair::SetCapacity(int64_t capacity_ticks, int64_t qpc_freq) {
     qpc_freq_ = qpc_freq;
-    // 100 ms of margin over the buffer: a true stamp never gets near it, even after an overflow.
-    // Unknown capacity turns the repair off rather than guessing.
-    max_age_ticks_ = capacity_ticks > 0 ? capacity_ticks + qpc_freq / 10 : 0;
+    // 100 ms of margin over the buffer (and ahead of the read): a true stamp never gets near
+    // either edge, even after an overflow or mild clock jitter. Unknown capacity turns the repair
+    // off rather than guessing.
+    max_age_ticks_    = capacity_ticks > 0 ? capacity_ticks + qpc_freq / 10 : 0;
+    max_future_ticks_ = capacity_ticks > 0 ? qpc_freq / 10 : 0;
 }
 
 void LoopbackStampRepair::BeginPass(int64_t now_qpc) {
@@ -816,11 +831,27 @@ void LoopbackStampRepair::BeginPass(int64_t now_qpc) {
 }
 
 void LoopbackStampRepair::Push(PcmPacket&& packet, const Emit& emit) {
-    if (max_age_ticks_ > 0 && pass_qpc_ - packet.qpc_ticks > max_age_ticks_) {
+    // Compare against shifted bounds so extreme stamps (e.g. INT64_MAX or +497 days) never overflow.
+    const bool stale =
+        max_age_ticks_ > 0 &&
+        pass_qpc_ >= (std::numeric_limits<int64_t>::min)() + max_age_ticks_ &&
+        packet.qpc_ticks < pass_qpc_ - max_age_ticks_;
+    const bool future =
+        max_future_ticks_ > 0 &&
+        pass_qpc_ <= (std::numeric_limits<int64_t>::max)() - max_future_ticks_ &&
+        packet.qpc_ticks > pass_qpc_ + max_future_ticks_;
+    if (stale || future) {
         if (!run_active_) {
-            run_active_         = true;
-            run_                = {};
-            run_.raw_age_ticks  = pass_qpc_ - packet.qpc_ticks;
+            run_active_ = true;
+            run_        = {};
+            const double diff =
+                static_cast<double>(pass_qpc_) - static_cast<double>(packet.qpc_ticks);
+            if (diff <= static_cast<double>((std::numeric_limits<int64_t>::min)()))
+                run_.raw_age_ticks = (std::numeric_limits<int64_t>::min)();
+            else if (diff >= static_cast<double>((std::numeric_limits<int64_t>::max)()))
+                run_.raw_age_ticks = (std::numeric_limits<int64_t>::max)();
+            else
+                run_.raw_age_ticks = pass_qpc_ - packet.qpc_ticks;
             run_first_pass_qpc_ = pass_qpc_;
         }
         if (!pass_had_stale_) {

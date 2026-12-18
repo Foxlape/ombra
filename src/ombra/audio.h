@@ -118,13 +118,14 @@ TargetWatcherState NextTargetWatcherState(AudioTargetCapture want, DWORD want_pi
 // A loopback stream delivers nothing while its endpoint plays nothing. When sound resumes, the
 // first buffer's worth of packets can carry stamps that continue from before the silence: on
 // 2026-10-12 two 200 ms runs arrived stamped 14 s and 47 s old, each ~20 ms after the last packet
-// before the silence, with no discontinuity flag (so no overflow, and no stalled thread). They
-// landed behind the hub's encode cursor and were dropped (audio_late_ms). A true stamp can't be
-// older than the buffer holds, so a packet older than that is restamped: a drain pass's stale
-// packets are held, then stamped back to back by frame count so the run ends where the pass
-// started reading (or at the next true stamp, if one follows in the same pass). One pass per
-// packet or one pass for the whole run both come out right. A whole-run burst starts one buffer
-// before now, so the hub's kLagSeconds must exceed the buffer. Capture thread only.
+// before the silence, with no discontinuity flag (so no overflow, and no stalled thread). On
+// 2026-12-17 a USB headset (MCHOSE V9 PRO) also began returning stamps shifted forward by
+// 2^32 * 10 ms (+497.1 days) with no TIMESTAMP_ERROR flag. A true stamp can't be older than the
+// buffer holds or well ahead of when the packet was read, so any packet outside that window is
+// restamped: a drain pass's bad packets are held, then stamped back to back by frame count so the
+// run ends where the pass started reading (or at the next true stamp, if one follows in the same
+// pass). One pass per packet or one pass for the whole run both come out right. A whole-run burst
+// starts one buffer before now, so the hub's kLagSeconds must exceed the buffer. Capture thread only.
 class LoopbackStampRepair {
 public:
     using Emit = std::function<void(const PcmPacket&)>;
@@ -138,7 +139,7 @@ public:
 
     // A finished run of restamped packets, once, for one log line (it may span passes).
     struct Run {
-        int64_t raw_age_ticks = 0;  // how old the first packet's own stamp was
+        int64_t raw_age_ticks = 0;  // how old the first packet's own stamp was (negative if ahead)
         int64_t frames        = 0;
         int     packets       = 0;
         int     passes        = 0;
@@ -150,8 +151,9 @@ private:
     void Flush(int64_t end_qpc, const Emit& emit);
     void FinishRun();
 
-    int64_t                max_age_ticks_ = 0;
-    int64_t                qpc_freq_      = 1;
+    int64_t                max_age_ticks_    = 0;
+    int64_t                max_future_ticks_ = 0;
+    int64_t                qpc_freq_         = 1;
     int64_t                pass_qpc_      = 0;
     bool                   pass_had_stale_ = false;
     std::vector<PcmPacket> held_;
