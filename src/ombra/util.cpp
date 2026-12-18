@@ -89,8 +89,9 @@ size_t FirstCreatableDirOffset(const std::wstring& dir) {
     return dir.find_first_of(L"\\/", server_end + 1);
 }
 
-bool EnsureParentDir(const std::wstring& path, DWORD* error) {
+bool EnsureParentDir(const std::wstring& path, DWORD* error, std::wstring* failed_dir) {
     if (error) *error = 0;
+    if (failed_dir) failed_dir->clear();
     const size_t slash = path.find_last_of(L"\\/");
     if (slash == std::wstring::npos) return true;
     const std::wstring dir = path.substr(0, slash);
@@ -106,8 +107,10 @@ bool EnsureParentDir(const std::wstring& path, DWORD* error) {
             // A folder that is already there will do, whatever refused the attempt to create it.
             const DWORD attributes = why == ERROR_ALREADY_EXISTS ? FILE_ATTRIBUTE_DIRECTORY : GetFileAttributesW(prefix.c_str());
             if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-                Log::Warn("could not create output directory for \"%ls\" (error %lu)", path.c_str(), why);
+                Log::Warn("could not create output directory \"%ls\" for \"%ls\" (error %lu)", prefix.c_str(),
+                          path.c_str(), why);
                 if (error) *error = why;
+                if (failed_dir) *failed_dir = prefix;
                 return false;
             }
         }
@@ -124,7 +127,7 @@ FolderCheck CheckFolder(const std::wstring& path, uint64_t bytes) {
         check.refusal = why;
         return check;
     };
-    if (!EnsureParentDir(path, &check.error)) return refuse("no_folder");
+    if (!EnsureParentDir(path, &check.error, &check.failed_dir)) return refuse("no_folder");
     const std::wstring folder = path.substr(0, path.find_last_of(L"\\/") + 1);
     ULARGE_INTEGER free_now{};
     if (!GetDiskFreeSpaceExW(folder.empty() ? L"." : folder.c_str(), &free_now, nullptr, nullptr)) {

@@ -445,6 +445,7 @@ void ReportNoRoom(const ClipDestination& dest, const char* code, const char* det
                                           {"free_mb", FreeMb(dest.main)},
                                           {"needed_mb", std::to_string(dest.needed_bytes >> 20)}};
     if (dest.main.error) context.push_back({"error", std::to_string(dest.main.error)});
+    for (auto& pair : FolderRefusalContext(dest.main)) context.push_back(std::move(pair));
     if (dest.fallback.refusal.empty()) {
         context.push_back({"fallback", dest.fallback_is_main ? "same_folder" : "none"});
     } else {

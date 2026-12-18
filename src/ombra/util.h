@@ -17,8 +17,9 @@ int64_t QpcFrequency();
 
 // Creates every missing directory in `path`'s parent chain. Returns false (and logs) instead of
 // dying: a save target that can't be created is a failed save, never a dead engine.
-// `error` (nullable) gets the GetLastError of the directory that failed, 0 on success.
-bool EnsureParentDir(const std::wstring& path, DWORD* error = nullptr);
+// `error` (nullable) gets the GetLastError of the directory that failed, 0 on success;
+// `failed_dir` (nullable) that directory, empty on success.
+bool EnsureParentDir(const std::wstring& path, DWORD* error = nullptr, std::wstring* failed_dir = nullptr);
 // Where EnsureParentDir's walk starts: past C: or \\server\share, npos when `dir` is a share's root.
 size_t FirstCreatableDirOffset(const std::wstring& dir);
 
@@ -30,6 +31,7 @@ struct FolderCheck {
     std::string refusal;                  // "" when it takes the file, else "no_folder", "no_volume", "full", "not_writable"
     uint64_t    free_bytes = UINT64_MAX;  // the volume's room; UINT64_MAX when it couldn't be read
     DWORD       error      = 0;           // GetLastError of the call that refused; 0 for "full"
+    std::wstring failed_dir;              // "no_folder": the folder that couldn't be created
 };
 FolderCheck CheckFolder(const std::wstring& path, uint64_t bytes);
 

@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ombra {
@@ -15,6 +16,23 @@ struct FolderCheck;  // util.h
 // denied, Controlled folder access) or gave an error none of the others explains.
 enum class FolderRefusal : uint8_t { kBlocked, kFull, kMissing, kReadOnly };
 FolderRefusal RefusalOf(const FolderCheck& check);
+
+// Where a folder that couldn't be created sits against the Videos folder, for a report that
+// carries no paths: "videos" (Videos itself), "in_videos" (below it), "above_videos" (one of its
+// parents), "elsewhere"; "" when `failed_dir` is empty.
+const char* FailedDirPlace(const std::wstring& failed_dir, const std::wstring& videos);
+// Where the Videos folder is: "onedrive" (under one of `onedrive_roots`), "profile" (under
+// `profile`), "elsewhere"; "unknown" when `videos` is empty.
+const char* VideosPlace(const std::wstring& videos, const std::wstring& profile,
+                        const std::vector<std::wstring>& onedrive_roots);
+// Defender's Controlled folder access mode, policy first: "off", "block", "audit", "disk_block",
+// "disk_audit", "value_N" for another value, "absent" with no Defender key, "unknown" when the
+// registry can't be read.
+std::string ControlledFolderAccessMode();
+// Why a folder refused, past its error code, as path-free key/value pairs for an error report:
+// where the folder that couldn't be created sits, whether Videos is there, where it lives, and
+// Controlled folder access. Empty unless `check` refused for "no_folder".
+std::vector<std::pair<std::string, std::string>> FolderRefusalContext(const FolderCheck& check);
 
 // The folder a file went to, empty when no last resort was needed, and why the output folder
 // didn't take it.

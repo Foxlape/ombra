@@ -1040,6 +1040,40 @@ TEST_CASE("CheckFolder: says why a folder can't take a file, with the room it ha
     CHECK(missing.error == ERROR_PATH_NOT_FOUND);  // the reason reaches the log and the report
     CHECK(full.error == 0);
     CHECK(missing.free_bytes == UINT64_MAX);  // unknown, never a 0 that reads as a full disk
+    CHECK(missing.failed_dir == WideFromUtf8(dead_root));  // the first folder that wouldn't come
+    CHECK(takes.failed_dir.empty());
+}
+
+TEST_CASE("FolderRefusalContext: places the refused folder without naming a path") {
+    const std::wstring videos = L"C:\\Users\\a\\Videos";
+    CHECK(std::string(FailedDirPlace(L"", videos)).empty());
+    CHECK(std::string(FailedDirPlace(L"C:\\Users\\a\\Videos", videos)) == "videos");
+    CHECK(std::string(FailedDirPlace(L"c:/users/a/videos/", videos)) == "videos");
+    CHECK(std::string(FailedDirPlace(L"C:\\Users\\a\\Videos\\Ombra", videos)) == "in_videos");
+    CHECK(std::string(FailedDirPlace(L"C:\\Users\\a", videos)) == "above_videos");
+    CHECK(std::string(FailedDirPlace(L"C:\\Users\\a\\Videos2", videos)) == "elsewhere");  // a prefix, not a parent
+    CHECK(std::string(FailedDirPlace(L"D:\\Clips", videos)) == "elsewhere");
+    CHECK(std::string(FailedDirPlace(L"D:\\Clips", L"")) == "elsewhere");
+    CHECK(std::string(FailedDirPlace(L"\\\\?\\C:\\Users\\a\\Videos\\Ombra", videos)) == "in_videos");
+    CHECK(std::string(FailedDirPlace(L"\\\\?\\UNC\\nas\\v\\x", L"\\\\nas\\v")) == "in_videos");
+
+    const std::vector<std::wstring> onedrive = {L"C:\\Users\\a\\OneDrive", L""};
+    CHECK(std::string(VideosPlace(L"C:\\Users\\a\\Videos", L"C:\\Users\\a", onedrive)) == "profile");
+    CHECK(std::string(VideosPlace(L"C:\\Users\\a\\OneDrive\\Videos", L"C:\\Users\\a", onedrive)) == "onedrive");
+    CHECK(std::string(VideosPlace(L"D:\\Videos", L"C:\\Users\\a", onedrive)) == "elsewhere");
+    CHECK(std::string(VideosPlace(L"", L"C:\\Users\\a", onedrive)) == "unknown");
+
+    const std::string mode = ControlledFolderAccessMode();  // this machine's: any of the documented answers
+    CHECK_FALSE(mode.empty());
+
+    FolderCheck refused;
+    CHECK(FolderRefusalContext(refused).empty());
+    refused.refusal    = "no_folder";
+    refused.failed_dir = L"Z:\\nowhere";
+    const auto context = FolderRefusalContext(refused);
+    REQUIRE(context.size() == 4);
+    CHECK(context[0] == std::pair<std::string, std::string>{"failed_dir", "elsewhere"});
+    for (const auto& [key, value] : context) CHECK(value.find('\\') == std::string::npos);  // never a path
 }
 
 TEST_CASE("save: an output folder that can't take the clip writes it to the fallback and says so") {
