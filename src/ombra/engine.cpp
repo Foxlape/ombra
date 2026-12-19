@@ -2062,17 +2062,14 @@ int RunEngine(int argc, wchar_t** argv) {
     app_clips.Close();
     recordings.Close();
     for (auto& mp : pipelines) StopClipsAndWait(&mp->save_ctx);
-    // Subscribers hear the exit after those clips' clip_saved and a hotkey save already running
-    // (its event follows its last file by a moment, so it's best effort), with a short, bounded
-    // chance to read it: the pipe's Stop cancels any write still pending. Bounded: the pump has
-    // stopped, and a save's feedback may want it; the join after teardown below is the real one.
-    if (events.Active()) {
-        const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        for (auto& mp : pipelines)
-            while (mp->save_ctx.save_in_flight.load(std::memory_order_acquire) &&
-                   std::chrono::steady_clock::now() < give_up)
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
+    // Every pipeline's save slot is held from here until the pipe server has stopped: a save already
+    // writing finishes first, as long as that takes, and one asked for over the pipe after this is
+    // busy at once. So no pipe worker still waits on a save when the pipe's Stop joins them under
+    // its step limit. Subscribers hear the exit after that save's clip_saved (best effort: its
+    // event follows its last file by a moment, and the pipe's Stop cancels a write still pending).
+    for (auto& mp : pipelines)
+        for (bool idle = false; !mp->save_ctx.save_in_flight.compare_exchange_weak(idle, true); idle = false)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
     exit_watch->Step("exit event");
     events.PublishIfActive("exiting", [](JsonValue&, JsonValue&) {});
     events.Close();
@@ -2085,6 +2082,7 @@ int RunEngine(int argc, wchar_t** argv) {
     if (addon_host) addon_host->Stop();
     exit_watch->Step("pipe server stop");
     if (pipe_server) pipe_server->Stop();
+    for (auto& mp : pipelines) mp->save_ctx.save_in_flight.store(false, std::memory_order_release);
     exit_watch->Step("updater stop");
     g_updater_for_engine = nullptr;
     if (updater) updater->Stop();
