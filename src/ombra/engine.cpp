@@ -23,6 +23,7 @@
 #include "ombra/amf_probe.h"
 #include "ombra/qsv_probe.h"
 #include "ombra/encode_target.h"
+#include "ombra/exit_watchdog.h"
 #include "ombra/encoder.h"
 #include "ombra/gputopo.h"
 #include "ombra/hotkeys.h"
@@ -2044,9 +2045,18 @@ int RunEngine(int argc, wchar_t** argv) {
         }
     }
     if (timeout_thread.joinable()) timeout_thread.join();
-    // A clean exit from here on (a hang in teardown is not a crash), and before the pipe server
-    // releases the instance lock a self-restarted successor is waiting for.
+    // A step of teardown stuck this long is a hang, reported as a crash (exit_watchdog.h), well
+    // inside the 2 minutes an update's setup waits. Never deleted, so it also watches the destructors that run
+    // after RunEngine returns.
+    ExitWatchdog* const exit_watch = new ExitWatchdog(20000, [](const char* step) {
+        char reason[96];
+        std::snprintf(reason, sizeof(reason), "exit hung for 20 s at %s", step);
+        crash::Fatal(reason);
+    });
+    // A clean exit from here on, and before the pipe server releases the instance lock a
+    // self-restarted successor is waiting for. A hung step below still reports itself as a crash.
     if (resident) crash_upload::EndRun();
+    exit_watch->Step(nullptr);  // clips and recordings finish their files: as long as that takes
     // Apps' open clips end here with what they took, their files written and feedback given,
     // while the pipe still runs: a client waiting on its clip gets its answer, and the pipe's Stop
     // below never waits out a clip. No clip opens after this. Recordings likewise: each stops now
@@ -2065,17 +2075,22 @@ int RunEngine(int argc, wchar_t** argv) {
                    std::chrono::steady_clock::now() < give_up)
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    exit_watch->Step("exit event");
     events.PublishIfActive("exiting", [](JsonValue&, JsonValue&) {});
     events.Close();
     events.WaitDrained(500);
     // Pipe server first: stops accepting requests and joins every client worker before anything a
     // handler can reach (the tray, the hotkeys, then the supervisor's accessors) starts tearing down.
     // Running add-ons before it: their connections are its clients.
+    exit_watch->Step("add-ons stop");
     if (addon_catalog) addon_catalog->Stop();  // a download holds its request's connection
     if (addon_host) addon_host->Stop();
+    exit_watch->Step("pipe server stop");
     if (pipe_server) pipe_server->Stop();
+    exit_watch->Step("updater stop");
     g_updater_for_engine = nullptr;
     if (updater) updater->Stop();
+    exit_watch->Step("hotkeys and tray");
     g_hotkeys_for_engine = nullptr;
     g_foreground_game.Attach(nullptr);
     hotkeys.Shutdown();
@@ -2090,6 +2105,7 @@ int RunEngine(int argc, wchar_t** argv) {
     // test — every pipeline, same as a real hotkey press would.
     // Resident mode has no such auto-save-on-exit — a user closing the app is not a request to
     // save. If a save is already running, let it finish rather than racing Ring::Pin against it.
+    exit_watch->Step(nullptr);  // a save still writing its file
     if (timedtest && save_ctx.save_count.load() == 0) {
         const int64_t t_end = QpcNow();
         for (auto& mp : pipelines) {
@@ -2104,6 +2120,7 @@ int RunEngine(int argc, wchar_t** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 
+    exit_watch->Step("usage and crash uploader stop");
     LogRssStage("end of run, before shutdown");
     telemetry_sampler.reset();
     crash_uploader.Stop();  // writes the run's last usage line while everything it reads still runs
@@ -2119,16 +2136,21 @@ int RunEngine(int argc, wchar_t** argv) {
     // pre-step-8.
     // Audio target watcher first: it calls controller.CurrentGamePid() and is the only thread
     // touching its sources' AudioCaptures, so it must be joined before anything below does.
+    exit_watch->Step("audio watcher stop");
     audio_target_watcher_running.store(false, std::memory_order_release);
     if (audio_target_watcher.joinable()) audio_target_watcher.join();
 
+    exit_watch->Step("controller stop");
     g_controller_for_display.store(nullptr, std::memory_order_release);
     controller.Stop();
+    exit_watch->Step("pipeline stop");
     for (auto& mp : pipelines) mp->supervisor->Stop();
     // AudioCapture has no destructor that calls Stop(), and std::thread's destructor terminates on a
     // still-joinable thread: every capture stops here, before the hub it feeds.
+    exit_watch->Step("audio stop");
     for (auto& rt : audio_sources) rt->capture.Stop();
     audio_hub.Stop();
+    exit_watch->Step("screenshot worker stop");
 
     // supervisor.Stop() has joined every pacer thread, so no new screenshot job can be queued from
     // here on — safe to drain and stop the worker now rather than at process exit. `running` is
@@ -2150,10 +2172,12 @@ int RunEngine(int argc, wchar_t** argv) {
     // this function returns and the stack unwinds, that thread would go on writing through a
     // dangling pointer. capturebench.cpp's kMaxSeconds+kControlSeconds wall-clock cap (~14s) bounds
     // this to a short, rare stall on shutdown rather than an unbounded one.
+    exit_watch->Step(nullptr);  // its own ~14 s cap bounds it
     while (autotune_ctx.state.load(std::memory_order_acquire) == AutotuneContext::State::Running) {
         Sleep(100);
     }
 
+    exit_watch->Step("run summary and process exit");
     const PipelineSupervisor::RunStats pacer_stats = supervisor.LastStats();
 
     double avg_ms = 0.0, max_ms = 0.0, var_ms2 = 0.0;

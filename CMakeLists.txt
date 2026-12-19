@@ -132,6 +132,7 @@ add_library(ombra_core STATIC
     src/ombra/amf_probe.cpp
     src/ombra/qsv_probe.cpp
     src/ombra/child_process.cpp
+    src/ombra/exit_watchdog.cpp
     src/ombra/probe_cache.cpp
     src/ombra/gputopo.cpp
     src/ombra/gpuwatch.cpp
@@ -297,6 +298,7 @@ add_executable(ombra-tests
     tests/addon_tests.cpp
     tests/events_tests.cpp
     tests/log_tests.cpp
+    tests/exit_watchdog_tests.cpp
     tests/i18n_tests.cpp
     tests/crash_tests.cpp
     tests/cli_tests.cpp
