@@ -6400,6 +6400,23 @@ private:
 };
 }  // namespace
 
+TEST_CASE("pipe client: a startup wait lasts while the engine lives and ends when it exits") {
+    PipeClient client;
+    ULONGLONG  before = GetTickCount64();
+    int        asked  = 0;
+    CHECK_FALSE(client.Connect(5000, [&] { return ++asked < 3; }));  // no engine: exits on the 3rd ask
+    CHECK(GetTickCount64() - before < 1000);
+    CHECK(asked == 3);
+
+    std::optional<SlowEngine> engine;
+    std::thread late([&] { Sleep(400); engine.emplace(0); });  // starts listening after a while
+    before = GetTickCount64();
+    CHECK(client.Connect(5000, [] { return true; }));
+    CHECK(GetTickCount64() - before >= 300);
+    late.join();
+    client.Close();
+}
+
 TEST_CASE("overlay: opening on a stalled engine doesn't block, says so, and fills in if it answers") {
     SlowEngine engine(150);  // 4 round trips (hello + 3 requests) at 150 ms: past the grace, then answered
     Sleep(50);

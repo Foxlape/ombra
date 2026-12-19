@@ -22,9 +22,9 @@ void PipeClient::Close() {
     }
 }
 
-bool PipeClient::Connect(DWORD timeout_ms) {
+bool PipeClient::Connect(DWORD timeout_ms, const std::function<bool()>& keep_waiting) {
     Close();
-    const DWORD deadline = GetTickCount() + timeout_ms;
+    const ULONGLONG deadline = GetTickCount64() + timeout_ms;
     for (;;) {
         HANDLE h = CreateFileW(ombra::Instance().pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                                 OPEN_EXISTING, 0, nullptr);
@@ -41,7 +41,8 @@ bool PipeClient::Connect(DWORD timeout_ms) {
             ombra::Log::Warn("pipe_client: connect failed (err=%lu)", err);
             return false;
         }
-        if (GetTickCount() >= deadline) return false;
+        if (GetTickCount64() >= deadline) return false;
+        if (keep_waiting && !keep_waiting()) return false;
         if (err == ERROR_PIPE_BUSY) WaitNamedPipeW(ombra::Instance().pipe_name.c_str(), 200);
         else Sleep(20);
     }

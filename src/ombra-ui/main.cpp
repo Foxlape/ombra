@@ -170,12 +170,17 @@ bool EnsureEngineRunningAndConnect(PipeClient& client, std::string* fatal_reason
         client.Close();
     }
 
+    // Engine startup has no fixed length (an encoder probe that isn't kept runs up to 12 s in a
+    // child, a slow PC adds more), so the waits below last while the engine is still alive, up to
+    // this bound for one stuck in its startup.
+    constexpr DWORD kStartupWaitMs = 60000;
+
     if (IsEngineInstanceRunning()) {
         // An instance exists (mutex held) but isn't answering yet — it's still inside its own
         // startup (GPU/capture/audio setup takes a few seconds).
         // Don't spawn a second one; just wait longer for the first.
         Log::Info("ombra-ui: an engine instance is starting up, waiting for its pipe");
-        if (client.Connect(15000)) {
+        if (client.Connect(kStartupWaitMs, IsEngineInstanceRunning)) {
             const int r = try_hello(5000);
             if (r == 1) {
                 std::printf("  ombra-ui       waited for an already-starting engine, then connected\n");
@@ -189,17 +194,40 @@ bool EnsureEngineRunningAndConnect(PipeClient& client, std::string* fatal_reason
     }
 
     Log::Info("ombra-ui: no engine instance found, spawning " OMBRA_ENGINE_EXE);
-    if (!SpawnEngine(spawned_pi_out)) return false;
-    if (client.Connect(15000)) {
+    PROCESS_INFORMATION pi{};
+    if (!SpawnEngine(&pi)) return false;
+    // The engine takes the instance mutex only after its encoder probes, so its process is what
+    // says it's still starting. One that lost the instance race exits while the winner starts:
+    // the held mutex keeps the wait going.
+    auto engine_alive = [&] {
+        return WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT || IsEngineInstanceRunning();
+    };
+    bool connected = false;
+    if (client.Connect(kStartupWaitMs, engine_alive)) {
         const int r = try_hello(5000);
         if (r == 1) {
             std::printf("  ombra-ui       spawned a new engine instance and connected\n");
-            return true;
+            connected = true;
+        } else if (r == -1) {
+            fail_fast();
         }
-        if (r == -1) { fail_fast(); return false; }
     }
-    client.Close();
-    Log::Error("ombra-ui: spawned " OMBRA_ENGINE_EXE " but it never answered the pipe");
+    DWORD exit_code = STILL_ACTIVE;
+    if (!connected) {
+        client.Close();
+        GetExitCodeProcess(pi.hProcess, &exit_code);
+    }
+    if (spawned_pi_out) {
+        *spawned_pi_out = pi;
+    } else {
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
+    if (connected || !last_reason.empty()) return connected;
+    if (exit_code != STILL_ACTIVE)
+        Log::Error("ombra-ui: spawned " OMBRA_ENGINE_EXE " exited (code 0x%08lX) before answering the pipe", exit_code);
+    else
+        Log::Error("ombra-ui: spawned " OMBRA_ENGINE_EXE " but it never answered the pipe");
     return false;
 }
 

@@ -11,6 +11,7 @@
 
 #include <windows.h>
 
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -27,7 +28,9 @@ public:
     // Retries CreateFileW against \\.\pipe\OmbraEngine for up to timeout_ms, treating
     // ERROR_FILE_NOT_FOUND (no instance created yet) and ERROR_PIPE_BUSY (an instance exists, all
     // busy) as retryable — see pipe.h's own comment on why both matter, not just the busy case.
-    bool Connect(DWORD timeout_ms);
+    // `keep_waiting`, when set, is asked between attempts: false ends the wait early (the engine
+    // being waited for has exited).
+    bool Connect(DWORD timeout_ms, const std::function<bool()>& keep_waiting = nullptr);
 
     // Sends {"type":"hello","id":<n>,"v":kProtocolVersion} and checks the response's "ok"/"v".
     // Must be the first call after Connect() succeeds — the server enforces this at the transport
