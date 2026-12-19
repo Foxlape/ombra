@@ -804,6 +804,32 @@ int RunEngine(int argc, wchar_t** argv) {
     const uint32_t     fps            = EngineFps(cfg, ResolveCaptureMonitors(cfg_result.raw.at("capture.monitors")).front().device);
     uint32_t           bitrate_kbps   = static_cast<uint32_t>(cfg.encode_bitrate_kbps);  // re-derived below
 
+    // The single-instance mutex, before anything a second `ombra.exe` must not do: take the last
+    // run's crash, prune dumps, probe encoders (seconds, in children), re-save the bitrate, or set
+    // up a GPU, capture or audio. Held from here, it also tells a UI launched during this startup
+    // that an engine is coming (IsEngineInstanceRunning), so it waits instead of spawning another.
+    // PipeServer::Start() adopts this handle (external_lock) instead of acquiring its own: a second
+    // CreateMutexW from the same process wouldn't take ownership and would misreport "already
+    // running" against ourselves.
+    HANDLE instance_lock = nullptr;
+    if (resident) {
+        // A self-restarted engine (EngineSelfRestart) first waits for its predecessor to exit,
+        // however long its shutdown takes (running saves finish, a hung encoder is closed). The
+        // retry covers any other engine that is just exiting.
+        WaitForSelfRestartPredecessor();
+        for (int attempt = 0; !instance_lock && attempt < 20; ++attempt) {
+            instance_lock = AcquireEngineInstanceLock();
+            if (!instance_lock) Sleep(250);
+        }
+        if (!instance_lock) {
+            StopAsSecondInstance("another " OMBRA_PRODUCT_NAME " engine instance is already running (see the log "
+                                 "for the exact reason)");
+        }
+    }
+    // Read before BeginRun writes this run's marker. A kept encoder probe counts only after a run
+    // that ended cleanly: one that crashed (perhaps in that driver) proves it again in a child.
+    const bool last_run_clean = !crash_upload::RunMarkerPresent();
+
     Telemetry::SetEnabled(cfg.engine_telemetry && (resident || timedtest));
     if (const auto prev = crash::TakePreviousCrash("ombra")) {
         // Also the log line (Telemetry::Event logs every event); the crash itself was the ERROR.
@@ -812,6 +838,8 @@ int RunEngine(int argc, wchar_t** argv) {
     }
     crash::SetSharingEnabled(cfg.diagnostics_sharing != "off", cfg.diagnostics_sharing == "usage");
     crash::PruneDumps(5);
+    // Only the instance holding the lock, after sharing is known (its unclean-exit report needs it).
+    if (resident) crash_upload::BeginRun();
 
     std::printf("" OMBRA_PRODUCT_NAME " engine — WGC -> pacer -> NVENC -> ring -> MP4%s\n\n",
                 resident ? " (resident)" : "");
@@ -823,9 +851,8 @@ int RunEngine(int argc, wchar_t** argv) {
     // adapter-specific logging already is — they never touch a GPU. A machine with no hardware
     // encoder still starts: it records on the CPU (x264_encoder.h).
     // AMF and Quick Sync count as encoders only once a child process has shown their init doesn't
-    // hang or crash. A pass kept from an earlier start counts only after a run that ended cleanly:
-    // one that crashed (perhaps in that driver) proves it again in a child.
-    const EncoderProbeResults encoder_probes = ProbeEncoders(!crash_upload::RunMarkerPresent());
+    // hang or crash (last_run_clean, above, decides whether a kept pass counts).
+    const EncoderProbeResults encoder_probes = ProbeEncoders(last_run_clean);
     EnableEncoderReprobe();
     const StartupGpuSummary gpu_summary = LogGpuTopologyStartup(
         cfg.encode_adapter, {encoder_probes.amf.adapters, encoder_probes.qsv.adapters},
@@ -867,36 +894,7 @@ int RunEngine(int argc, wchar_t** argv) {
         }
     }
 
-    // Acquire the single-instance mutex here, before any GPU/capture/audio
-    // setup, not down where pipe_server->Start() used to be the only place that checked it. A
-    // second `ombra.exe` launched while the first is still a few seconds into startup (e.g.
-    // ombra-ui spawning one because its own connect attempt raced the first instance's own
-    // PipeServer::Start(), which lands well after the pipeline is up) would otherwise build a full
-    // second pipeline — second NVENC session, second WGC session, a 300MB+ ring — before dying on
-    // this same check down at pipe_server->Start(). Failing fast here, before any of that, is the
-    // whole fix. PipeServer::Start() adopts this handle (external_lock) instead of acquiring its
-    // own — a second CreateMutexW from the same process wouldn't take ownership and would
-    // misreport "already running" against ourselves.
-    HANDLE instance_lock = nullptr;
     if (resident) {
-        // A capture.monitors change (Settings' monitor picker) makes EngineSelfRestart spawn a
-        // fresh ombra.exe and then quit the current one -- the new process can easily win this
-        // race against a still-shutting-down predecessor still holding the mutex, so retry briefly
-        // instead of a single attempt. Harmless for a normal single-launch start: the first try
-        // succeeds immediately whenever nothing else is running.
-        // A self-restarted successor first waits for its predecessor to exit, however long its
-        // shutdown takes (running saves finish, a hung encoder is closed).
-        WaitForSelfRestartPredecessor();
-        for (int attempt = 0; !instance_lock && attempt < 20; ++attempt) {
-            instance_lock = AcquireEngineInstanceLock();
-            if (!instance_lock) Sleep(250);
-        }
-        if (!instance_lock) {
-            StopAsSecondInstance("another " OMBRA_PRODUCT_NAME " engine instance is already running (see the log "
-                                 "for the exact reason)");
-        }
-        // Only the instance holding the lock: a second launch must not touch the live run's marker.
-        crash_upload::BeginRun();
         // After BeginRun, which starts this run's error queue. The resident engine only: the probe
         // ran above for every mode, but a test run's failure isn't a user's.
         for (const auto& f : QsvProbeFailures(encoder_probes.qsv))

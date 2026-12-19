@@ -196,9 +196,9 @@ bool EnsureEngineRunningAndConnect(PipeClient& client, std::string* fatal_reason
     Log::Info("ombra-ui: no engine instance found, spawning " OMBRA_ENGINE_EXE);
     PROCESS_INFORMATION pi{};
     if (!SpawnEngine(&pi)) return false;
-    // The engine takes the instance mutex only after its encoder probes, so its process is what
-    // says it's still starting. One that lost the instance race exits while the winner starts:
-    // the held mutex keeps the wait going.
+    // Until the engine takes the instance mutex (first thing at startup, but after a self-restart's
+    // predecessor has exited) its process is what says it's still starting. One that lost the
+    // instance race exits while the winner starts: the held mutex keeps the wait going.
     auto engine_alive = [&] {
         return WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT || IsEngineInstanceRunning();
     };
