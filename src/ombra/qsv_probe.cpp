@@ -23,10 +23,13 @@ namespace ombra {
 
 namespace {
 
-// The child's own deadline, and the parent's (longer, so the child's report of a hang wins when it can).
-// A healthy run takes 0.6 to 1.1 s on a 10th gen iGPU; the rest is for a PC busy starting up.
-constexpr DWORD kChildTimeoutMs  = 5000;
-constexpr DWORD kParentTimeoutMs = 6500;
+// The child's deadlines (EndChildWhenStuck), and the parent's (longer, so the child's report of a hang
+// wins when it can). A healthy run takes 0.6 to 1.1 s on a 10th gen iGPU. A PC busy starting up was
+// seen spending ~3.4 s from launch to the first encoder open, through steps that are single blocking
+// calls (device, runtime, open), so a step may take 4 s; one that keeps moving may run to 12 s.
+constexpr DWORD kChildStallMs    = 4000;
+constexpr DWORD kChildCapMs      = 12000;
+constexpr DWORD kParentTimeoutMs = 13500;
 // The child's "error=" values the parent tells apart.
 constexpr char kChildTimedOut[] = "timed out";
 constexpr char kChildNoGpu[]    = "no Intel GPU";
@@ -225,6 +228,7 @@ Verdict DecodeAndCompare(mfxSession session, VideoCodec codec, std::vector<std::
             if (out->Data.Corrupted) return Failed("decoder reports corruption", out->Data.Corrupted);
             if (shown == frames.size()) return Failed("more pictures than frames", 0);
             worst = (std::max)(worst, WorstDifference(*out, want[shown++]));
+            ChildProgress();
         }
     }
     if (shown != frames.size()) return Failed("pictures decoded", static_cast<int>(shown));
@@ -243,7 +247,7 @@ QsvCodecCaps ProbeCodec(ID3D11Device* device, mfxSession decoder, VideoCodec cod
         return caps;
     };
 
-    WriteChildLine("try=" + key + " open");
+    ChildStep(key + " open");
     QsvEncoder     encoder;
     EncoderOptions options;
     options.codec = codec;
@@ -255,7 +259,7 @@ QsvCodecCaps ProbeCodec(ID3D11Device* device, mfxSession decoder, VideoCodec cod
     for (const auto& picture : pictures)
         if (!encoder.RegisterSlot(picture.get(), kWidth, kHeight)) return encoder_failed(encoder);
 
-    WriteChildLine("try=" + key + " encode");
+    ChildStep(key + " encode");
     std::vector<std::vector<uint8_t>> frames;
     std::vector<int64_t>              ticks;
     for (uint32_t i = 0; i < kFrames; ++i) {
@@ -271,16 +275,17 @@ QsvCodecCaps ProbeCodec(ID3D11Device* device, mfxSession decoder, VideoCodec cod
         }
         frames.emplace_back(au.data, au.data + au.size);
         encoder.UnlockLast();
+        ChildProgress();
     }
     std::nth_element(ticks.begin(), ticks.begin() + ticks.size() / 2, ticks.end());
     caps.balanced_us = static_cast<uint32_t>((std::max)(int64_t{1}, ticks[ticks.size() / 2] * 1000000 / QpcFrequency()));
     uint32_t coded_w = kWidth, coded_h = kHeight;
     if (codec == VideoCodec::AV1)
         Av1CodedSize(encoder.SequenceParams().data(), encoder.SequenceParams().size(), coded_w, coded_h);
-    WriteChildLine("try=" + key + " close");
+    ChildStep(key + " close");
     encoder.Close();
 
-    WriteChildLine("try=" + key + " decode");
+    ChildStep(key + " decode");
     const Verdict v = DecodeAndCompare(decoder, codec, frames, want);
     caps.state      = v.state;
     caps.detail     = v.detail;
@@ -299,7 +304,7 @@ void ProbeAdapter(IDXGIAdapter1* adapter, const DXGI_ADAPTER_DESC1& desc, const 
         WriteChildLine(FormatQsvCodec(VideoCodec::H264, {state, 0, std::move(detail)}));
     };
 
-    WriteChildLine("try=device");
+    ChildStep("device");
     winrt::com_ptr<ID3D11Device> device;
     HRESULT hr = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
                                    D3D11_SDK_VERSION, device.put(), nullptr, nullptr);
@@ -315,7 +320,7 @@ void ProbeAdapter(IDXGIAdapter1* adapter, const DXGI_ADAPTER_DESC1& desc, const 
     }
     if (const auto mt = device.try_as<ID3D11Multithread>()) mt->SetMultithreadProtected(TRUE);
 
-    WriteChildLine("try=runtime");
+    ChildStep("runtime");
     struct Decoder : QsvSession {
         ~Decoder() { Close(); }
     } decoder;
@@ -338,7 +343,7 @@ void ProbeAdapter(IDXGIAdapter1* adapter, const DXGI_ADAPTER_DESC1& desc, const 
     SetQsvAdapterCaps({assumed});
     for (VideoCodec codec : kCodecs)
         WriteChildLine(FormatQsvCodec(codec, ProbeCodec(device.get(), decoder.session, codec, pictures, want)));
-    WriteChildLine("try=runtime close");
+    ChildStep("runtime close");
 }
 
 }  // namespace
@@ -371,7 +376,15 @@ QsvProbeResult ParseQsvProbeOutput(const std::string& text) {
                                                   : QsvProbeFault::kChild;
             }
         } else if (key == "try") {
-            r.step = value;
+            r.step            = value;
+            r.step_started_ms = -1;
+            r.frames_done     = 0;
+        } else if (key == "step_ms") {
+            r.step_started_ms = std::strtol(value.c_str(), nullptr, 10);
+        } else if (key == "frames") {
+            r.frames_done = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+        } else if (key == "timeout") {
+            r.timeout = value;
         } else if (key == "adapter") {
             QsvAdapterCaps a;
             a.luid              = U64ToLuid(std::strtoull(value.c_str(), nullptr, 16));
@@ -465,7 +478,14 @@ std::vector<QsvProbeFailure> QsvProbeFailures(const QsvProbeResult& result) {
         // "hevc encode" -> "hevc_encode": the child's step names are ours and fixed.
         std::string step = result.step.empty() ? "start" : result.step;
         std::replace(step.begin(), step.end(), ' ', '_');
-        const decltype(QsvProbeFailure::context) context ={{"error", result.error}, {"elapsed_ms", std::to_string(result.elapsed_ms)}};
+        decltype(QsvProbeFailure::context) context = {{"error", result.error},
+                                                      {"elapsed_ms", std::to_string(result.elapsed_ms)}};
+        // Where the time went: a step that started late and stalled, or a slow PC still moving at the cap.
+        if (result.step_started_ms >= 0) {
+            context.push_back({"step_started_ms", std::to_string(result.step_started_ms)});
+            context.push_back({"frames_done", std::to_string(result.frames_done)});
+        }
+        if (!result.timeout.empty()) context.push_back({"timeout", result.timeout});
         switch (result.fault) {
         case QsvProbeFault::kLaunch:
             failures.push_back({"qsv_probe_launch", "Quick Sync probe couldn't start", context});
@@ -503,7 +523,7 @@ int RunQsvProbeChild() {
     // A crash ends the process at once instead of leaving it behind an error dialog.
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // keeps the encoder's log lines in order with ours
-    EndChildAfter(kChildTimeoutMs, std::string("error=") + kChildTimedOut);
+    EndChildWhenStuck(kChildStallMs, kChildCapMs, std::string("error=") + kChildTimedOut);
 
     winrt::com_ptr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())))) {

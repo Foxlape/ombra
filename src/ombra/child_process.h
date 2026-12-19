@@ -25,7 +25,18 @@ ChildRun RunThisExe(const std::wstring& args, HANDLE stop, DWORD timeout_ms, DWO
 
 // The child's side. Writes one line to stdout at once, so it survives a crash or kill right after.
 void WriteChildLine(const std::string& line);
-// Writes `line` and ends this process with exit code 1 unless it has exited within `timeout_ms`.
-void EndChildAfter(DWORD timeout_ms, std::string line);
+
+// The child's deadline, measured by progress rather than one budget for the whole run: a slow PC
+// that keeps moving gets up to `cap_ms`, a step that stops moving ends after `stall_ms`. Writes
+// "timeout=stall" or "timeout=cap", then `line`, and ends the process with exit code 1.
+void EndChildWhenStuck(DWORD stall_ms, DWORD cap_ms, std::string line);
+// Progress for that deadline. A step writes "try=<name>" and "step_ms=<ms since the child started>";
+// a unit of work inside it (a frame) writes "frames=<count in this step>".
+void ChildStep(const std::string& name);
+void ChildProgress();
+
+enum class ChildStuck { kNo, kStall, kCap };
+// Pure, for tests: the deadline's verdict.
+ChildStuck ChildStuckAfter(DWORD since_start_ms, DWORD since_progress_ms, DWORD stall_ms, DWORD cap_ms);
 
 }  // namespace ombra

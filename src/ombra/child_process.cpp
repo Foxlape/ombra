@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -79,7 +80,12 @@ ChildRun RunThisExe(const std::wstring& args, HANDLE stop, DWORD timeout_ms, DWO
     return run;
 }
 
-void WriteChildLine(const std::string& line) {
+namespace {
+// Serializes the child's lines, and its progress with the deadline's verdict: the watchdog decides
+// and writes its last lines with no step slipping in between.
+std::mutex g_child_mutex;
+
+void WriteLineLocked(const std::string& line) {
     const std::string text = line + "\n";
     HANDLE            out  = GetStdHandle(STD_OUTPUT_HANDLE);
     if (!out || out == INVALID_HANDLE_VALUE) {
@@ -92,12 +98,56 @@ void WriteChildLine(const std::string& line) {
     WriteFile(out, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
 }
 
-void EndChildAfter(DWORD timeout_ms, std::string line) {
-    std::thread([timeout_ms, line = std::move(line)] {
-        Sleep(timeout_ms);
-        WriteChildLine(line);
-        TerminateProcess(GetCurrentProcess(), 1);
+// One child process, one deadline: set by EndChildWhenStuck, moved by ChildStep and ChildProgress.
+// Under g_child_mutex.
+const ULONGLONG g_child_started = GetTickCount64();
+ULONGLONG       g_last_progress = g_child_started;
+uint32_t        g_step_frames   = 0;
+}  // namespace
+
+void WriteChildLine(const std::string& line) {
+    std::lock_guard<std::mutex> lock(g_child_mutex);
+    WriteLineLocked(line);
+}
+
+ChildStuck ChildStuckAfter(DWORD since_start_ms, DWORD since_progress_ms, DWORD stall_ms, DWORD cap_ms) {
+    if (since_start_ms >= cap_ms) return ChildStuck::kCap;
+    if (since_progress_ms >= stall_ms) return ChildStuck::kStall;
+    return ChildStuck::kNo;
+}
+
+void EndChildWhenStuck(DWORD stall_ms, DWORD cap_ms, std::string line) {
+    {
+        std::lock_guard<std::mutex> lock(g_child_mutex);
+        g_last_progress = GetTickCount64();
+    }
+    std::thread([stall_ms, cap_ms, line = std::move(line)] {
+        for (;;) {
+            Sleep(100);
+            std::lock_guard<std::mutex> lock(g_child_mutex);
+            const ULONGLONG  now   = GetTickCount64();  // after any progress the lock let in
+            const ChildStuck stuck = ChildStuckAfter(static_cast<DWORD>(now - g_child_started),
+                                                     static_cast<DWORD>(now - g_last_progress), stall_ms, cap_ms);
+            if (stuck == ChildStuck::kNo) continue;
+            WriteLineLocked(stuck == ChildStuck::kCap ? "timeout=cap" : "timeout=stall");
+            WriteLineLocked(line);
+            TerminateProcess(GetCurrentProcess(), 1);
+        }
     }).detach();
+}
+
+void ChildStep(const std::string& name) {
+    std::lock_guard<std::mutex> lock(g_child_mutex);
+    g_last_progress = GetTickCount64();
+    g_step_frames   = 0;
+    WriteLineLocked("try=" + name);
+    WriteLineLocked("step_ms=" + std::to_string(g_last_progress - g_child_started));
+}
+
+void ChildProgress() {
+    std::lock_guard<std::mutex> lock(g_child_mutex);
+    g_last_progress = GetTickCount64();
+    WriteLineLocked("frames=" + std::to_string(++g_step_frames));
 }
 
 }  // namespace ombra

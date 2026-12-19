@@ -64,6 +64,9 @@ struct QsvProbeResult {
     QsvProbeFault               fault = QsvProbeFault::kNone;
     std::string                 error;  // why no adapter counts: the child hung, died or couldn't start
     std::string                 step;   // what the child was doing then ("hevc encode")
+    long                        step_started_ms = -1;  // when that step began, in ms since the child started
+    uint32_t                    frames_done     = 0;   // frames that step had finished
+    std::string                 timeout;               // the child's own deadline that ended it: "stall" or "cap"
     DWORD                       elapsed_ms = 0;
 };
 

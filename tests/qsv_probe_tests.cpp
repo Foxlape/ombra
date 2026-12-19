@@ -3,6 +3,7 @@
 
 #include <doctest/doctest.h>
 
+#include "ombra/child_process.h"
 #include "ombra/qsv_probe.h"
 
 namespace ombra::test {
@@ -17,6 +18,13 @@ const std::string kHealthy =
     "av1=unsupported\r\ntry=runtime close\r\n";
 
 }  // namespace
+
+TEST_CASE("ChildStuckAfter: a step that stops moving ends early, one that keeps moving runs to the cap") {
+    CHECK(ChildStuckAfter(3400, 3400, 4000, 12000) == ChildStuck::kNo);     // a slow cold start's first steps
+    CHECK(ChildStuckAfter(4000, 4000, 4000, 12000) == ChildStuck::kStall);  // a step that never returns
+    CHECK(ChildStuckAfter(11900, 300, 4000, 12000) == ChildStuck::kNo);     // slow, but every step moves
+    CHECK(ChildStuckAfter(12000, 300, 4000, 12000) == ChildStuck::kCap);
+}
 
 TEST_CASE("FinishQsvProbe: a healthy child's report") {
     const auto r = FinishQsvProbe(kHealthy, false, 0);
@@ -86,6 +94,24 @@ TEST_CASE("QsvProbeFailures: a hang, a crash or a failed self-test is reported, 
     REQUIRE(hung.size() == 1);
     CHECK(hung[0].code == "qsv_probe_hung:hevc_encode");
     CHECK(QsvProbeFailures(FinishQsvProbe(cut + "error=timed out\n", false, 1))[0].code == "qsv_probe_hung:hevc_encode");
+    // The child's progress lines say when the step began, how far it got and which deadline ended it.
+    const auto stalled = QsvProbeFailures(FinishQsvProbe(
+        cut + "step_ms=3412\nframes=1\nframes=2\ntimeout=stall\nerror=timed out\n", false, 1));
+    REQUIRE(stalled.size() == 1);
+    CHECK(stalled[0].code == "qsv_probe_hung:hevc_encode");
+    const auto has = [&](const char* key, const char* value) {
+        for (const auto& [k, v] : stalled[0].context)
+            if (k == key) return v == value;
+        return false;
+    };
+    CHECK(has("step_started_ms", "3412"));
+    CHECK(has("frames_done", "2"));
+    CHECK(has("timeout", "stall"));
+    // A later step starts its count again.
+    const auto next = FinishQsvProbe(cut + "step_ms=10\nframes=6\ntry=hevc close\nerror=timed out\n", false, 1);
+    CHECK(next.step == "hevc close");
+    CHECK(next.step_started_ms == -1);
+    CHECK(next.frames_done == 0);
     const auto died = QsvProbeFailures(FinishQsvProbe(kHealthy, false, 0xC0000005));
     REQUIRE(died.size() == 1);
     CHECK(died[0].code == "qsv_probe_died:runtime_close");  // the exit code stays out of the fingerprint

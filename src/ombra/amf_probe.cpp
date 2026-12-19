@@ -19,10 +19,12 @@ namespace ombra {
 
 namespace {
 
-// The child's own deadline, and the parent's (a little longer, so the child's report of a hang
-// wins when it can). OBS uses 2.5 s for the same probe.
-constexpr DWORD kChildTimeoutMs  = 2500;
-constexpr DWORD kParentTimeoutMs = 4000;
+// The child's deadlines (EndChildWhenStuck), and the parent's (longer, so the child's report of a hang
+// wins when it can). OBS gives the whole probe 2.5 s; here each step gets that (a healthy one takes
+// ~150 ms in all), and a PC busy starting up that keeps moving may run to 12 s.
+constexpr DWORD kChildStallMs    = 2500;
+constexpr DWORD kChildCapMs      = 12000;
+constexpr DWORD kParentTimeoutMs = 13500;
 
 }  // namespace
 
@@ -81,8 +83,9 @@ AmfProbeResult FinishAmfProbe(const std::string& output, bool timed_out, unsigne
 }
 
 int RunAmfProbeChild() {
-    EndChildAfter(kChildTimeoutMs, "error=AMF init timed out");
+    EndChildWhenStuck(kChildStallMs, kChildCapMs, "error=AMF init timed out");
 
+    ChildStep("runtime");
     std::string error;
     const AmfRuntime* rt = LoadAmfRuntime(&error);
     if (!rt) {
@@ -103,6 +106,7 @@ int RunAmfProbeChild() {
         adapter->GetDesc1(&desc);
         if (desc.VendorId != kVendorAmd || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
 
+        ChildStep("adapter");
         winrt::com_ptr<ID3D11Device> device;
         if (FAILED(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
                                      D3D11_SDK_VERSION, device.put(), nullptr, nullptr)))
@@ -110,6 +114,7 @@ int RunAmfProbeChild() {
         amf::AMFContextPtr context;
         if (rt->factory->CreateContext(&context) != AMF_OK) continue;
         if (context->InitDX11(device.get()) != AMF_OK) continue;
+        ChildStep("codecs");
         auto has = [&](const wchar_t* component) {
             amf::AMFComponentPtr encoder;
             return rt->factory->CreateComponent(context, component, &encoder) == AMF_OK;
