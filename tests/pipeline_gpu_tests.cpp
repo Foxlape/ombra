@@ -828,6 +828,133 @@ TEST_CASE("gpu: an encoder that can't change its preset live is reopened at the 
     REQUIRE(rig.Save(QpcNow()) == SaveOutcome::kSaved);
 }
 
+namespace {
+// The real encoder, made slow at p4 and slower: each of those frames takes 15 ms more, past the
+// 13.3 ms Auto allows at 60 fps (auto_preset.h). A GPU that can't keep up, without a game.
+class SlowPresetEncoder final : public IVideoEncoder {
+public:
+    static constexpr int kFirstSlowPreset = 4;
+    SlowPresetEncoder(std::unique_ptr<IVideoEncoder> inner, std::atomic<int>& live_changes)
+        : inner_(std::move(inner)), live_changes_(live_changes) {}
+    bool Open(ID3D11Device* d, uint32_t w, uint32_t h, uint32_t fps, uint32_t kbps, uint32_t key, const EncoderOptions& o) override {
+        preset_.store(PresetIndex(o.preset));
+        return inner_->Open(d, w, h, fps, kbps, key, o);
+    }
+    bool TryOpen(ID3D11Device* d, uint32_t w, uint32_t h, uint32_t fps, uint32_t kbps, uint32_t key, const EncoderOptions& o) override {
+        preset_.store(PresetIndex(o.preset));
+        return inner_->TryOpen(d, w, h, fps, kbps, key, o);
+    }
+    PresetChange SetPreset(const std::string& preset) override {
+        const PresetChange r = inner_->SetPreset(preset);
+        if (r == PresetChange::kApplied) preset_.store(PresetIndex(preset)), ++live_changes_;
+        return r;
+    }
+    AccessUnit EncodeSlot(uint32_t a, uint32_t b, uint32_t c, uint64_t d) override {
+        if (preset_.load() >= kFirstSlowPreset) std::this_thread::sleep_for(15ms);
+        return inner_->EncodeSlot(a, b, c, d);
+    }
+    VideoCodec                  Codec() const override { return inner_->Codec(); }
+    VideoCodec                  CodecFor(VideoCodec c) const override { return inner_->CodecFor(c); }
+    const std::vector<uint8_t>& SequenceParams() const override { return inner_->SequenceParams(); }
+    bool RegisterSlot(ID3D11Texture2D* t, uint32_t w, uint32_t h) override { return inner_->RegisterSlot(t, w, h); }
+    void               UnlockLast() override { inner_->UnlockLast(); }
+    bool               Faulted() const override { return inner_->Faulted(); }
+    const std::string& FaultReason() const override { return inner_->FaultReason(); }
+    std::string        FaultCode() const override { return inner_->FaultCode(); }
+    void               Close() override { inner_->Close(); }
+
+private:
+    std::unique_ptr<IVideoEncoder> inner_;
+    std::atomic<int>&              live_changes_;
+    std::atomic<int>               preset_{0};
+};
+
+// get_status's preset_slow condition, or nullptr.
+const JsonValue* PresetSlowCondition(const JsonValue& status) {
+    const JsonValue* list = status.Find("conditions");
+    if (!list || list->type != JsonValue::Type::Array) return nullptr;
+    for (const JsonValue& c : list->arr)
+        if (const JsonValue* kind = c.Find("kind"); kind && kind->str == "preset_slow") return &c;
+    return nullptr;
+}
+}  // namespace
+
+// The "can't keep up" path end to end on a real GPU encoder: an explicit preset the encoder can't
+// keep up with shows preset_slow in get_status; Use Auto (encode.preset "auto", applied live) clears
+// it, Auto steps one preset faster without a rebuild and holds there, and a save across it is clean.
+TEST_CASE("gpu: a slow preset is reported, and Auto steps it faster live" * doctest::test_suite("gpu")) {
+    EncoderBackend want = EncoderBackend::Nvenc;
+    EncoderOptions opts;
+    SUBCASE("nvidia") { opts.adapter = "nvidia"; }
+    SUBCASE("amd") {
+        SetAmfAdapterCaps(AllAmdH264Caps());  // in-process: see gpu_encode_tests.cpp's AmdAdapter()
+        opts.adapter = "amd";
+        want = EncoderBackend::Amf;
+    }
+    opts.preset = "p6";
+    std::atomic<int> live_changes{0};
+    PipelineRig rig(L"preset-slow-auto", opts);
+    BufferController controller(&rig.supervisor);
+    rig.ctx.controller = &controller;
+    rig.supervisor.SetEncoderFactory([&](EncoderBackend b) -> std::unique_ptr<IVideoEncoder> {
+        return std::make_unique<SlowPresetEncoder>(CreateVideoEncoder(b), live_changes);
+    });
+    rig.Start();
+    if (rig.supervisor.CurrentEncodeAdapter().backend != want) {
+        MESSAGE("no " << opts.adapter << " hardware encoder here: skipped");
+        return;
+    }
+    Config cfg{};
+    cfg.capture_framerate   = kFps;
+    cfg.encode_bitrate_kbps = kBitrateKbps;
+    cfg.encode_keyframe_sec = kKeyframeSec;
+    cfg.encode_preset       = "p6";
+    auto status = [&] {
+        JsonValue req = JsonValue::MakeObject();
+        req.Set("type", JsonValue::MakeStr("get_status"));
+        StdoutSilencer quiet;
+        return HandlePipeRequest(req, cfg, rig.supervisor, controller, rig.ctx);
+    };
+
+    // An explicit p6: two over-budget windows (6 s each) and it is reported, with nothing stepped.
+    REQUIRE(WaitFor([&] { return rig.supervisor.PresetOverloaded(); }, 30s));
+    CHECK(rig.supervisor.RunningPreset() == 6);
+    {
+        const JsonValue s = status();
+        const JsonValue* slow = PresetSlowCondition(s);
+        REQUIRE(slow);
+        const JsonValue* preset = slow->Find("preset");
+        REQUIRE(preset);
+        CHECK(preset->str == "p6");
+    }
+
+    // Use Auto: a Free-tier apply. Auto starts at p4, still slow here, so it steps to p3.
+    const uint64_t rebuilds = rig.supervisor.RebuildCount();
+    JsonValue patch = JsonValue::MakeObject();
+    patch.Set("encode.preset", JsonValue::MakeStr("auto"));
+    const LiveApplyResult res = ApplyLiveConfig(cfg, patch, rig.supervisor, controller, rig.ctx, rig.ring);
+    REQUIRE(res.ok);
+    CHECK(res.tier == ApplyTier::Free);
+    CHECK(rig.supervisor.PresetAuto());
+    CHECK_FALSE(PresetSlowCondition(status()));  // Auto is the fix, never the condition
+    REQUIRE(WaitFor([&] { return rig.supervisor.RunningPreset() == 3; }, 40s));
+    CHECK(rig.supervisor.RebuildCount() == rebuilds);
+    // Each change (p6 -> p4 -> p3) either applied live or reopened the encoder alone.
+    MESSAGE(live_changes.load() << " of 2 preset changes applied live");
+    const char* codec = rig.supervisor.CurrentParams().codec == VideoCodec::AV1 ? "av1" : "h264";
+    // The 3 s buffer still holds p4's last frames: the save spans the step.
+    std::this_thread::sleep_for(1500ms);
+    REQUIRE(rig.Save(QpcNow()) == SaveOutcome::kSaved);
+    CheckCleanVideo(rig.SavedPath(), 320, 180, codec);
+
+    // p3 keeps up: two more windows and Auto holds it, nothing reported.
+    std::this_thread::sleep_for(13s);
+    CHECK(rig.supervisor.RunningPreset() == 3);
+    CHECK_FALSE(rig.supervisor.PresetOverloaded());
+    CHECK_FALSE(PresetSlowCondition(status()));
+    CHECK(rig.supervisor.RebuildCount() == rebuilds);
+}
+
 // H.264 past 4096 wide, or a tiny window: the GPU encoder is opened again at the size scaled into
 // its range, not swapped for x264.
 TEST_CASE("gpu: a size the hardware encoder refuses is scaled into its range, not sent to the CPU" *
