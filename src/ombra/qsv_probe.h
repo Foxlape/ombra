@@ -68,11 +68,14 @@ struct QsvProbeResult {
     uint32_t                    frames_done     = 0;   // frames that step had finished
     std::string                 timeout;               // the child's own deadline that ended it: "stall" or "cap"
     DWORD                       elapsed_ms = 0;
+    bool                        kept = false;  // an earlier start's pass (probe_cache.h); the child didn't run
 };
 
-// Parent side: skips cheaply when there's no Intel GPU, otherwise runs the child with a hard timeout.
-// Never dies. Logs the result.
-QsvProbeResult ProbeQsvOutOfProcess();
+// Parent side: skips cheaply when there's no Intel GPU, otherwise answers from a kept pass when
+// `use_kept` (probe_cache.h) or runs the child with a hard timeout. Never dies. Logs the result.
+QsvProbeResult ProbeQsvOutOfProcess(bool use_kept);
+// The child's lines for one adapter's answer, as FinishQsvProbe reads them back.
+std::vector<std::string> FormatQsvAdapter(const QsvAdapterCaps& caps);
 
 // Child side (`ombra.exe qsvprobe`): writes "key=value" lines to stdout and exits. Must run before
 // Log::Init and the instance lock. Also a command to run by hand: `ombra.exe qsvprobe | more`.

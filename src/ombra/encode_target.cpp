@@ -199,11 +199,11 @@ std::optional<QsvAdapterCaps> QsvAdapterCapsFor(const LUID& luid) {
     return std::nullopt;
 }
 
-EncoderProbeResults ProbeEncoders() {
+EncoderProbeResults ProbeEncoders(bool use_kept) {
     EncoderProbeResults r;
-    r.amf = ProbeAmfOutOfProcess();
+    r.amf = ProbeAmfOutOfProcess(use_kept);
     SetAmfAdapterCaps(r.amf.adapters);
-    r.qsv = ProbeQsvOutOfProcess();
+    r.qsv = ProbeQsvOutOfProcess(use_kept);
     SetQsvAdapterCaps(r.qsv.adapters);
     return r;
 }
@@ -235,8 +235,9 @@ void ReprobeNewAdapters(const std::vector<AdapterFacts>& adapters) {
 void EnableEncoderReprobe() {
     std::lock_guard<std::mutex> lock(g_reprobe_mutex);
     const auto adapters = EnumerateAdapters(nullptr);
-    g_amf_reprobe.emplace(adapters, ProbeAmfOutOfProcess);
-    g_qsv_reprobe.emplace(adapters, ProbeQsvOutOfProcess);
+    // A GPU back after its driver restarted runs the real probe: same driver, but it just reset.
+    g_amf_reprobe.emplace(adapters, [] { return ProbeAmfOutOfProcess(false); });
+    g_qsv_reprobe.emplace(adapters, [] { return ProbeQsvOutOfProcess(false); });
 }
 
 std::optional<EncodeAdapter> ResolveEncodeAdapter(std::string_view preference, HMONITOR capture_monitor,

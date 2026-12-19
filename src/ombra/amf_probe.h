@@ -33,12 +33,15 @@ struct AmfProbeResult {
     }
 };
 
-// Parent side: skips cheaply when there's no AMD adapter or no amfrt64.dll, otherwise runs the
-// child with a hard timeout. Never dies. Logs one summary line.
-AmfProbeResult ProbeAmfOutOfProcess();
+// Parent side: skips cheaply when there's no AMD adapter or no amfrt64.dll, otherwise answers from a
+// kept pass when `use_kept` (probe_cache.h) or runs the child with a hard timeout. Never dies. Logs
+// one summary line.
+AmfProbeResult ProbeAmfOutOfProcess(bool use_kept);
+// The child's lines for one adapter's answer, as FinishAmfProbe reads them back.
+std::vector<std::string> FormatAmfAdapter(const AmfAdapterCaps& caps, const std::string& runtime_version);
 
 // Child side (`ombra.exe amfprobe`): writes "key=value" lines to stdout and exits. Terminates
-// itself after 2.5 s if AMF init hangs. Must run before Log::Init and the instance lock. Log lines
+// itself when a step of AMF init stalls 2.5 s. Must run before Log::Init and the instance lock. Log lines
 // from shared code (LoadAmfRuntime) still reach the pipe, since an uninitialised Log writes to
 // stdout only; the parser skips anything that isn't key=value.
 int RunAmfProbeChild();

@@ -3,7 +3,10 @@
 
 #include <doctest/doctest.h>
 
+#include "ombra/amf_probe.h"
 #include "ombra/child_process.h"
+#include "ombra/encode_target.h"
+#include "ombra/probe_cache.h"
 #include "ombra/qsv_probe.h"
 
 namespace ombra::test {
@@ -164,6 +167,73 @@ TEST_CASE("ParseQsvProbeOutput: AV1 that came back padded gives the adapter a 16
     REQUIRE(r.adapters.size() == 1);
     CHECK(r.adapters[0].av1_align_w == 1);
     CHECK(r.adapters[0].av1_align_h == 1);
+}
+
+TEST_CASE("Kept probes: a pass comes back whole under today's LUID, for this build and driver only") {
+    const LUID       boot1{0x12235, 0}, boot2{0x0dd5a, 0};
+    const ProbeGpu   uhd1{boot1, "8086:9bc4:00000000:05 31.0.101.2140"};
+    const ProbeGpu   uhd2{boot2, uhd1.id};  // the same GPU after a reboot
+    const std::string fresh =
+        "adapter=0000000000012235 runtime=1.35\nh264=ok us=16200 off by 0.8\nhevc=failed us=9000 wrong picture, off by 41.0\n"
+        "av1=ok us=9000 coded=1920x1088 off by 0.4\n";
+    const QsvProbeResult ran = FinishQsvProbe(fresh, false, 0);
+    REQUIRE(ran.adapters.size() == 1);
+
+    const auto kept = ParseKeptProbes(FormatKeptProbes(
+        KeepProbePasses({}, "qsv", "0.3.1+abc", {uhd1}, {{boot1, FormatQsvAdapter(ran.adapters[0])}})));
+    REQUIRE(kept.size() == 1);
+    CHECK(kept[0].lines[0] == "adapter=* runtime=1.35");
+
+    const auto report = KeptProbeReport(kept, "qsv", "0.3.1+abc", {uhd2});
+    REQUIRE(report);
+    QsvProbeResult back = FinishQsvProbe(*report, false, 0);
+    back.kept           = true;
+    REQUIRE(back.adapters.size() == 1);
+    const QsvAdapterCaps& a = back.adapters[0];
+    CHECK(SameLuid(a.luid, boot2));
+    CHECK(a.runtime == "1.35");
+    CHECK(a.h264.balanced_us == 16200);
+    CHECK(a.hevc.state == QsvCodecState::kFailed);
+    CHECK(a.av1.coded_h == 1088);
+    CHECK(a.av1_align_w == 16);
+    CHECK(QsvProbeFailures(back).empty());  // reported when it ran
+
+    CHECK_FALSE(KeptProbeReport(kept, "qsv", "0.3.2+def", {uhd2}));  // another build
+    CHECK_FALSE(KeptProbeReport(kept, "amf", "0.3.1+abc", {uhd2}));
+    CHECK_FALSE(KeptProbeReport(kept, "qsv", "0.3.1+abc", {{boot2, "8086:9bc4:00000000:05 31.0.101.5000"}}));  // new driver
+    CHECK_FALSE(KeptProbeReport(kept, "qsv", "0.3.1+abc", {uhd2, {{7, 0}, "8086:46a6:00000000:0c 31.0.101.5000"}}));
+    CHECK_FALSE(KeptProbeReport(kept, "qsv", "0.3.1+abc", {}));
+    CHECK_FALSE(KeptProbeReport(kept, "qsv", "0.3.1+abc", {{boot2, ""}}));  // driver version unknown
+    CHECK(KeepProbePasses({}, "qsv", "b", {{boot1, ""}}, {{boot1, {"adapter=1 runtime=1.35"}}}).empty());
+    // Two GPUs that look the same: which kept answer is whose is unknown.
+    CHECK_FALSE(KeptProbeReport(kept, "qsv", "0.3.1+abc", {uhd2, {{7, 0}, uhd1.id}}));
+    CHECK(KeepProbePasses({}, "qsv", "b", {uhd1, {{7, 0}, uhd1.id}}, {{boot1, {"adapter=1 runtime=1.35"}}}).empty());
+}
+
+TEST_CASE("Kept probes: a failed run drops the GPU's pass, a new build drops them all, others stay") {
+    const ProbeGpu intel{{1, 0}, "8086:9bc4:00000000:05 31.0.101.2140"};
+    const ProbeGpu amd{{2, 0}, "1002:15bf:00000000:c1 32.0.12011.1036"};
+    std::vector<KeptProbe> kept = KeepProbePasses({}, "qsv", "b1", {intel}, {{intel.luid, {"adapter=1 runtime=1.35", "h264=ok"}}});
+    kept = KeepProbePasses(kept, "amf", "b1", {amd}, {{amd.luid, FormatAmfAdapter({amd.luid, true, true, true, 64, 16}, "1.5.2")}});
+    REQUIRE(kept.size() == 2);
+
+    const auto amf = KeptProbeReport(kept, "amf", "b1", {amd});
+    REQUIRE(amf);
+    const AmfProbeResult a = FinishAmfProbe(*amf, false, 0);
+    CHECK(a.error.empty());
+    CHECK(a.runtime_version == "1.5.2");
+    REQUIRE(a.adapters.size() == 1);
+    CHECK(SameLuid(a.adapters[0].luid, amd.luid));
+    CHECK(a.adapters[0].av1_align_w == 64);
+
+    const auto failed = KeepProbePasses(kept, "qsv", "b1", {intel}, {});
+    REQUIRE(failed.size() == 1);
+    CHECK(failed[0].probe == "amf");
+    CHECK(KeepProbePasses(kept, "qsv", "b2", {intel}, {}).empty());
+    // Lines that would break the file aren't kept.
+    CHECK(KeepProbePasses({}, "qsv", "b1", {intel}, {{intel.luid, {"adapter=1", "h264=ok\tx"}}}).empty());
+    // A damaged file reads as what it still holds.
+    CHECK(ParseKeptProbes("garbage\nqsv\tb1\n\tb1\tid\tline\nqsv\tb1\tid\tadapter=*\n").size() == 1);
 }
 
 }  // namespace ombra::test

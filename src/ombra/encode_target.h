@@ -98,12 +98,13 @@ std::optional<QsvAdapterCaps> QsvAdapterCapsFor(const LUID& luid);
 
 // Runs the AMF and Quick Sync probes (each a child process, skipped cheaply without that vendor's
 // GPU) and stores what they found (SetAmfAdapterCaps, SetQsvAdapterCaps): what every entry point
-// does before it resolves an adapter.
+// does before it resolves an adapter. `use_kept`: a pass kept from an earlier start may stand in
+// (probe_cache.h); false where only a fresh answer will do (gputest, after a crash).
 struct EncoderProbeResults {
     AmfProbeResult amf;
     QsvProbeResult qsv;
 };
-EncoderProbeResults ProbeEncoders();
+EncoderProbeResults ProbeEncoders(bool use_kept);
 
 // Whether a probe's answer for an adapter lets it record: H.264 passed.
 inline bool ProbePassed(const AmfAdapterCaps& c) { return c.h264; }

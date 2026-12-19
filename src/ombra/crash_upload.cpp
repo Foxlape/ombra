@@ -1424,6 +1424,11 @@ std::string LogTailOf(const std::string& log, const std::string& tag, size_t max
     return log.substr(start, end - start);
 }
 
+bool RunMarkerPresent() {
+    if (crash::CrashesDir().empty()) return true;
+    return GetFileAttributesW(RunningPath().c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 void BeginRun() {
     const std::wstring dir = crash::CrashesDir();
     if (dir.empty()) return;

@@ -368,6 +368,9 @@ SendLogsResult RunSendLogs(const std::wstring& zip_path, const std::string& even
 // becomes an abnormal session and an Exit error), writes this run's crashes\running marker, then
 // TickSessions.
 void BeginRun();
+// Before BeginRun: an earlier run's marker is still there, so it crashed, was killed, or is still
+// running (a self-restart's predecessor). Also true when the marker can't be located.
+bool RunMarkerPresent();
 // A clean exit: the pump loop ended, or Windows is ending the session (WM_ENDSESSION). Removes the
 // marker, so the next start doesn't call this run abnormal.
 void EndRun();

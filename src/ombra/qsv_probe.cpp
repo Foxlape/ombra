@@ -4,6 +4,7 @@
 #include "ombra/child_process.h"
 #include "ombra/encode_target.h"
 #include "ombra/log.h"
+#include "ombra/probe_cache.h"
 #include "ombra/qsv_encoder.h"
 #include "ombra/util.h"
 
@@ -473,7 +474,7 @@ std::vector<std::string> DescribeQsvProbe(const QsvProbeResult& result) {
 
 std::vector<QsvProbeFailure> QsvProbeFailures(const QsvProbeResult& result) {
     std::vector<QsvProbeFailure> failures;
-    if (!result.ran) return failures;
+    if (!result.ran || result.kept) return failures;  // a kept answer's failures were reported when it ran
     if (!result.error.empty()) {
         // "hevc encode" -> "hevc_encode": the child's step names are ours and fixed.
         std::string step = result.step.empty() ? "start" : result.step;
@@ -548,14 +549,28 @@ int RunQsvProbeChild() {
     return 0;
 }
 
-QsvProbeResult ProbeQsvOutOfProcess() {
-    bool any_intel = false;
-    for (const auto& a : EnumerateAdapters(nullptr))
-        if (a.vendor_id == kVendorIntel && !a.software) any_intel = true;
-    if (!any_intel) return {};
+std::vector<std::string> FormatQsvAdapter(const QsvAdapterCaps& caps) {
+    char id[40];
+    std::snprintf(id, sizeof(id), "adapter=%016llx", static_cast<unsigned long long>(LuidToU64(caps.luid)));
+    std::vector<std::string> lines{std::string(id) + (caps.runtime.empty() ? "" : " runtime=" + caps.runtime)};
+    for (VideoCodec codec : kCodecs)
+        if (caps.For(codec).state != QsvCodecState::kUntested) lines.push_back(FormatQsvCodec(codec, caps.For(codec)));
+    return lines;
+}
 
-    const ChildRun run = RunThisExe(L"qsvprobe", nullptr, kParentTimeoutMs);
+QsvProbeResult ProbeQsvOutOfProcess(bool use_kept) {
+    const std::vector<ProbeGpu> gpus = ProbeGpus(kVendorIntel);
+    if (gpus.empty()) return {};
+
     QsvProbeResult result;
+    if (const auto kept = KeptProbeFor("qsv", gpus, use_kept)) {
+        result      = FinishQsvProbe(*kept, false, 0);
+        result.kept = true;
+        for (const auto& line : DescribeQsvProbe(result))
+            Log::Info("quick sync probe  %s  (kept from an earlier start)", line.c_str());
+        return result;
+    }
+    const ChildRun run = RunThisExe(L"qsvprobe", nullptr, kParentTimeoutMs);
     if (run.error.empty()) {
         result = FinishQsvProbe(run.output, run.timed_out, run.exit_code);
     } else {
@@ -566,6 +581,11 @@ QsvProbeResult ProbeQsvOutOfProcess() {
     result.elapsed_ms = run.elapsed_ms;
     for (const auto& line : DescribeQsvProbe(result))
         Log::Info("quick sync probe  %s  (%lu ms)", line.c_str(), static_cast<unsigned long>(result.elapsed_ms));
+    // A failed run also drops an earlier pass for these GPUs.
+    std::vector<ProbePass> passed;
+    for (const auto& a : result.adapters)
+        if (ProbePassed(a)) passed.push_back({a.luid, FormatQsvAdapter(a)});
+    KeepPassedProbe("qsv", gpus, passed);
     return result;
 }
 

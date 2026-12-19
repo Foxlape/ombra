@@ -132,6 +132,7 @@ add_library(ombra_core STATIC
     src/ombra/amf_probe.cpp
     src/ombra/qsv_probe.cpp
     src/ombra/child_process.cpp
+    src/ombra/probe_cache.cpp
     src/ombra/gputopo.cpp
     src/ombra/gpuwatch.cpp
     src/ombra/capturebench.cpp

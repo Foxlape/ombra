@@ -18,7 +18,7 @@ namespace ombra {
 
 struct InstancePaths {
     std::wstring config_dir;      // config.json, first_run_done. Empty if unresolvable.
-    std::wstring data_dir;        // logs\, telemetry\, thumbs\, autotune_result.json, ring.dat
+    std::wstring data_dir;        // logs\, telemetry\, thumbs\, autotune_result.json, ring.dat, encoder_probes.txt
     std::wstring pipe_name;
     std::wstring instance_mutex;
     bool         isolated = false;  // OMBRA_HOME is set: leave machine-wide state (the Run key) alone

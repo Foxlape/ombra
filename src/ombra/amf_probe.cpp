@@ -4,6 +4,7 @@
 #include "ombra/child_process.h"
 #include "ombra/encode_target.h"
 #include "ombra/log.h"
+#include "ombra/probe_cache.h"
 
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -132,12 +133,21 @@ int RunAmfProbeChild() {
     return 0;
 }
 
-AmfProbeResult ProbeAmfOutOfProcess() {
+std::vector<std::string> FormatAmfAdapter(const AmfAdapterCaps& a, const std::string& runtime_version) {
+    char line[192];
+    std::snprintf(line, sizeof(line), "adapter=%016llx h264=%d hevc=%d av1=%d av1_align=%ux%u",
+                  static_cast<unsigned long long>(LuidToU64(a.luid)), a.h264, a.hevc, a.av1, a.av1_align_w,
+                  a.av1_align_h);
+    std::vector<std::string> lines;
+    if (!runtime_version.empty()) lines.push_back("version=" + runtime_version);
+    lines.push_back(line);
+    return lines;
+}
+
+AmfProbeResult ProbeAmfOutOfProcess(bool use_kept) {
     AmfProbeResult skipped;
-    bool           any_amd = false;
-    for (const auto& a : EnumerateAdapters(nullptr))
-        if (a.vendor_id == kVendorAmd && !a.software) any_amd = true;
-    if (!any_amd) return skipped;
+    const std::vector<ProbeGpu> gpus = ProbeGpus(kVendorAmd);
+    if (gpus.empty()) return skipped;
     // Loaded as data only: checks the driver shipped the runtime without running any of its code.
     HMODULE as_data = LoadLibraryExW(AMF_DLL_NAME, nullptr, LOAD_LIBRARY_AS_DATAFILE);
     if (!as_data) {
@@ -146,15 +156,25 @@ AmfProbeResult ProbeAmfOutOfProcess() {
     }
     FreeLibrary(as_data);
 
-    const ChildRun run = RunThisExe(L"amfprobe", nullptr, kParentTimeoutMs);
-    if (!run.error.empty()) {
-        AmfProbeResult failed;
-        failed.ran   = true;
-        failed.error = run.error;
-        return failed;
+    const auto     kept = KeptProbeFor("amf", gpus, use_kept);
+    AmfProbeResult result;
+    if (kept) {
+        result = FinishAmfProbe(*kept, false, 0);
+    } else {
+        const ChildRun run = RunThisExe(L"amfprobe", nullptr, kParentTimeoutMs);
+        if (run.error.empty()) {
+            result = FinishAmfProbe(run.output, run.timed_out, run.exit_code);
+        } else {
+            result.ran   = true;
+            result.error = run.error;
+        }
+        result.elapsed_ms = run.elapsed_ms;
+        // A failed run also drops an earlier pass for these GPUs.
+        std::vector<ProbePass> passed;
+        for (const auto& a : result.adapters)
+            if (ProbePassed(a)) passed.push_back({a.luid, FormatAmfAdapter(a, result.runtime_version)});
+        KeepPassedProbe("amf", gpus, passed);
     }
-    AmfProbeResult result = FinishAmfProbe(run.output, run.timed_out, run.exit_code);
-    result.elapsed_ms = run.elapsed_ms;
 
     std::string caps;
     for (const auto& a : result.adapters) {
@@ -164,10 +184,10 @@ AmfProbeResult ProbeAmfOutOfProcess() {
                       a.av1_align_w, a.av1_align_h);
         caps += buf;
     }
-    Log::Info("amf probe         runtime %s%s  (%lu ms)%s%s",
-              result.runtime_version.empty() ? "?" : result.runtime_version.c_str(), caps.c_str(),
-              static_cast<unsigned long>(result.elapsed_ms), result.error.empty() ? "" : "  unusable: ",
-              result.error.c_str());
+    const std::string took = kept ? "kept from an earlier start" : std::to_string(result.elapsed_ms) + " ms";
+    Log::Info("amf probe         runtime %s%s  (%s)%s%s",
+              result.runtime_version.empty() ? "?" : result.runtime_version.c_str(), caps.c_str(), took.c_str(),
+              result.error.empty() ? "" : "  unusable: ", result.error.c_str());
     return result;
 }
 
