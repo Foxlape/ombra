@@ -827,11 +827,13 @@ int RunEngine(int argc, wchar_t** argv) {
         }
     }
     // Read before BeginRun writes this run's marker. A kept encoder probe counts only after a run
-    // that ended cleanly: one that crashed (perhaps in that driver) proves it again in a child.
-    const bool last_run_clean = !crash_upload::RunMarkerPresent();
+    // that ended cleanly: one that crashed (perhaps in that driver) proves it again in a child. A
+    // hang in teardown is reported as a crash after the marker is gone, hence the crash check too.
+    bool last_run_clean = !crash_upload::RunMarkerPresent();
 
     Telemetry::SetEnabled(cfg.engine_telemetry && (resident || timedtest));
     if (const auto prev = crash::TakePreviousCrash("ombra")) {
+        last_run_clean = false;
         // Also the log line (Telemetry::Event logs every event); the crash itself was the ERROR.
         Telemetry::Event("previous_crash", "dump=%s reason=\"%s\"",
                          prev->dump_name.empty() ? "none" : NarrowUtf8(prev->dump_name).c_str(), prev->reason.c_str());
