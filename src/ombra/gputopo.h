@@ -151,7 +151,7 @@ Topology ClassifyForEncoder(const StartupGpuSummary& summary, const LUID& encode
 std::vector<RecordingGpuCaps> RecordingGpuCapsOf(const StartupGpuSummary& summary);
 
 // Cut-down version of the same probes for the engine's own startup diagnostic block:
-// adapter list, display owner, and NVENC/MFT capability enumeration, logged once via
+// adapter list, display owner, and NVENC capability enumeration, logged once via
 // Log::Info. No `--pid` target (the engine doesn't know which game it's recording yet at startup).
 // Returns the classification so a caller (main.cpp's get_status handler) can cache and report it
 // without a second probe.

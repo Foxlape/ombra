@@ -587,9 +587,9 @@ StartupGpuSummary LogGpuTopologyStartup(const std::string& encode_preference,
     }
     // The CPU encoder records on any machine; always offered, always last.
     summary.recording_gpus.push_back({"cpu", "x264", L"CPU (x264)", false, false});
-    MftCaps mft = ProbeMftHardwareEncoders();
-    Log::Info("gputopo mft      H264=%zu HEVC=%zu (QSV and other MFT hw encoders)",
-              mft.h264_encoders.size(), mft.hevc_encoders.size());
+    // No MFT enumeration here (gputest has it): MFT_ENUM_FLAG_HARDWARE loads each vendor's
+    // hardware MFT in-process, even one whose child probe just failed, and took 16 s on a slow
+    // Intel machine while the UI waited for the pipe.
     return summary;
 }
 
