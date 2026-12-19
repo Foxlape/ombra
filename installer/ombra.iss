@@ -295,7 +295,9 @@ begin
       Log(Format('Waiting for engine pid %d to exit', [Pid]));
       SetArrayLength(Pids, 1);
       Pids[0] := Pid;
-      if not WaitPids(Pids, 60000, False) then Log('The engine is still running; closing it');
+      // It asked for this setup. Still running after 2 minutes, well past a big save finishing,
+      // its exit is hung, and only ending it lets the update go ahead.
+      WaitPids(Pids, 120000, True);
     end;
   end;
   if not StopOmbra(AppDirSeen) then
