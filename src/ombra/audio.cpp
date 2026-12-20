@@ -260,24 +260,35 @@ void SetRepairCapacity(LoopbackStampRepair& repair, IAudioClient* client, uint32
     repair.SetCapacity(known ? static_cast<int64_t>(frames) * qpc_freq / device_rate_hz : 0, qpc_freq);
 }
 
-// One line per restamped run: rare, and on a capture thread, not the pacer's.
+// One line per restamped stale run: rare, and on a capture thread, not the pacer's.
 void LogRepairedRun(LoopbackStampRepair& repair, const char* what, int64_t qpc_freq) {
     LoopbackStampRepair::Run r;
     if (!repair.TakeFinishedRun(r)) return;
-    if (r.raw_age_ticks < 0) {
-        const double ahead_ms =
-            -static_cast<double>(r.raw_age_ticks) * 1000.0 / static_cast<double>(qpc_freq);
-        Log::Info("audio: %s: restamped %lld ms in %d packets over %d passes %lld ms apart (their own "
-                  "stamps were %.0f ms ahead)",
-                  what, static_cast<long long>(r.frames * 1000 / 48000), r.packets, r.passes,
-                  static_cast<long long>(r.span_ticks * 1000 / qpc_freq), ahead_ms);
-        return;
-    }
     Log::Info("audio: %s: restamped %lld ms in %d packets over %d passes %lld ms apart (their own "
               "stamps were %lld ms old)",
               what, static_cast<long long>(r.frames * 1000 / 48000), r.packets, r.passes,
               static_cast<long long>(r.span_ticks * 1000 / qpc_freq),
               static_cast<long long>(r.raw_age_ticks * 1000 / qpc_freq));
+}
+
+// One line when a future-stamp run starts, with the offset learned from its first pass. A
+// permanently shifted endpoint keeps that offset for as long as Ombra runs, so waiting for the
+// run to end would never log anything.
+void LogRepairedStart(LoopbackStampRepair& repair, const char* what, int64_t qpc_freq) {
+    LoopbackStampRepair::Start s;
+    if (!repair.TakeStartedRun(s)) return;
+    const double ahead_ms = static_cast<double>(s.offset_ticks) * 1000.0 / static_cast<double>(qpc_freq);
+    Log::Info("audio: %s: stamps are %.0f ms ahead; learned that offset from %d packets (%lld ms) "
+              "and subtract it from the packets that follow",
+              what, ahead_ms, s.packets, static_cast<long long>(s.frames * 1000 / 48000));
+}
+
+// `offset` is non-negative; saturate instead of wrapping on extreme stamps.
+int64_t SubClamped(int64_t value, int64_t offset) {
+    if (offset <= 0) return value;
+    if (value < (std::numeric_limits<int64_t>::min)() + offset)
+        return (std::numeric_limits<int64_t>::min)();
+    return value - offset;
 }
 
 }  // namespace
@@ -429,7 +440,7 @@ void AudioCapture::Run(PcmCallback cb, AudioEndpoint endpoint) {
                                                                        : reinterpret_cast<const uint8_t*>(data);
             converter.Convert(src, frame_count, packet.samples);
 
-            repair.Push(std::move(packet), cb);
+            repair.Push(std::move(packet), cb, QpcNow());
 
             if (check_invalidated(capture_client->ReleaseBuffer(frame_count),
                                    "capture_client->ReleaseBuffer")) break;
@@ -438,6 +449,7 @@ void AudioCapture::Run(PcmCallback cb, AudioEndpoint endpoint) {
         }
         repair.EndPass(cb);
         LogRepairedRun(repair, kind, qpc_freq);
+        LogRepairedStart(repair, kind, qpc_freq);
     }
 
     if (watcher) {
@@ -646,13 +658,14 @@ void AudioCapture::RunProcessLoopback(PcmCallback cb, ProcessLoopbackTarget targ
                                      ? nullptr
                                      : reinterpret_cast<const uint8_t*>(data);
             converter.Convert(src, frame_count, packet.samples);
-            repair.Push(std::move(packet), cb);
+            repair.Push(std::move(packet), cb, QpcNow());
 
             capture_client->ReleaseBuffer(frame_count);
             if (FAILED(capture_client->GetNextPacketSize(&packet_frames))) break;
         }
         repair.EndPass(cb);
         LogRepairedRun(repair, "process loopback", qpc_freq);
+        LogRepairedStart(repair, "process loopback", qpc_freq);
     }
     if (running_.load(std::memory_order_relaxed)) stream_lost_.store(true, std::memory_order_release);
 
@@ -823,6 +836,16 @@ void LoopbackStampRepair::SetCapacity(int64_t capacity_ticks, int64_t qpc_freq) 
     // off rather than guessing.
     max_age_ticks_    = capacity_ticks > 0 ? capacity_ticks + qpc_freq / 10 : 0;
     max_future_ticks_ = capacity_ticks > 0 ? qpc_freq / 10 : 0;
+    future_offset_learned_ = false;
+    future_offset_ticks_   = 0;
+    held_.clear();
+    held_kind_          = HeldKind::kNone;
+    held_last_read_qpc_ = 0;
+    run_active_         = false;
+    run_                = {};
+    finished_           = false;
+    started_            = false;
+    started_run_        = {};
 }
 
 void LoopbackStampRepair::BeginPass(int64_t now_qpc) {
@@ -830,17 +853,50 @@ void LoopbackStampRepair::BeginPass(int64_t now_qpc) {
     pass_had_stale_ = false;
 }
 
-void LoopbackStampRepair::Push(PcmPacket&& packet, const Emit& emit) {
+void LoopbackStampRepair::Push(PcmPacket&& packet, const Emit& emit, int64_t read_qpc) {
+    if (max_age_ticks_ == 0 && max_future_ticks_ == 0) {
+        emit(packet);
+        return;
+    }
+    const int64_t now = read_qpc != 0 ? read_qpc : QpcNow();
     // Compare against shifted bounds so extreme stamps (e.g. INT64_MAX or +497 days) never overflow.
-    const bool stale =
-        max_age_ticks_ > 0 &&
-        pass_qpc_ >= (std::numeric_limits<int64_t>::min)() + max_age_ticks_ &&
-        packet.qpc_ticks < pass_qpc_ - max_age_ticks_;
-    const bool future =
-        max_future_ticks_ > 0 &&
-        pass_qpc_ <= (std::numeric_limits<int64_t>::max)() - max_future_ticks_ &&
-        packet.qpc_ticks > pass_qpc_ + max_future_ticks_;
-    if (stale || future) {
+    const auto is_stale = [&](int64_t stamp) {
+        return max_age_ticks_ > 0 &&
+               pass_qpc_ >= (std::numeric_limits<int64_t>::min)() + max_age_ticks_ &&
+               stamp < pass_qpc_ - max_age_ticks_;
+    };
+    const auto is_future = [&](int64_t stamp) {
+        return max_future_ticks_ > 0 &&
+               now <= (std::numeric_limits<int64_t>::max)() - max_future_ticks_ &&
+               stamp > now + max_future_ticks_;
+    };
+
+    if (future_offset_learned_) {
+        const int64_t corrected = SubClamped(packet.qpc_ticks, future_offset_ticks_);
+        if (!is_stale(corrected) && !is_future(corrected)) {
+            packet.qpc_ticks = corrected;
+            emit(packet);
+            return;
+        }
+        // The corrected stamp left the valid window: drop the offset and judge the raw stamp
+        // again (which relearns it if the endpoint is still ahead by a new amount).
+        future_offset_learned_ = false;
+        future_offset_ticks_   = 0;
+    }
+
+    if (is_future(packet.qpc_ticks)) {
+        if (held_kind_ == HeldKind::kStale) {
+            Flush(pass_qpc_, emit);
+            if (run_active_) FinishRun();
+        }
+        held_kind_          = HeldKind::kFuture;
+        held_last_read_qpc_ = now;
+        held_.push_back(std::move(packet));
+        return;
+    }
+
+    if (is_stale(packet.qpc_ticks)) {
+        if (held_kind_ == HeldKind::kFuture) LearnFutureOffsetAndEmit(emit);
         if (!run_active_) {
             run_active_ = true;
             run_        = {};
@@ -859,17 +915,55 @@ void LoopbackStampRepair::Push(PcmPacket&& packet, const Emit& emit) {
             run_.passes     += 1;
             run_.span_ticks  = pass_qpc_ - run_first_pass_qpc_;
         }
+        held_kind_ = HeldKind::kStale;
         held_.push_back(std::move(packet));
         return;
     }
-    if (!held_.empty()) Flush((std::min)(pass_qpc_, packet.qpc_ticks), emit);
+
+    // A true (in-window) stamp: any pending future burst learns its offset and is emitted, any
+    // pending stale run ends where this packet starts.
+    if (held_kind_ == HeldKind::kFuture)
+        LearnFutureOffsetAndEmit(emit);
+    else if (held_kind_ == HeldKind::kStale)
+        Flush((std::min)(pass_qpc_, packet.qpc_ticks), emit);
     if (run_active_) FinishRun();
     emit(packet);
 }
 
 void LoopbackStampRepair::EndPass(const Emit& emit) {
-    if (!held_.empty()) Flush(pass_qpc_, emit);
+    if (held_kind_ == HeldKind::kFuture)
+        LearnFutureOffsetAndEmit(emit);
+    else if (!held_.empty())
+        Flush(pass_qpc_, emit);
     if (run_active_ && !pass_had_stale_) FinishRun();
+}
+
+void LoopbackStampRepair::LearnFutureOffsetAndEmit(const Emit& emit) {
+    if (held_.empty() || held_kind_ != HeldKind::kFuture) return;
+    // The last packet in the held pass is the newest: its stamp minus the time it was read is the
+    // endpoint's constant lead. Earlier held packets keep their own spacing from it, and the
+    // packets in later passes have the same offset subtracted so the device's spacing is kept.
+    const int64_t last_raw = held_.back().qpc_ticks;
+    const double  diff     = static_cast<double>(last_raw) - static_cast<double>(held_last_read_qpc_);
+    int64_t       offset   = 0;
+    if (diff >= static_cast<double>((std::numeric_limits<int64_t>::max)()))
+        offset = (std::numeric_limits<int64_t>::max)();
+    else if (diff > 0)
+        offset = last_raw - held_last_read_qpc_;
+
+    future_offset_ticks_   = offset;
+    future_offset_learned_ = true;
+    started_               = true;
+    started_run_           = {};
+    started_run_.offset_ticks = offset;
+    started_run_.packets      = static_cast<int>(held_.size());
+    for (PcmPacket& p : held_) {
+        started_run_.frames += static_cast<int64_t>(p.samples.size() / 2);
+        p.qpc_ticks = SubClamped(p.qpc_ticks, offset);
+        emit(p);
+    }
+    held_.clear();
+    held_kind_ = HeldKind::kNone;
 }
 
 void LoopbackStampRepair::Flush(int64_t end_qpc, const Emit& emit) {
@@ -885,6 +979,7 @@ void LoopbackStampRepair::Flush(int64_t end_qpc, const Emit& emit) {
     run_.frames  += total;
     run_.packets += static_cast<int>(held_.size());
     held_.clear();
+    held_kind_ = HeldKind::kNone;
 }
 
 void LoopbackStampRepair::FinishRun() {
@@ -897,6 +992,13 @@ bool LoopbackStampRepair::TakeFinishedRun(Run& out) {
     if (!finished_) return false;
     finished_ = false;
     out       = finished_run_;
+    return true;
+}
+
+bool LoopbackStampRepair::TakeStartedRun(Start& out) {
+    if (!started_) return false;
+    started_ = false;
+    out      = started_run_;
     return true;
 }
 
